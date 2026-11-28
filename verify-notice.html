@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<!-- Google Tag Manager -->
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MLJ4WG4W"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<!-- End Google Tag Manager -->
+<meta name="google-site-verification" content="aimCmCUULZPoeinFIdgoxvMUMxtBXozfNQrTbGHx-N4" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Verify your account — Assetpulse</title>
+<meta name="theme-color" content="#1b2330" />
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/assets/styles.css" />
+<style id="ap-splash-style">
+#ap-splash{position:fixed;inset:0;z-index:2147483600;display:grid;place-items:center;background:#f6f7f9;transition:opacity .3s ease}
+#ap-splash .ap-splash-ring{width:116px;height:116px;border-radius:999px;position:relative;display:grid;place-items:center;background:conic-gradient(from 0deg,rgba(26,109,239,0) 0deg,rgba(26,109,239,.12) 200deg,#1a6def 330deg,#1a6def 360deg);animation:apSplashSpin 1.05s linear infinite;box-shadow:0 12px 34px rgba(26,109,239,.16)}
+#ap-splash .ap-splash-ring:after{content:"";position:absolute;inset:5px;border-radius:999px;background:#f6f7f9}
+#ap-splash .ap-splash-logo{position:relative;z-index:2;width:76px;height:76px;border-radius:20px;background:#fff;box-shadow:0 6px 18px rgba(15,23,42,.12);display:grid;place-items:center;overflow:hidden}
+#ap-splash .ap-splash-logo img{width:100%;height:100%;object-fit:contain}
+@keyframes apSplashSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){#ap-splash .ap-splash-ring{animation:none}}
+</style>
+</head>
+<body data-page="verify-notice">
+<div id="ap-splash" aria-hidden="true"><div class="ap-splash-ring"><div class="ap-splash-logo"><img src="/assets/app-icon.png" alt="Assetpulse" /></div></div></div>
+<script>setTimeout(function(){var s=document.getElementById("ap-splash");if(s){s.style.opacity="0";setTimeout(function(){s.remove()},320)}},8000);</script>
+
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-MLJ4WG4W" height="0" width="0" style="display:none;visibility:hidden" title="Google Tag Manager"></iframe></noscript>
+<div data-header></div>
+<main class="px-3 py-8 sm:py-12">
+  <div class="mx-auto max-w-md" id="view">
+    <div class="card p-5 text-center">
+      <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-blue/10 text-blue">
+        <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M4 7l8 6 8-6"/></svg>
+      </div>
+      <h1 class="display mt-4 text-[20px] font-bold">Check your inbox</h1>
+      <p class="mt-2 text-[12.5px] leading-relaxed text-muted">
+        We sent a verification link to your email. Open it and your account is verified automatically — no extra step,
+        no password needed. Then you'll receive a welcome email.
+      </p>
+      <div class="mt-4 hidden rounded-lg bg-[#e7f8f0] p-3 text-[11.5px] text-[#0f9b6c]" data-already>
+        This account is already verified — you can sign in.
+      </div>
+      <div class="mt-4 hidden rounded-xl border border-line bg-page p-3 text-left" data-tg-panel>
+        <div class="flex items-center gap-2">
+          <span class="text-[16px]">✈️</span>
+          <b class="text-[12.5px]">Verify with Telegram</b>
+          <span class="ml-auto badge-live" data-tg-status>waiting</span>
+        </div>
+        <p class="mt-1.5 text-[11.5px] leading-relaxed text-muted" data-tg-copy>
+          Open Telegram with the button below and tap <b>Start</b> — the verification link is sent to you in the chat straight away.
+        </p>
+        <a class="btn btn-blue btn-sm mt-2.5 hidden" data-tg-open target="_blank" rel="noopener">Open Telegram &amp; verify</a>
+        <div class="mt-2 hidden break-all text-[10px] text-muted" data-tg-link></div>
+      </div>
+      <div class="mt-5 flex flex-col gap-2">
+        <button class="btn btn-dark btn-sm" data-resend>Resend verification link</button>
+        <a class="btn btn-ghost btn-sm" href="/login">Go to sign in</a>
+      </div>
+      <p class="mt-4 text-[10.5px] text-muted">Didn't get it? Check spam, or resend above. Links stay valid for 24 hours.</p>
+    </div>
+  </div>
+</main>
+<div data-footer></div>
+<script src="/assets/support-dock.js?v=19" defer></script>
+<script src="/assets/chat.js?v=4" defer></script>
+<script type="module" src="/assets/app.js?v=40"></script>
+<script src="/assets/install.js?v=10" defer></script>
+</body>
+</html>
