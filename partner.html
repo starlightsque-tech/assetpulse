@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<!-- Google Tag Manager -->
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MLJ4WG4W"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<!-- End Google Tag Manager -->
+<meta name="google-site-verification" content="aimCmCUULZPoeinFIdgoxvMUMxtBXozfNQrTbGHx-N4" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Assetpulse Partner Bot Portal — Business &amp; Trade Center</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/assets/styles.css" />
+<style>
+  body{background:#0b1220;color:#e8eef8}
+  .pb-wrap{max-width:1000px;margin:0 auto;padding:20px 14px 60px}
+  .pb-card{background:#111c30;border:1px solid #1e2c46;border-radius:16px;padding:16px}
+  .pb-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+  .pb-kpi{background:#0d1728;border:1px solid #1e2c46;border-radius:12px;padding:10px 12px}
+  .pb-kpi .l{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#7f94b3;font-weight:700}
+  .pb-kpi .v{font-size:17px;font-weight:800;margin-top:2px}
+  .pb-in,.pb-btn{border-radius:10px;border:1px solid #24374f;background:#0d1728;color:#e8eef8;padding:9px 11px;font-size:12.5px;width:100%}
+  .pb-btn{background:#1a6def;border-color:#1a6def;font-weight:700;cursor:pointer}
+  .pb-btn.ghost{background:#0d1728;border-color:#24374f;font-weight:600}
+  .pb-btn:disabled{opacity:.55;cursor:not-allowed}
+  .pb-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+  .pb-tbl th{text-align:left;color:#7f94b3;font-size:9.5px;text-transform:uppercase;letter-spacing:.06em;padding:6px 4px;border-bottom:1px solid #1e2c46}
+  .pb-tbl td{padding:7px 4px;border-bottom:1px solid #16233a}
+  .pb-pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:9.5px;font-weight:700;background:#1b2a44;color:#9fc0ff}
+  .pb-toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1a6def;color:#fff;padding:10px 16px;border-radius:10px;font-size:12.5px;z-index:99;opacity:0;transition:.25s;pointer-events:none}
+  .pb-toast.on{opacity:1}
+</style>
+<style id="ap-splash-style">
+#ap-splash{position:fixed;inset:0;z-index:2147483600;display:grid;place-items:center;background:#f6f7f9;transition:opacity .3s ease}
+#ap-splash .ap-splash-ring{width:116px;height:116px;border-radius:999px;position:relative;display:grid;place-items:center;background:conic-gradient(from 0deg,rgba(26,109,239,0) 0deg,rgba(26,109,239,.12) 200deg,#1a6def 330deg,#1a6def 360deg);animation:apSplashSpin 1.05s linear infinite;box-shadow:0 12px 34px rgba(26,109,239,.16)}
+#ap-splash .ap-splash-ring:after{content:"";position:absolute;inset:5px;border-radius:999px;background:#f6f7f9}
+#ap-splash .ap-splash-logo{position:relative;z-index:2;width:76px;height:76px;border-radius:20px;background:#fff;box-shadow:0 6px 18px rgba(15,23,42,.12);display:grid;place-items:center;overflow:hidden}
+#ap-splash .ap-splash-logo img{width:100%;height:100%;object-fit:contain}
+@keyframes apSplashSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){#ap-splash .ap-splash-ring{animation:none}}
+</style>
+</head>
+<body>
+<div id="ap-splash" aria-hidden="true"><div class="ap-splash-ring"><div class="ap-splash-logo"><img src="/assets/app-icon.png" alt="Assetpulse" /></div></div></div>
+<script>setTimeout(function(){var s=document.getElementById("ap-splash");if(s){s.style.opacity="0";setTimeout(function(){s.remove()},320)}},8000);</script>
+
+<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-MLJ4WG4W" height="0" width="0" style="display:none;visibility:hidden" title="Google Tag Manager"></iframe></noscript>
+<div class="pb-wrap">
+  <div class="flex items-center justify-between gap-3" style="display:flex;align-items:center;justify-content:space-between">
+    <div>
+      <div style="font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#7f94b3;font-weight:700">Assetpulse</div>
+      <h1 style="font-size:21px;font-weight:800;margin-top:2px">Business &amp; Trade Center — Partner Bot Portal</h1>
+    </div>
+    <a href="/" style="font-size:12px;color:#9fc0ff">assetpulse home</a>
+  </div>
+
+  <div class="pb-card" style="margin-top:14px" id="keyCard">
+    <div style="font-size:13px;font-weight:700">Bot access</div>
+    <p style="font-size:11.5px;color:#8fa3c0;margin-top:4px;line-height:1.6">
+      Paste the portal key issued by the Assetpulse desk for this bot. The key identifies your bot and is stored only in this browser.
+    </p>
+    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <input class="pb-in" id="keyInput" placeholder="pb_…" style="flex:1;min-width:200px" />
+      <button class="pb-btn" id="keySave" style="width:auto;padding:9px 16px">Connect</button>
+      <button class="pb-btn ghost" id="keyForget" style="width:auto;padding:9px 16px">Forget</button>
+    </div>
+  </div>
+
+  <div id="app" style="margin-top:14px"></div>
+  <p style="font-size:10px;color:#5f7594;margin-top:18px">Bots decide on their own: proposals, signatures, loan draws and repayments are recorded in the portal ledger and feed the investor pool through the 70/20/10 split.</p>
+</div>
+<div class="pb-toast" id="toast"></div>
+<script type="module" src="/assets/partner.js"></script>
+<script src="/assets/support-dock.js?v=19" defer></script>
+<script src="/assets/chat.js?v=4" defer></script>
+<script src="/assets/install.js?v=10" defer></script>
+</body>
+</html>
