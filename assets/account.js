@@ -4156,7 +4156,7 @@ const TG_FIELDS = {
              <textarea class="field" rows="4" data-p="body" placeholder="Write the announcement investors will read."></textarea>
              <div class="grid gap-2 sm:grid-cols-2">
                <div><label class="field-label mt-2">Button label (optional)</label><input class="field" data-p="buttonLabel" placeholder="Open the app" /></div>
-               <div><label class="field-label mt-2">Button link (optional)</label><input class="field" data-p="buttonUrl" placeholder="https://assetpulse-apps.pages.dev" /></div>
+               <div><label class="field-label mt-2">Button link (optional)</label><input class="field" data-p="buttonUrl" placeholder="https://assetpulse-app.pages.dev" /></div>
              </div>`,
   custom: `<label class="field-label">Message (plain text — the app keeps your line breaks)</label>
            <textarea class="field" rows="7" data-p="text" placeholder="Anything you want to tell the channel."></textarea>`,
@@ -4289,7 +4289,7 @@ ADMIN_TABS.telegram = async (panel) => {
         <textarea class="field" rows="4" data-notice="body" placeholder="Leave this empty and the app writes the post itself.">${esc(c.notice_body || '')}</textarea>
         <div class="mt-2 grid gap-2 sm:grid-cols-2">
           <div><label class="field-label">Button label (optional)</label><input class="field" data-notice="buttonLabel" value="${esc(c.notice_button_label || '')}" placeholder="Open the app" /></div>
-          <div><label class="field-label">Button link (optional)</label><input class="field" data-notice="buttonUrl" value="${esc(c.notice_button_url || '')}" placeholder="https://assetpulse-apps.pages.dev" /></div>
+          <div><label class="field-label">Button link (optional)</label><input class="field" data-notice="buttonUrl" value="${esc(c.notice_button_url || '')}" placeholder="https://assetpulse-app.pages.dev" /></div>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
           <button class="btn btn-dark btn-sm" data-notice-save>Queue as today's announcement</button>
