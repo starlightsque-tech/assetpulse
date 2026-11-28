@@ -7,7 +7,7 @@ import { renderPortal } from './portal-admin.js?v=28';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=35';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
-import { renderTrainEmran } from './train-emran.js?v=1';
+import { renderTrainEmran } from './train-emran.js?v=2';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
