@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Broadcast desk — Assetpulse</title>
+<meta name="theme-color" content="#1b2330" />
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/assets/styles.css" />
+<link rel="stylesheet" href="/assets/app-theme.css?v=3" />
+<style>
+  body { margin: 0; background: #f4f6f9; font-family: Inter, system-ui, sans-serif; color: #111418; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 22px 16px 60px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #6b7280; font-size: 12.5px; margin-bottom: 18px; }
+  .card { background: #fff; border: 1px solid #e6e8ec; border-radius: 14px; padding: 16px 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 14px; margin: 0 0 4px; }
+  .hint { color: #6b7280; font-size: 12px; line-height: 1.55; margin: 0 0 12px; }
+  label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; margin: 10px 0 4px; }
+  input, textarea, select { width: 100%; box-sizing: border-box; border: 1px solid #d9dde4; border-radius: 9px; padding: 9px 11px; font: inherit; font-size: 13px; background: #fff; }
+  textarea { min-height: 90px; resize: vertical; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  button { border: 0; border-radius: 9px; padding: 10px 15px; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; background: #1a6def; color: #fff; }
+  button.ghost { background: #eef2f8; color: #1b2330; }
+  button.dark { background: #1b2330; }
+  .pill { display: inline-block; font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: #eef2f8; color: #1b2330; }
+  .ok { background: #e7f7ee; color: #0f7a43; }
+  .warn { background: #fff4e5; color: #9a5b00; }
+  .bad { background: #fdecec; color: #b42318; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }
+  .post { border-top: 1px solid #eef0f4; padding: 10px 0; font-size: 12px; }
+  .post:first-of-type { border-top: 0; }
+  .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #1b2330; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 12.5px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Broadcast desk</h1>
+  <div class="sub">WhatsApp channel · new-month &amp; Christmas greetings · Emran worker training</div>
+
+  <div class="card" id="verify">
+    <h2>Verification health — last 30 days <span class="pill" id="vf-pill">…</span></h2>
+    <p class="hint">How investors verified their new accounts: email or Telegram, how many Telegram links the bot delivered, opened and verified, and who is still waiting to press Start.</p>
+    <div id="vf-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px"></div>
+    <div id="vf-stuck" style="margin-top:12px"></div>
+  </div>
+
+  <div class="card" id="alert">
+    <h2>Cron alerts on your phone</h2>
+    <p class="hint">When the hourly watchdog finds a stale job it posts to the admin chat below (and in the app). Send any message to the bot, then pick your chat — no need to know your numeric id.</p>
+    <input id="alert-chat" placeholder="Telegram chat id, e.g. 123456789" />
+    <div class="row">
+      <button data-save-alert>Save chat</button>
+      <button class="ghost" data-test-alert>Send test alert</button>
+    </div>
+    <div id="alert-recent" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card" id="cron">
+    <h2>Cron jobs <span class="pill" id="cron-pill">…</span></h2>
+    <p class="hint">Every scheduled job, how long ago it ran and whether that is inside its window. A stale job also raises an admin notification and makes <span class="mono">/api/health/cron</span> answer 503 for your uptime monitor.</p>
+    <div id="cron-list" class="mono" style="font-size:11.5px;line-height:2"></div>
+  </div>
+
+  <div class="card" id="wa">
+    <h2>WhatsApp channel <span class="pill" id="wa-pill">…</span></h2>
+    <p class="hint" id="wa-note">Loading…</p>
+    <label>Channel link</label>
+    <input id="wa-channel" />
+    <label>Your WhatsApp number(s) for Cloud API delivery (comma separated, with country code)</label>
+    <input id="wa-numbers" placeholder="+2348012345678" />
+    <label>Cloud API phone number id (optional)</label>
+    <input id="wa-phone" placeholder="e.g. 123456789012345" />
+    <div class="row">
+      <button data-save-wa>Save</button>
+      <button class="ghost" data-test-wa>Send test message</button>
+    </div>
+    <div id="wa-recent" style="margin-top:14px"></div>
+  </div>
+
+  <div class="card" id="greet">
+    <h2>Greetings <span class="pill" id="greet-pill">…</span></h2>
+    <p class="hint">Happy new month on the 1st, Merry Christmas on 25 December — Telegram channel, WhatsApp channel and every account by email. Sent once per channel, at the hour below (UTC).</p>
+    <label>Send hour (UTC)</label>
+    <input id="greet-hour" type="number" min="0" max="23" />
+    <div class="row">
+      <button data-save-greet>Save schedule</button>
+      <button class="ghost" data-send-greet="new_month">Send new-month greeting now</button>
+      <button class="ghost" data-send-greet="christmas">Send Christmas greeting now</button>
+    </div>
+    <pre id="greet-preview" class="mono" style="white-space:pre-wrap;background:#f7f9fc;border-radius:10px;padding:12px;margin-top:14px;max-height:260px;overflow:auto"></pre>
+  </div>
+
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const toast = (m) => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 2600); };
+async function api(path, opts = {}) {
+  const res = await fetch(path, { credentials: 'include', headers: { 'content-type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function loadWA() {
+  const d = await api('/api/admin/whatsapp');
+  $('#wa-pill').textContent = d.configured ? 'Cloud API linked' : 'channel link only';
+  $('#wa-pill').className = 'pill ' + (d.configured ? 'ok' : 'warn');
+  $('#wa-note').textContent = d.note;
+  $('#wa-channel').value = d.channel || '';
+  $('#wa-phone').value = d.phone_id || '';
+  $('#wa-recent').innerHTML = (d.recent || []).length
+    ? d.recent.map((p) => `<div class="post"><b>${esc(p.kind)}</b> · ${esc(p.day)} · <span class="pill ${p.status === 'sent' ? 'ok' : p.status === 'failed' ? 'bad' : 'warn'}">${esc(p.status)}</span>
+        ${p.error ? `<div class="mono" style="color:#b42318">${esc(p.error)}</div>` : ''}
+        <div class="row" style="margin-top:6px">
+          ${p.share_url ? `<a class="pill" href="${esc(p.share_url)}" target="_blank" rel="noopener">Post to channel</a>` : ''}
+        </div></div>`).join('')
+    : '<p class="hint">No WhatsApp post yet — one is written for every channel post and every greeting.</p>';
+}
+
+async function loadGreet() {
+  const d = await api('/api/admin/greetings');
+  $('#greet-pill').textContent = d.due_today ? d.due_today.replace('_', ' ') + ' today' : 'scheduled';
+  $('#greet-pill').className = 'pill ' + (d.due_today ? 'ok' : '');
+  $('#greet-hour').value = d.hour_utc;
+  if (d.preview) $('#greet-preview').textContent = d.preview.plain;
+  else $('#greet-preview').textContent = d.next ? `Next greeting: ${d.next.kind.replace('_', ' ')} on ${d.next.day}` : '';
+}
+
+$('[data-save-wa]').onclick = async () => {
+  try {
+    await api('/api/admin/whatsapp', { method: 'POST', body: JSON.stringify({
+      channel: $('#wa-channel').value, numbers: $('#wa-numbers').value, phone_id: $('#wa-phone').value,
+    }) });
+    toast('WhatsApp settings saved.'); loadWA();
+  } catch (e) { toast(e.message); }
+};
+$('[data-test-wa]').onclick = async () => {
+  try { const r = await api('/api/admin/whatsapp/test', { method: 'POST', body: '{}' }); toast(r.message || 'Test sent.'); }
+  catch (e) { toast(e.message); }
+};
+$('[data-save-greet]').onclick = async () => {
+  try { await api('/api/admin/greetings', { method: 'POST', body: JSON.stringify({ hour: $('#greet-hour').value }) }); toast('Greeting schedule saved.'); loadGreet(); }
+  catch (e) { toast(e.message); }
+};
+document.querySelectorAll('[data-send-greet]').forEach((b) => (b.onclick = async () => {
+  if (!confirm('Send this greeting now to Telegram, WhatsApp and every user by email?')) return;
+  try { const r = await api('/api/admin/greetings/send', { method: 'POST', body: JSON.stringify({ kind: b.dataset.sendGreet, force: true }) }); toast('Greeting sent.'); console.log(r); loadGreet(); }
+  catch (e) { toast(e.message); }
+}));
+async function loadVerify() {
+  const d = await api('/api/admin/verify/health');
+  const t = d.telegram || {};
+  const tiles = [
+    ['Signups · email', d.signups.email, ''],
+    ['Signups · Telegram', d.signups.telegram, ''],
+    ['TG links delivered', t.delivered, `${t.open_rate || 0}% opened`],
+    ['TG links opened', t.opened, `${t.verify_rate || 0}% verified`],
+    ['Verified via Telegram', t.verified, ''],
+    ['Stuck at awaiting_start', t.awaiting_start ? t.awaiting_start : (d.stuck || []).length, 'older than 15 min'],
+    ['Email links sent', d.email.sent, d.email.failed ? `${d.email.failed} failed` : 'no failures'],
+  ];
+  $('#vf-pill').textContent = (d.stuck || []).length ? `${d.stuck.length} waiting` : 'healthy';
+  $('#vf-pill').className = 'pill ' + ((d.stuck || []).length ? 'warn' : 'ok');
+  $('#vf-tiles').innerHTML = tiles.map(([label, value, note]) => `<div style="border:1px solid #e6e8ec;border-radius:11px;padding:10px 12px;background:#fff">
+      <div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#6b7280">${esc(label)}</div>
+      <div style="font-size:19px;font-weight:700;margin-top:2px">${value ?? 0}</div>
+      <div style="font-size:10.5px;color:#8b93a1">${esc(note || '')}</div></div>`).join('');
+  const stuck = d.stuck || [];
+  $('#vf-stuck').innerHTML = stuck.length
+    ? `<div style="font-size:11px;font-weight:700;margin-bottom:4px">Stuck at awaiting_start — they never pressed Start</div>` +
+      stuck.map((r) => `<div style="font-size:11.5px;border-top:1px solid #eef0f4;padding:6px 0">
+        <b>${esc(r.email)}</b> · ${esc(r.telegram || 'no username')} · waiting ${r.hours_waiting}h
+        <span class="mono" style="color:#6b7280">(${esc(r.created_at)} UTC)</span></div>`).join('')
+    : '<p class="hint" style="margin:0">Nobody is stuck — every Telegram link either delivered or was opened.</p>';
+}
+
+async function loadAlertChat() {
+  const d = await api('/api/admin/telegram/alert-chat');
+  $('#alert-chat').value = d.chat || '';
+  const recent = d.recent_chats || [];
+  $('#alert-recent').innerHTML = recent.length
+    ? `<div style="font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:#6b7280;margin-bottom:4px">Chats that wrote to the bot</div>` +
+      recent.map((c) => `<div style="display:flex;gap:8px;align-items:center;font-size:11.5px;padding:4px 0">
+        <span class="mono">${esc(c.chat_id)}</span> <span class="text-muted">${esc(c.display || '')}</span>
+        ${c.selected ? '<span class="pill ok">selected</span>' : `<button class="ghost" style="padding:3px 9px" data-pick-chat="${esc(c.chat_id)}">Use</button>`}
+      </div>`).join('')
+    : '<p class="hint" style="margin:0">No chat has written to the bot yet. Open @Assetpulse_infobot, tap Start, then reload this page.</p>';
+  document.querySelectorAll('[data-pick-chat]').forEach((b) => (b.onclick = async () => {
+    try { await api('/api/admin/telegram/alert-chat', { method: 'POST', body: JSON.stringify({ chat: b.dataset.pickChat }) }); toast('Alert chat set.'); loadAlertChat(); }
+    catch (e) { toast(e.message); }
+  }));
+}
+
+$('[data-save-alert]').onclick = async () => {
+  try { await api('/api/admin/telegram/alert-chat', { method: 'POST', body: JSON.stringify({ chat: $('#alert-chat').value }) }); toast('Alert chat saved.'); loadAlertChat(); }
+  catch (e) { toast(e.message); }
+};
+$('[data-test-alert]').onclick = async () => {
+  try { const r = await api('/api/admin/telegram/alert-chat', { method: 'POST', body: JSON.stringify({ test: true }) }); toast(r.message || 'Test sent.'); }
+  catch (e) { toast(e.message); }
+};
+
+async function loadCron() {
+  const res = await fetch('/api/health/cron', { credentials: 'include' });
+  const d = await res.json();
+  $('#cron-pill').textContent = d.ok ? 'all healthy' : `${(d.stale || []).length} stale`;
+  $('#cron-pill').className = 'pill ' + (d.ok ? 'ok' : 'bad');
+  $('#cron-list').innerHTML = (d.jobs || []).map((j) => {
+    const age = j.age_minutes === null ? 'never' : (j.age_minutes < 90 ? `${j.age_minutes} min ago` : `${(j.age_minutes / 60).toFixed(1)} h ago`);
+    return `<div style="padding:4px 0;border-bottom:1px solid #eef0f4"><span class="pill ${j.stale ? 'bad' : 'ok'}">${j.stale ? 'stale' : 'ok'}</span>
+      <b>${esc(j.label)}</b> · ${esc(j.every)} · ran ${esc(age)} · ${j.runs} runs${j.ok ? '' : ' · last run failed'}</div>`;
+  }).join('');
+}
+
+loadVerify().catch((e) => { $('#vf-pill').textContent = 'unavailable'; $('#vf-stuck').textContent = e.message; });
+loadAlertChat().catch((e) => { $('#alert-recent').textContent = e.message; });
+loadCron().catch((e) => { $('#cron-pill').textContent = 'unavailable'; $('#cron-list').textContent = e.message; });
+loadWA().catch((e) => { $('#wa-note').textContent = e.message; });
+loadGreet().catch((e) => { $('#greet-preview').textContent = e.message; });
+</script>
+</body>
+</html>
