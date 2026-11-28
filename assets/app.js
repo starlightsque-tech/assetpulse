@@ -1,6 +1,7 @@
 /* Assetpulse — shared runtime: i18n, chrome, helpers, marketing + auth views */
 
 import './video-controls.js?v=41';
+import { apFetch } from './resilience.js?v=1';
 
 export const SITE = {
   name: 'Assetpulse',
@@ -145,17 +146,10 @@ export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
-    credentials: 'same-origin',
-    ...opts,
-  });
-  let data = {};
-  try {
-    data = await res.json();
-  } catch (_) {}
-  if (!res.ok || data.ok === false) throw new Error(data.error || `Request failed (${res.status}).`);
-  return data;
+  /* apFetch adds the degraded-mode behaviour: per-tab snapshots for reads,
+     one retry on a transient error, an idempotency key for writes, and a
+     queued (202) answer while D1 is over its daily limit. */
+  return apFetch(path, opts);
 }
 
 export function toast(message, kind = 'ok') {
@@ -577,7 +571,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=21), which creates two instances and therefore two copies of the
+     app.js?v=42), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -1053,9 +1047,53 @@ async function renderLiveVideo() {
   try {
     d = await api('/api/news/video');
   } catch (_) {
-    if (stamp) stamp.textContent = 'live video unavailable';
-    if (stage) stage.innerHTML = `<div class="card p-4 text-[12.5px] leading-relaxed text-muted">The live video desk could not be reached just now — <button class="btn btn-ghost btn-sm" type="button" data-video-retry>try again</button></div>`;
-    stage?.querySelector('[data-video-retry]')?.addEventListener('click', renderLiveVideo);
+    /* The desk feed is unreachable (or D1 is over quota). The newsroom must
+       still show video, so play the studio's own signed briefings and offer
+       the live channels to open directly. Nothing here is labelled LIVE unless
+       the server confirmed it. */
+    const studio = [
+      { src: '/assets/video/assetpulse-overview.mp4', poster: '/assets/video/assetpulse-overview.jpg', title: 'Inside the Assetpulse desk', note: 'How the mining portfolio, the trade centre and payouts fit together.' },
+      { src: '/assets/video/performance-overview.mp4', poster: '/assets/video/performance-overview.jpg', title: 'Performance briefing', note: 'Where the investor pool comes from and how each day is settled.' },
+      { src: '/assets/video/team-session.mp4', poster: '/assets/video/team-session.jpg', title: 'Desk session', note: 'The team walks through risk, reserves and the settlement calendar.' },
+    ];
+    const wires = [
+      { name: 'Bloomberg Television', watch: 'https://www.youtube.com/@markets/live' },
+      { name: 'Yahoo Finance', watch: 'https://www.youtube.com/@YahooFinance/live' },
+      { name: 'CoinDesk', watch: 'https://www.youtube.com/@CoinDesk/live' },
+    ];
+    if (stamp) stamp.textContent = 'studio feed · live desk reconnecting';
+    if (stage) {
+      stage.innerHTML = `<div class="card overflow-hidden">
+          <video class="aspect-video w-full bg-black" controls autoplay muted loop playsinline preload="metadata"
+                 poster="${studio[0].poster}" data-loop-video>
+            <source src="${studio[0].src}" type="video/mp4" />
+          </video>
+          <div class="p-3.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="label-xs">STUDIO</span>
+              <span class="display text-[14px] font-semibold">${studio[0].title}</span>
+            </div>
+            <p class="mt-2 text-[11px] leading-relaxed text-muted">The live wire is reconnecting. Meanwhile, open a channel that is broadcasting now:</p>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              ${wires.map((w) => `<a class="btn btn-ghost btn-sm" href="${esc(w.watch)}" target="_blank" rel="noopener noreferrer nofollow">${esc(w.name)} ↗</a>`).join('')}
+            </div>
+            <button class="btn btn-ghost btn-sm mt-2" type="button" data-video-retry>Retry live desk</button>
+          </div>
+        </div>`;
+      stage.querySelector('[data-video-retry]')?.addEventListener('click', renderLiveVideo);
+    }
+    if (clips) {
+      clips.innerHTML = studio.map((c) => `<div class="card overflow-hidden">
+          <video class="w-full bg-black" controls preload="none" playsinline poster="${esc(c.poster)}">
+            <source src="${esc(c.src)}" type="video/mp4" />
+          </video>
+          <div class="p-3">
+            <div class="label-xs text-blue">Desk briefing</div>
+            <div class="mt-1 text-[12.5px] font-semibold leading-snug">${esc(c.title)}</div>
+            <div class="mt-1 text-[11px] leading-relaxed text-muted">${esc(c.note)}</div>
+          </div>
+        </div>`).join('');
+    }
     return;
   }
   const channels = d.channels || [];
@@ -1530,3 +1568,19 @@ PAGES.signup = async () => {
     } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
   };
 };
+
+/* ------------------------------------------------------- degraded mode ----
+   The failover gateway answers 202 {queued:true} for a write it accepted while
+   D1 is over its daily limit, and serves a per-tab snapshot for a read it could
+   not refresh. Both surface here so the investor is never left guessing. */
+let __apStaleAt = 0;
+window.addEventListener('ap:queued', (e) => {
+  const d = (e && e.detail) || {};
+  toast(d.message || 'Your request is queued and will be applied automatically.', 'ok');
+});
+window.addEventListener('ap:stale', () => {
+  const now = Date.now();
+  if (now - __apStaleAt < 60000) return;
+  __apStaleAt = now;
+  toast('Showing the last saved copy while the desk catches up. Actions you take are queued, not lost.', 'err');
+});

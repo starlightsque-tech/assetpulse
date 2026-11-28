@@ -1,0 +1,31 @@
+# Assetpulse — D1 overage failover gateway
+#
+# Sits in front of the existing Assetpulse Worker. When the upstream Worker or
+# its D1 databases refuse a request (daily row-read/write limit, quota, 5xx,
+# timeout), this gateway keeps the product usable:
+#   · reads  → last good snapshot from KV
+#   · writes → durable queue in KV, replayed by the cron engine once D1 is back
+#
+# Deploy:
+#   npx wrangler kv namespace create AP_FAILOVER
+#   npx wrangler deploy
+# Then point the Pages `_worker.js` UPSTREAM at this worker, or route
+# /api/* to it (see README.md).
+
+name = "assetpulse-failover"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+UPSTREAM = "https://app.assetpulse.workers.dev"
+UPSTREAM_HEALTH_PATH = "/api/public-config"
+UPSTREAM_CRON_PATH = "/api/health/cron"
+SNAPSHOT_MAX_BYTES = "1500000"
+QUEUE_TTL_SECONDS = "604800"
+
+[[kv_namespaces]]
+binding = "AP_FAILOVER"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[triggers]
+crons = ["*/5 * * * *"]

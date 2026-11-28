@@ -13,10 +13,18 @@
  * the Worker's Set-Cookie is passed straight through and later requests send
  * their Cookie header back upstream.
  */
+/* FAILOVER_UPSTREAM (Pages env var) points at the failover gateway worker
+ * (failover-worker/). When it is set, /api/* goes Pages → gateway → Worker, so
+ * an exhausted D1 quota degrades to snapshots + a queued replay instead of a
+ * dead portal. Unset, behaviour is exactly as before. */
 const UPSTREAM = 'https://app.assetpulse.workers.dev';
 
-async function proxy(request, url) {
-  const target = new URL(url.pathname + url.search, UPSTREAM);
+function upstreamFor(env) {
+  return (env && env.FAILOVER_UPSTREAM) || UPSTREAM;
+}
+
+async function proxy(request, url, env) {
+  const target = new URL(url.pathname + url.search, upstreamFor(env));
   const headers = new Headers(request.headers);
   headers.set('x-forwarded-host', url.host);
   headers.set('x-forwarded-proto', 'https');
@@ -44,8 +52,8 @@ async function proxy(request, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) return proxy(request, url);
-    if (url.pathname === '/tawk.js') return proxy(request, url);
+    if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
+    if (url.pathname === '/tawk.js') return proxy(request, url, env);
     if (env && env.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
   },

@@ -65,6 +65,15 @@
 
   function api(p, opts) {
     opts = opts || {};
+    /* Reuse the shared degraded-mode client when it is present (it queues
+       support messages while D1 is over quota and replays them). */
+    if (window.__apApi) {
+      return window.__apApi(p, {
+        method: opts.method || 'GET',
+        headers: { 'content-type': 'application/json' },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    }
     return fetch(p, {
       method: opts.method || 'GET',
       headers: { 'content-type': 'application/json' },

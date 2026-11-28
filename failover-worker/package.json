@@ -1,0 +1,10 @@
+{
+  "name": "assetpulse-failover",
+  "private": true,
+  "type": "module",
+  "description": "Assetpulse D1-overage failover gateway (snapshots + queued write replay)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

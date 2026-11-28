@@ -17,3 +17,21 @@ python3 -m http.server 8080
 ```
 Pages resolve as `/dashboard`, `/deposit`, `/admin/train-emran`, … and the API
 calls need the deployed backend.
+
+## Reliability
+
+- `failover-worker/` — D1-overage gateway: snapshot reads, queued writes,
+  replay cron. See `failover-worker/README.md`.
+- `assets/resilience.js` — browser half of degraded mode, used by `api()`.
+- `tools/healthcheck.mjs` — probes worker, plans, performance, news, live video
+  and the cron engine (`node tools/healthcheck.mjs`).
+- `tools/d1.sh` — D1 backup / verify / restore.
+- `tools/failover-test.mjs` — failover test suite (mock KV + upstream).
+- `ACTIVATION.md` — current production state and the credential-gated steps
+  needed to restore data, re-arm cron and enable the gateway.
+
+## Deploy notes
+
+Pages serves the static app and proxies `/api/*` to the Worker. Set
+`FAILOVER_UPSTREAM` in the Pages project to route `/api/*` through the failover
+gateway; unset, the proxy behaves exactly as before.
