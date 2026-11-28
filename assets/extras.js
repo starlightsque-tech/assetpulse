@@ -499,7 +499,6 @@ export async function chat() {
         ${['Deposit Help', 'Withdraw Help', 'Forgot Password', 'Check Balance', 'Talk to Human'].map((q) => `<button class="btn btn-ghost btn-sm shrink-0" data-quick-q="${esc(q)}">${esc(q)}</button>`).join('')}
       </div>
       <div class="mt-1 max-h-[45vh] space-y-2 overflow-y-auto" data-msg-list>${chatMessagesHtml(d.messages || [], d.supportTyping)}</div>
-      <div class="mt-2 hidden text-center" data-jump-wrap><button class="btn btn-dark btn-sm" data-jump>New messages ↓</button></div>
       <div class="mt-3 flex items-center gap-2">
         <input class="field" data-msg placeholder="Write a message to support…" autocomplete="off" />
         <input type="file" accept="image/*" data-msg-file hidden />
@@ -534,42 +533,15 @@ export async function chat() {
   let supportTyping = !!d.supportTyping;
   let sending = false;
 
-  /* The chat never yanks the reader to the bottom. It only follows new
-     messages while the reader is already at the bottom; scrolling up to read
-     older messages keeps the page exactly where it is, and a small button
-     offers the jump back down when something new lands. */
-  let stickBottom = false;
-  const jumpWrap = $('[data-jump-wrap]');
-  const showJump = () => { if (jumpWrap) jumpWrap.classList.remove('hidden'); };
-  const hideJump = () => { if (jumpWrap) jumpWrap.classList.add('hidden'); };
-  if (list) {
-    list.addEventListener('scroll', () => {
-      stickBottom = (list.scrollHeight - list.scrollTop - list.clientHeight) < 56;
-      if (stickBottom) hideJump();
-    }, { passive: true });
-  }
-
-  let paintedOnce = false;
-  function paint(messages, typing, opts) {
+  function paint(messages, typing) {
     if (!list) return;
     lastMessages = messages || lastMessages;
     supportTyping = !!typing;
     list.innerHTML = chatMessagesHtml(lastMessages, supportTyping);
-    const force = !!(opts && opts.force);
-    if (force || stickBottom) {
-      list.scrollTop = list.scrollHeight;
-      hideJump();
-    } else if (paintedOnce) {
-      /* something changed above the reader — offer the way down, never take it */
-      showJump();
-    }
-    paintedOnce = true;
+    list.scrollTop = list.scrollHeight;
     bindCerts();
   }
   paint(lastMessages, supportTyping);
-
-  const jump = $('[data-jump]');
-  if (jump) jump.onclick = () => { stickBottom = true; list.scrollTop = list.scrollHeight; hideJump(); };
 
   function bindCerts() {
     $$('[data-cert]').forEach((b) => (b.onclick = async () => {
@@ -743,7 +715,7 @@ export async function chat() {
       const started = Date.now();
       const optimistic = lastMessages.concat([{ id: 'pending', role: 'user', body: text || '📎 Screenshot', created_at: new Date().toISOString(),
         kind: file ? 'image' : 'text', meta: file && spot ? { localUrl: null, anchor: spot.anchor, label: 'Your screenshot' } : null }]);
-      paint(optimistic, false, { force: true });
+      paint(optimistic, false);
 
       try {
         let attachment = null;
@@ -1357,6 +1329,74 @@ async function stocks() {
 const tiny = (s) => `<span class="text-[10px] text-muted">${esc(s || '')}</span>`;
 
 export const EXTRA_ADMIN_TABS = {
+  /* Investor payout pool — the 70/20/10 split for every mirrored day, the
+     per-plan daily returns and the maturity settlements booked that day. */
+  pools: async (panel) => {
+    const d = await api('/api/admin/payout-pools?days=30');
+    const days = d.days || [];
+    const engine = d.engine || {};
+    const totals = d.totals || {};
+    const pie = (day) => {
+      const total = Number(day.split_total) || 0;
+      if (!total) return `<div class="grid h-[104px] w-[104px] place-items-center rounded-full bg-page text-[10px] text-muted">no pool</div>`;
+      const a = (Number(day.investor_pct) || 0), b = a + (Number(day.reserve_pct) || 0);
+      return `<div class="h-[104px] w-[104px] rounded-full" title="Investor ${a.toFixed(1)}% · Reserve ${(Number(day.reserve_pct)||0).toFixed(1)}% · Treasury ${(Number(day.treasury_pct)||0).toFixed(1)}%"
+        style="background:conic-gradient(#1a6def 0 ${a}%, #10b981 ${a}% ${b}%, #f0b429 ${b}% 100%)"></div>`;
+    };
+    panel.innerHTML = `<div class="space-y-3">
+      <div class="card p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div><h2 class="display text-[14px] font-bold">Investor payout pool</h2>
+            <p class="mt-0.5 text-[11px] text-muted">Every mirrored day: 70% investor pool · 20% company reserve · 10% treasury. Per-plan daily returns and maturity settlements are read from the payout engine.</p></div>
+          <span class="badge-live">${engine.uncapped ? 'uncapped — pool paid in full' : 'cap ' + pct(Number(engine.cap || 0) * 100, 2)}</span>
+        </div>
+        <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          ${[
+            ['Investor pools (30d)', fmtUSD(totals.investor_pool)],
+            ['Reserve', fmtUSD(totals.reserve)],
+            ['Treasury', fmtUSD(totals.treasury)],
+            ['Maturity payouts', fmtUSD(totals.maturity_total)],
+          ].map(([l, v]) => `<div class="rounded-lg bg-page p-2.5"><div class="label-xs">${l}</div><div class="display mt-0.5 text-[15px] font-bold numeric">${v}</div></div>`).join('')}
+        </div>
+      </div>
+
+      ${days.length ? days.map((day) => `<div class="card p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-3">
+            ${pie(day)}
+            <div>
+              <div class="display text-[13.5px] font-bold">${esc(day.day)}</div>
+              <div class="text-[10.5px] text-muted">pool rate <b class="text-ink">${pct(Number(day.pool_rate) * 100, 4)}</b> · active capital ${fmtUSD(day.active_capital)}</div>
+              <div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px]">
+                <span><span class="inline-block h-2 w-2 rounded-full" style="background:#1a6def"></span> Investor ${fmtUSD(day.investor_pool)} (${pct(day.investor_pct, 1)})</span>
+                <span><span class="inline-block h-2 w-2 rounded-full" style="background:#10b981"></span> Reserve ${fmtUSD(day.reserve)} (${pct(day.reserve_pct, 1)})</span>
+                <span><span class="inline-block h-2 w-2 rounded-full" style="background:#f0b429"></span> Treasury ${fmtUSD(day.treasury)} (${pct(day.treasury_pct, 1)})</span>
+              </div>
+            </div>
+          </div>
+          <div class="text-right">
+            <div class="label-xs">Paid to plans</div>
+            <div class="display text-[15px] font-bold numeric">${fmtUSD(day.returns_total)}</div>
+            <div class="text-[10px] ${day.distributed ? 'text-green' : 'text-[#b26a00]'}">${day.distributed ? 'distributed' : 'pending distribution'}</div>
+          </div>
+        </div>
+
+        <div class="mt-3 grid gap-2 sm:grid-cols-3">
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Daily returns paid</div><div class="numeric text-[13px] font-bold">${fmtUSD(day.returns_total)}</div><div class="text-[10px] text-muted">${day.returns_plans} plan(s) · principal ${fmtUSD(day.returns_principal)}</div></div>
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Maturity settlements</div><div class="numeric text-[13px] font-bold">${fmtUSD(day.maturity.total)}</div><div class="text-[10px] text-muted">${day.maturity.count} plan(s) · capital ${fmtUSD(day.maturity.principal)} + profit ${fmtUSD(day.maturity.profit)}</div></div>
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Carried / remainder</div><div class="numeric text-[13px] font-bold">${fmtUSD(day.remainder)}</div><div class="text-[10px] text-muted">carried in ${fmtUSD(day.carried_in)}</div></div>
+        </div>
+
+        <div class="mt-3 table-wrap">
+          <table class="data"><thead><tr><th>Plan</th><th>Plans</th><th>Principal</th><th>Daily return</th></tr></thead><tbody>
+            ${day.per_plan.length ? day.per_plan.map((r) => `<tr><td>${esc(r.plan)}</td><td class="numeric">${r.plans}</td><td class="numeric">${fmtUSD(r.principal)}</td><td class="numeric font-semibold">${fmtUSD(r.returns)}</td></tr>`).join('') : '<tr><td colspan="4" class="py-2 text-center text-[11.5px] text-muted">No plan returns booked for this day.</td></tr>'}
+          </tbody></table>
+        </div>
+      </div>`).join('') : `<div class="card p-6 text-center text-[12px] text-muted">No investor pool days have been mirrored yet. Close a desk cycle from Admin → Trade portal to create the first day.</div>`}
+    </div>`;
+  },
+
+
   /* Emran's training desk — the operator writes the rules; the worker obeys them
      on the very next message (no deploy, no Flow XO, no external bot). */
   worker: async (panel) => {
