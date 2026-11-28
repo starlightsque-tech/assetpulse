@@ -1041,6 +1041,85 @@ async function renderLiveNews() {
   }
 }
 
+/* Live video for the newsroom: who is on air, plus the desk's own briefings.
+   The server decides what is live; the page only renders it. */
+async function renderLiveVideo() {
+  const area = document.querySelector('[data-live-video-area]');
+  if (!area) return;
+  const stage = area.querySelector('[data-video-stage]');
+  const clips = area.querySelector('[data-video-clips]');
+  const stamp = area.querySelector('[data-video-stamp]');
+  let d;
+  try {
+    d = await api('/api/news/video');
+  } catch (_) {
+    if (stamp) stamp.textContent = 'live video unavailable';
+    if (stage) stage.innerHTML = `<div class="card p-4 text-[12.5px] leading-relaxed text-muted">The live video desk could not be reached just now — <button class="btn btn-ghost btn-sm" type="button" data-video-retry>try again</button></div>`;
+    stage?.querySelector('[data-video-retry]')?.addEventListener('click', renderLiveVideo);
+    return;
+  }
+  const channels = d.channels || [];
+  const live = channels.filter((c) => c.live);
+  if (stamp) {
+    stamp.textContent = live.length
+      ? `${live.length} channel${live.length > 1 ? 's' : ''} live · checked ${relTime(Date.parse(d.updated_at) || Date.now())}`
+      : `no channel on air · checked ${relTime(Date.parse(d.updated_at) || Date.now())}`;
+  }
+  const feature = d.feature || channels[0];
+  const player = feature
+    ? `<div class="card overflow-hidden">
+         <div class="relative aspect-video bg-black">
+           <iframe data-video-frame src="${esc(feature.embed)}" title="${esc(feature.name)} live"
+                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+                   allowfullscreen loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
+                   style="position:absolute;inset:0;width:100%;height:100%;border:0"></iframe>
+         </div>
+         <div class="p-3.5">
+           <div class="flex flex-wrap items-center gap-2">
+             ${feature.live ? '<span class="badge-live">LIVE</span>' : '<span class="label-xs">off air</span>'}
+             <span class="display text-[14px] font-semibold">${esc(feature.name)}</span>
+             <span class="label-xs">· ${esc(feature.topic)}</span>
+           </div>
+           <div class="mt-2 flex flex-wrap gap-1.5" data-video-channels>
+             ${channels.map((c, i) => `<button type="button" data-video-pick="${i}"
+                 class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm">${c.live ? '● ' : ''}${esc(c.name)}</button>`).join('')}
+           </div>
+           <p class="mt-2 text-[11px] leading-relaxed text-muted">
+             ${feature.live
+               ? 'Streaming now. If the player stays blank, the channel may be between programmes — open it directly on YouTube.'
+               : 'This channel is between live programmes right now. The next bulletin usually starts within the hour.'}
+             <a class="font-semibold text-blue" href="${esc(feature.watch)}" target="_blank" rel="noopener noreferrer nofollow">Watch on YouTube ↗</a>
+           </p>
+         </div>
+       </div>`
+    : '<div class="card p-4 text-[12.5px] text-muted">The live desk list is empty right now.</div>';
+  stage.innerHTML = player;
+  stage.querySelector('[data-video-channels]')?.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-video-pick]');
+    if (!b) return;
+    const c = channels[Number(b.dataset.videoPick)];
+    if (!c) return;
+    const frame = stage.querySelector('[data-video-frame]');
+    if (frame) frame.src = c.embed;
+    stage.querySelectorAll('[data-video-pick]').forEach((x) => (x.className = 'btn btn-ghost btn-sm'));
+    b.className = 'btn btn-dark btn-sm';
+    const badge = stage.querySelector('.badge-live, .label-xs');
+    if (badge) badge.outerHTML = c.live ? '<span class="badge-live">LIVE</span>' : '<span class="label-xs">off air</span>';
+  });
+
+  const list = d.clips || [];
+  clips.innerHTML = list.map((c) => `<div class="card overflow-hidden">
+      <video class="w-full bg-black" controls preload="none" playsinline poster="${esc(c.poster)}">
+        <source src="${esc(c.src)}" type="video/mp4" />
+      </video>
+      <div class="p-3">
+        <div class="label-xs text-blue">Desk briefing</div>
+        <div class="mt-1 text-[12.5px] font-semibold leading-snug">${esc(c.title)}</div>
+        <div class="mt-1 text-[11px] leading-relaxed text-muted">${esc(c.note)}</div>
+      </div>
+    </div>`).join('');
+}
+
 PAGES.news = async () => {
   const slug = new URLSearchParams(location.search).get('slug');
   const host = document.querySelector('[data-news-area]');
@@ -1073,6 +1152,7 @@ PAGES.news = async () => {
         </div>
       </div>`;
     await renderLiveNews();
+    await renderLiveVideo();
     return;
   }
   const { news } = await api('/api/news?limit=50');
@@ -1103,6 +1183,14 @@ PAGES.news = async () => {
 
   /* live crypto wire: 24/7 feed, silently refreshed while the page is open */
   await renderLiveNews();
+  await renderLiveVideo();
+  const videoBtn = document.querySelector('[data-video-refresh]');
+  if (videoBtn) videoBtn.addEventListener('click', renderLiveVideo);
+  if (window.__liveVideoTimer) clearInterval(window.__liveVideoTimer);
+  window.__liveVideoTimer = setInterval(() => {
+    if (document.hidden) return;
+    renderLiveVideo();
+  }, 300000);
   const refreshBtn = document.querySelector('[data-live-refresh]');
   if (refreshBtn) refreshBtn.addEventListener('click', renderLiveNews);
   if (window.__liveNewsTimer) clearInterval(window.__liveNewsTimer);
