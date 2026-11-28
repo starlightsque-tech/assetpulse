@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /admin/
 Disallow: /dashboard/
-Sitemap: https://assetpulse-app.pages.dev/sitemap.xml
+Sitemap: https://assetpulse-apps.pages.dev/sitemap.xml
