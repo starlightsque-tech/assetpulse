@@ -31,7 +31,9 @@ const MAX_ATTEMPTS = 8;
 
 /* Paths whose writes must never be dropped while D1 is over quota. */
 const QUEUEABLE = [
-  /^\/api\/auth\//,
+  /* auth is deliberately NOT queued: a queued sign-in would hand the browser a
+     "success" with no session, and a queued sign-up with no verification email.
+     Those two fail fast with a clear message instead. */
   /^\/api\/invest(\/|$)/,
   /^\/api\/stocks\/(buy|sell)$/,
   /^\/api\/deposit$/,

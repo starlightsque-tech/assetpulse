@@ -16,7 +16,6 @@ This worker sits in front of the Worker and keeps the product usable:
 
 ## What is protected
 
-* Sign-in / sign-up / logout
 * Plan activation (`/api/invest`)
 * Stock investing (`/api/stocks/buy`, `/api/stocks/sell`)
 * Deposits, withdrawals, transfers, conversion
@@ -26,6 +25,8 @@ This worker sits in front of the Worker and keeps the product usable:
   `/api/plans`, `/api/performance`, `/api/stocks`
 
 Admin payloads are **never** snapshotted (they can contain investor data).
+Sign-in and sign-up are deliberately not queued — an outage returns a clear
+error instead of a fake success with no session.
 
 ## Safety properties
 
