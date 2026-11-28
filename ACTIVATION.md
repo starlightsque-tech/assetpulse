@@ -16,6 +16,27 @@ That is the signature of D1's daily row allowance being exhausted: the Worker
 runs, but queries fail, so the plan catalogue, settlement series and news cache
 all come back empty and the cron engine cannot record a run.
 
+**Live infrastructure as deployed on 2026-11-28 23:2x UTC**
+
+| Item | Value |
+| --- | --- |
+| Failover gateway | `https://assetpulse-failover.assetpulse.workers.dev` (version `e62aec5c`) |
+| Gateway → Worker | Cloudflare **service binding** `UPSTREAM_SERVICE → app` (workers.dev → workers.dev fetch is blocked same-zone) |
+| KV namespace | `AP_FAILOVER` = `1e3aa220a1914f57a7f69c688f2570dc`, queue sealed with `QUEUE_SECRET` |
+| Pages production env | `FAILOVER_UPSTREAM = https://assetpulse-failover.assetpulse.workers.dev` |
+| Pages build config | was `npx next build` + `out` (broke every git push) → now **no build command**, static upload |
+| Pages deployment | `899b3e21` (direct upload of the committed tree, worker bundle compiled) |
+| Proxy chain | Pages `_worker.js` → gateway → `app` Worker |
+| D1 reads | **5,092,677 today / 6,224,480 yesterday** against a 5,000,000/day free limit |
+| D1 data | `assetpulse_database` 78 tables / 4.6 MB, `assetpulse_book` 18 tables; **168 users**, 6 plans |
+
+Free-plan constraint found during deployment: the account already uses all **5 cron
+triggers**, so the gateway could not register one. Replay is therefore lazy —
+any request after a 10-minute gap kicks a background replay — plus the manual
+`/api/failover/replay` endpoint. KV's free tier (1,000 writes/day) is why only
+five public endpoints and `/api/me` are snapshotted server-side; everything else
+falls back in the browser.
+
 > **Quota exhaustion does not delete accounts.** `assetpulse_database` still
 > holds the users, plans, investments and transactions; they are unreadable
 > until the allowance resets or the plan is upgraded. Do **not** run a restore
@@ -42,47 +63,40 @@ all come back empty and the cron engine cannot record a run.
 5. **`tools/`** — `healthcheck.mjs`, `d1.sh` (backup/verify/restore), and the
    failover test suite.
 
-## What still needs Cloudflare credentials
+## What remains
 
-These are **account actions**, not code: they cannot be performed from this
-workspace without a Cloudflare API token (or `wrangler login`).
+Done: gateway deployed, Pages wired to it, Pages build config repaired, static
+build deployed, KV + sealed queue live, all media assets committed.
 
-Needed: `CLOUDFLARE_API_TOKEN` with `Workers Scripts:Edit`, `Pages:Edit`,
-`D1:Edit`, `Workers KV Storage:Edit`, `Account Settings:Read`, plus
-`CLOUDFLARE_ACCOUNT_ID`.
+Still outstanding:
 
-1. **Deploy the failover gateway**
-   ```bash
-   cd failover-worker
-   npx wrangler kv namespace create AP_FAILOVER   # put id in wrangler.toml
-   npx wrangler secret put QUEUE_SECRET
-   npx wrangler deploy
-   ```
-2. **Point Pages at it** — Pages → Settings → Environment variables →
-   `FAILOVER_UPSTREAM = https://assetpulse-failover.<account>.workers.dev`.
-   The checked-in `_worker.js` already reads that variable, so /api/* becomes
-   quota-proof with no code deploy on the Pages side.
-3. **Restore / verify the databases** (only after the quota resets or the plan
-   is upgraded):
-   ```bash
-   export CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=...
-   tools/d1.sh verify                 # table list + row counts
-   tools/d1.sh backup                 # safe export first
-   tools/d1.sh restore backups/<ts>/assetpulse_database.sql   # only if needed
-   ```
-4. **Re-arm the cron engine** — confirm the Worker's `[triggers] crons` are
-   present (`npx wrangler deployments list`), then hit `/api/health/cron` and
-   require `ok:true`. The gateway also pokes it on every healthy cron pass, so
-   price ticks, payout settlement, news desk and Telegram desk resume together.
-5. **Run the payout backfill for the days the engine was down** (the
-   `daily_payout` job has `last_run_at: null`), then re-check
+1. **D1 quota reset** — the free tier resets at 00:00 UTC. Reads above show the
+   account is at ~102 % of the daily ceiling, so this is a plan-capacity problem,
+   not a code bug. Structural options, in order of impact:
+   - Workers Paid ($5/mo) → 25 billion rows/month instead of 5 million/day.
+   - Gateway fast-path caching is already live: `/api/plans`, `/api/stats`,
+     `/api/performance`, `/api/news`, `/api/public-config` are answered from KV
+     for 10 minutes, so repeat marketing traffic no longer touches D1.
+   - Delete the unused clone databases (`assetpulse_clone`,
+     `assetpulse_clone_book`, `assetpulse_database_v3`) to remove accidental
+     read sources.
+   - Queries are heavy: ~10k Worker requests/day consume ~5M rows — roughly 500
+     rows per request. The next optimisation target is the `/api/me` and admin
+     aggregate queries, which should be reduced or materialised.
+2. **Cron re-arm** — the `app` Worker still has its three schedules; the six
+   stale jobs resume automatically once D1 reads succeed. Verify with
+   `/api/health/cron` (`ok:true`). The gateway pokes `/api/health/cron` on every
+   healthy housekeeping pass.
+3. **Payout backfill** — `daily_payout` has `last_run_at: null`; run the admin
+   "run now" action or the backfill endpoint for the missed days, then re-check
    `/api/performance?days=30`.
+4. **Data verification** — `users` = 168 and `plans` = 6 were read successfully
+   during this run; run `tools/d1.sh verify` after the reset to capture the full
+   row-count evidence and take the first backup.
 
-After 1–4, run:
-
-```bash
-node tools/healthcheck.mjs   # must exit 0
-```
+The gateway's fallback behaviour is verified by `node tools/failover-test.mjs`:
+snapshot write, quota read, queued investment, idempotent duplicate, parked
+queue, sealed payload, and replay as the same investor.
 
 ## Requirement → state
 

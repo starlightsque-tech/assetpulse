@@ -69,9 +69,26 @@ curl -s https://assetpulse-failover.<account>.workers.dev/api/failover/status
 curl -sI https://app.assetpulse/.../api/plans | grep x-ap-
 ```
 
-## Cron
+## Deployment reality (2026-11-28)
 
-`wrangler.toml` registers `*/5 * * * *`. The handler:
+Deployed at `https://assetpulse-failover.assetpulse.workers.dev` with
+`UPSTREAM_SERVICE → app` (service binding) and KV `AP_FAILOVER` =
+`1e3aa220a1914f57a7f69c688f2570dc`.
+
+This account is on the Workers free plan, which allows **5 cron triggers per
+account and all five are used**, so the gateway could not register `*/5`. Replay
+therefore runs lazily: the first request after a 10-minute gap triggers a
+background replay (guarded by `state:last_housekeeping`), and
+`GET /api/failover/replay` runs it on demand. If the plan is upgraded, re-add:
+
+```toml
+[triggers]
+crons = ["*/5 * * * *"]
+```
+
+## Cron (when a trigger is available)
+
+The handler:
 
 1. probes the upstream health path,
 2. parks the queue while D1 is still over quota,

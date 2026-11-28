@@ -25,7 +25,10 @@ QUEUE_TTL_SECONDS = "604800"
 
 [[kv_namespaces]]
 binding = "AP_FAILOVER"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "1e3aa220a1914f57a7f69c688f2570dc"
 
-[triggers]
-crons = ["*/5 * * * *"]
+# The Assetpulse Worker. Workers cannot fetch a same-zone workers.dev hostname,
+# so the gateway calls it through this service binding (UPSTREAM is the fallback).
+[[services]]
+binding = "UPSTREAM_SERVICE"
+service = "app"

@@ -48,17 +48,15 @@ const QUEUEABLE = [
 ];
 
 /* Public GETs refreshed by the cron so the marketing site never goes blank. */
+/* Deliberately small: every entry costs KV writes (free tier: 1k/day). */
 const PUBLIC_SNAPSHOTS = [
   '/api/public-config',
-  '/api/public-settings',
   '/api/plans',
   '/api/stats',
   '/api/performance?days=90',
   '/api/news?limit=50',
-  '/api/news/live',
-  '/api/news/video',
-  '/api/reviews',
 ];
+const PRIVATE_SNAPSHOT_PATHS = new Set(['/api/me']);
 
 /* ---- queue payload sealing ---------------------------------------------
  * A queued authenticated write has to carry the investor's session cookie so it
@@ -132,9 +130,43 @@ async function sha256(str) {
 async function makeSnapshotKey(request, url) {
   const cookie = request.headers.get('cookie') || '';
   if (url.pathname.startsWith('/api/admin/')) return null;
-  const scope = cookie ? 'priv:' + (await sha256(cookie)).slice(0, 32) : 'pub';
-  return `snap:${scope}:${url.pathname}${url.search}`;
+  if (!cookie) return `snap:pub:${url.pathname}${url.search}`;
+  /* Private snapshots are expensive in KV writes and sensitive; keep them to
+     the one endpoint the portal cannot render without. Everything else falls
+     back to the browser's own per-tab copy. */
+  if (!PRIVATE_SNAPSHOT_PATHS.has(url.pathname)) return null;
+  return `snap:priv:${(await sha256(cookie)).slice(0, 32)}:${url.pathname}${url.search}`;
 }
+
+const SNAPSHOT_MIN_SECONDS = 600; /* KV free tier allows 1k writes/day */
+/* Serve a recent snapshot without touching D1 at all. This is the read-volume
+   fix: repeat page loads collapse into one query per TTL instead of one per
+   user per screen.
+   Only public, non-volatile endpoints take the fast path — an investor's
+   balance (/api/me) is always read live and only falls back to a snapshot when
+   D1 actually fails, so money is never shown from a stale cache. */
+const FRESH_PUBLIC_SECONDS = 600;
+const HOUSEWORK_SECONDS = 600;
+const FAST_PUBLIC = new Set([
+  '/api/plans',
+  '/api/stats',
+  '/api/performance',
+  '/api/news',
+  '/api/public-config',
+  '/api/public-settings',
+  '/api/reviews',
+  '/api/company',
+]);
+
+/* Endpoints that must reflect reality immediately — never served from a
+   fast-path snapshot. */
+const NO_FAST_PATH = new Set([
+  '/api/failover/status',
+  '/api/failover/replay',
+  '/api/news/live',
+  '/api/news/video',
+  '/api/auth/logout',
+]);
 
 async function readSnapshot(env, key, maxBytes) {
   if (!key) return null;
@@ -150,9 +182,19 @@ async function readSnapshot(env, key, maxBytes) {
   }
 }
 
-async function writeSnapshot(env, key, res, bodyText, maxBytes) {
+async function writeSnapshot(env, key, res, bodyText, maxBytes, minSeconds = SNAPSHOT_MIN_SECONDS) {
   if (!key || !bodyText || bodyText.length > maxBytes) return;
   try {
+    /* Throttle: a snapshot older than minSeconds is refreshed, otherwise the
+       cached copy is kept. This keeps KV writes well inside the free allowance. */
+    const effectiveMin = key.startsWith('snap:priv:') ? 3600 : minSeconds;
+  if (effectiveMin > 0) {
+      const prev = await env.AP_FAILOVER.get(key, { type: 'json' });
+      if (prev && prev.at) {
+        const age = (Date.now() - Date.parse(prev.at)) / 1000;
+        if (age >= 0 && age < effectiveMin) return;
+      }
+    }
     await env.AP_FAILOVER.put(
       key,
       JSON.stringify({
@@ -181,9 +223,22 @@ function snapshotResponse(snap, extra = {}) {
   });
 }
 
+/* Workers cannot fetch a same-zone workers.dev URL, so the gateway talks to the
+   Assetpulse Worker through a service binding when one is configured. */
+function upFetch(env, path, init) {
+  if (env.UPSTREAM_SERVICE) {
+    const u = new URL(path, 'https://upstream.internal');
+    return env.UPSTREAM_SERVICE.fetch(new Request(u.toString(), init));
+  }
+  return fetch(new URL(path, env.UPSTREAM).toString(), init);
+}
+
 async function callUpstream(env, request, url, rawBody) {
-  const target = new URL(url.pathname + url.search, env.UPSTREAM);
   const headers = new Headers(request.headers);
+  /* Let fetch derive Host from the upstream URL: forwarding the gateway's own
+     Host makes Cloudflare route the request back to this worker (404 loop). */
+  headers.delete('host');
+  headers.delete('cf-connecting-ip');
   headers.set('x-forwarded-host', url.host);
   headers.set('x-forwarded-proto', 'https');
   headers.set('x-ap-failover', '1');
@@ -197,7 +252,8 @@ async function callUpstream(env, request, url, rawBody) {
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
   init.signal = controller.signal;
   try {
-    const res = await fetch(new Request(target.toString(), init));
+    const path = url.pathname + url.search;
+    const res = await upFetch(env, path, init);
     const text = await res.clone().text();
     return { res, text, ok: true };
   } catch (e) {
@@ -265,9 +321,36 @@ async function handle(request, env) {
     );
   }
 
+  if (url.pathname === '/api/failover/replay') {
+    const healthy = await upstreamHealthy(env);
+    if (!healthy) {
+      return new Response(JSON.stringify({ ok: false, healthy, replayed: null }), { status: 503, headers: JSON_HEADERS });
+    }
+    const result = await replay(env, 10);
+    const refreshed = await refreshSnapshots(env);
+    return new Response(JSON.stringify({ ok: true, healthy, replayed: result, snapshots: refreshed }), { headers: JSON_HEADERS });
+  }
+
   const rawBody =
     request.method !== 'GET' && request.method !== 'HEAD' ? await request.arrayBuffer() : null;
   const snapKey = await makeSnapshotKey(request, url);
+
+  /* Fast path: a warm snapshot inside its TTL answers without an upstream call. */
+  if (
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    snapKey &&
+    snapKey.startsWith('snap:pub:') &&
+    FAST_PUBLIC.has(url.pathname) &&
+    !NO_FAST_PATH.has(url.pathname)
+  ) {
+    const warm = await readSnapshot(env, snapKey, maxBytes);
+    if (warm && warm.at) {
+      const age = (Date.now() - Date.parse(warm.at)) / 1000;
+      if (age >= 0 && age < FRESH_PUBLIC_SECONDS) {
+        return snapshotResponse(warm, { 'x-ap-cache': 'fresh', 'x-ap-age': String(Math.round(age)) });
+      }
+    }
+  }
 
   const up = await callUpstream(env, request, url, rawBody);
 
@@ -313,7 +396,7 @@ async function handle(request, env) {
   );
 }
 
-async function replay(env, limit = 40) {
+async function replay(env, limit = 10) {
   const list = await env.AP_FAILOVER.list({ prefix: 'q:', limit });
   const now = Date.now();
   let sent = 0;
@@ -334,7 +417,6 @@ async function replay(env, limit = 40) {
       continue;
     }
 
-    const target = new URL(item.path, env.UPSTREAM);
     const headers = new Headers({ 'content-type': item.contentType, 'x-ap-replay': '1', 'x-ap-idem': item.ticket });
     if (item.cookie) headers.set('cookie', item.cookie);
 
@@ -343,7 +425,7 @@ async function replay(env, limit = 40) {
     let res = null;
     let text = '';
     try {
-      res = await fetch(target.toString(), {
+      res = await upFetch(env, item.path, {
         method: item.method,
         headers,
         body: item.body == null ? undefined : item.body,
@@ -382,9 +464,8 @@ async function refreshSnapshots(env) {
   const maxBytes = Number(env.SNAPSHOT_MAX_BYTES || 1500000);
   let ok = 0;
   for (const path of PUBLIC_SNAPSHOTS) {
-    const url = new URL(path, env.UPSTREAM);
     try {
-      const res = await fetch(url.toString(), { headers: { 'x-ap-cron': 'snapshot' } });
+      const res = await upFetch(env, path, { headers: { 'x-ap-cron': 'snapshot' } });
       const text = await res.text();
       if (res.ok && !isQuotaFailure(res.status, text)) {
             await writeSnapshot(env, `snap:pub:${path}`, res, text, maxBytes);
@@ -399,7 +480,7 @@ async function refreshSnapshots(env) {
 
 async function upstreamHealthy(env) {
   try {
-    const res = await fetch(new URL(env.UPSTREAM_HEALTH_PATH || '/api/public-config', env.UPSTREAM), {
+    const res = await upFetch(env, env.UPSTREAM_HEALTH_PATH || '/api/public-config', {
       headers: { 'x-ap-cron': 'probe' },
       signal: AbortSignal.timeout(5000),
     });
@@ -410,8 +491,28 @@ async function upstreamHealthy(env) {
   }
 }
 
+/* Free-plan friendly housekeeping: no cron trigger needed. At most once a
+   minute, a request that finds a non-empty queue (or stale snapshots) kicks a
+   background replay — so the product heals as soon as traffic returns. */
+async function maybeHousekeeping(env) {
+  try {
+    const last = Number(await env.AP_FAILOVER.get('state:last_housekeeping')) || 0;
+    if (Date.now() - last < HOUSEWORK_SECONDS * 1000) return;
+    await env.AP_FAILOVER.put('state:last_housekeeping', String(Date.now()), { expirationTtl: 86400 });
+    if (!(await upstreamHealthy(env))) {
+      await env.AP_FAILOVER.put('state:last_cron', JSON.stringify({ at: new Date().toISOString(), healthy: false }), { expirationTtl: 604800 });
+      return;
+    }
+    const queue = await env.AP_FAILOVER.list({ prefix: 'q:', limit: 1 });
+    if (queue.keys.length) await replay(env, 10);
+    await refreshSnapshots(env);
+    await env.AP_FAILOVER.put('state:last_cron', JSON.stringify({ at: new Date().toISOString(), healthy: true }), { expirationTtl: 604800 });
+  } catch (_) {}
+}
+
 export default {
   async fetch(request, env, ctx) {
+    if (ctx && ctx.waitUntil) ctx.waitUntil(maybeHousekeeping(env));
     try {
       return await handle(request, env);
     } catch (e) {
@@ -436,7 +537,7 @@ export default {
         await refreshSnapshots(env);
         if (env.UPSTREAM_CRON_PATH) {
           try {
-            await fetch(new URL(env.UPSTREAM_CRON_PATH, env.UPSTREAM), {
+            await upFetch(env, env.UPSTREAM_CRON_PATH, {
               headers: { 'x-ap-cron': 'engine' },
               signal: AbortSignal.timeout(8000),
             });
