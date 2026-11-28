@@ -1,0 +1,249 @@
+/**
+ * Assetpulse — install the app (single source of truth).
+ *
+ * v7 — one controller for every install control on the site.
+ *
+ * Rules this file now enforces:
+ *   1. ONE invitation on screen at a time. `#ap-install-banner` is the only
+ *      banner; anything else that used to inject its own install card is
+ *      suppressed (app.js delegates here, see `maybeShowInstallPrompt`).
+ *   2. Nothing is shown when the app is already installed. Five independent
+ *      signals are checked (bridge, display-mode, iOS standalone, Android
+ *      WebView, getInstalledRelatedApps + a persisted `appinstalled` flag), and
+ *      the banner is removed the moment installation completes.
+ *   3. Tapping Install installs to the home screen in one step: the browser's
+ *      own install prompt is used (`beforeinstallprompt`), so nothing is
+ *      downloaded through the Downloads folder and no "file might be harmful"
+ *      warning appears. The APK is only offered as a last resort, on browsers
+ *      that cannot install a web app at all, behind an explicit second tap.
+ */
+(function () {
+  if (window.__apInstallBooted) return;
+  window.__apInstallBooted = true;
+
+  var BANNER_ID = 'ap-install-banner';
+  var APK = '/download/assetpulse-latest.apk';
+  var DISMISS_KEY = 'ap_install_banner_dismissed_at';
+  var STARTED_KEY = 'ap_install_started_at';
+  var INSTALLED_KEY = 'ap_app_installed_at';
+  var DISMISS_FOR = 14 * 24 * 3600 * 1000;
+  var STARTED_FOR = 180 * 24 * 3600 * 1000;
+
+  var deferred = null;      // the browser's install prompt, when it offers one
+  window.__apDeferredInstall = null;
+
+  function ls(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
+  function lset(key, v) { try { localStorage.setItem(key, v); } catch (_) {} }
+  function read(key) { return +ls(key) || 0; }
+  function fresh(key, ttl) { var t = read(key); return !!t && Date.now() - t < ttl; }
+
+  /* ------------------------------------------------------------ detection */
+
+  function isStandalone() {
+    try {
+      if (window.Capacitor) return true;
+      if (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches
+        || window.matchMedia('(display-mode: fullscreen)').matches
+        || window.matchMedia('(display-mode: minimal-ui)').matches)) return true;
+      if (navigator.standalone === true) return true;
+      var ua = navigator.userAgent || '';
+      if (/Android/i.test(ua) && /;\s*wv[;)]/i.test(ua)) return true;
+      if (/AssetpulseApp/i.test(ua)) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  /* Android Chrome can tell us, from the site, whether OUR app is installed. */
+  var relatedAppsChecked = false;
+  function crossCheckInstalled() {
+    if (relatedAppsChecked) return Promise.resolve(isInstalled());
+    relatedAppsChecked = true;
+    if (!navigator.getInstalledRelatedApps) return Promise.resolve(isInstalled());
+    return navigator.getInstalledRelatedApps().then(function (apps) {
+      if (apps && apps.length) {
+        lset(INSTALLED_KEY, String(Date.now()));
+        dropBanners();
+      }
+      return isInstalled();
+    }).catch(function () { return isInstalled(); });
+  }
+
+  function isInstalled() {
+    if (read(INSTALLED_KEY)) return true;
+    return isStandalone();
+  }
+
+  function isAndroid() { return /Android/i.test(navigator.userAgent || ''); }
+  function isIOS() { return /iPhone|iPad|iPod/i.test(navigator.userAgent || ''); }
+
+  /* -------------------------------------------------------------- banners */
+
+  function dropBanners() {
+    var el = document.getElementById(BANNER_ID);
+    if (el) el.remove();
+    /* older builds injected a second card; make sure none survives */
+    Array.prototype.forEach.call(document.querySelectorAll('[data-install-popup]'), function (n) {
+      n.remove();
+    });
+  }
+
+  function markInstalled() {
+    lset(INSTALLED_KEY, String(Date.now()));
+    dropBanners();
+  }
+
+  /* ------------------------------------------------------------- the flow */
+
+  /* The one action every "Install app" control performs. */
+  window.installAssetPulse = function installAssetPulse() {
+    if (isInstalled()) { markInstalled(); return; }
+    markInstalled_soft();          // hide the banner: the decision was made
+
+    var prompt = deferred || window.__apDeferredInstall;
+    if (prompt && typeof prompt.prompt === 'function') {
+      prompt.prompt();
+      var done = function (choice) {
+        if (choice && (choice.outcome === 'accepted' || choice === 'accepted')) markInstalled();
+        else { deferred = null; window.__apDeferredInstall = null; }
+      };
+      try {
+        var r = prompt.prompt();
+        if (r && typeof r.then === 'function') r.then(function () { return prompt.userChoice; }).then(done).catch(function () {});
+        else if (prompt.userChoice && typeof prompt.userChoice.then === 'function') prompt.userChoice.then(done);
+      } catch (_) {}
+      deferred = null;
+      window.__apDeferredInstall = null;
+      return;
+    }
+
+    /* No native prompt yet (Safari, Firefox, some in-app browsers). On Android
+       the APK is the only way to a home-screen icon, so offer it behind a
+       clear second tap instead of starting a download nobody asked for. */
+    instructions();
+  };
+
+  function markInstalled_soft() {
+    lset(STARTED_KEY, String(Date.now()));
+    dropBanners();
+  }
+
+  function instructions() {
+    var box = document.createElement('div');
+    box.setAttribute('data-ap-install-help', '');
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;background:rgba(15,23,42,.55);padding:16px';
+    box.innerHTML =
+      '<div style="width:100%;max-width:420px;background:#fff;border-radius:16px;padding:20px">' +
+        '<div style="font:700 15px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#0f172a">Install Assetpulse</div>' +
+        '<p style="margin:8px 0 0;font:400 11.5px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#64748b">' +
+          (isIOS()
+            ? 'On iPhone / iPad: tap <b>Share</b>, then <b>Add to Home Screen</b> — Assetpulse then opens full-screen like any app.'
+            : isAndroid()
+              ? 'This browser cannot add Assetpulse to the home screen directly. Open the page in <b>Chrome</b> and tap the install icon in the address bar, or install the Android package below.'
+              : 'Use the install icon in your browser’s address bar to add Assetpulse to your device.') +
+        '</p>' +
+        (isAndroid() ? '<a href="' + APK + '" download style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Install the Android app (.apk)</a>' : '') +
+        '<button type="button" data-x style="display:block;width:100%;margin-top:8px;background:transparent;border:0;color:#64748b;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:11px;cursor:pointer">Close</button>' +
+      '</div>';
+    document.body.appendChild(box);
+    box.querySelector('[data-x]').onclick = function () { box.remove(); };
+    box.onclick = function (e) { if (e.target === box) box.remove(); };
+  }
+
+  /* ------------------------------------------------- every existing button */
+
+  /* Capture phase so a view's own handler cannot start a competing download. */
+  document.addEventListener('click', function (e) {
+    var b = e.target && e.target.closest ? e.target.closest('[data-install]') : null;
+    if (!b) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    window.installAssetPulse();
+  }, true);
+
+  /* --------------------------------------------------------- the banner */
+
+  function showBanner() {
+    if (isInstalled()) { dropBanners(); return; }
+    if (!isAndroid() && !deferred && !window.__apDeferredInstall) return;   // desktop/iOS: no nag
+    if (fresh(DISMISS_KEY, DISMISS_FOR)) return;
+    if (fresh(STARTED_KEY, STARTED_FOR)) return;
+    if (/^\/(admin|internal)/.test(location.pathname)) return;
+    if (document.getElementById(BANNER_ID)) return;
+    Array.prototype.forEach.call(document.querySelectorAll('[data-install-popup]'), function (n) { n.remove(); });
+
+    /* The invitation stops at the middle of the screen (never stretches to the
+       right edge), so the floating Support button — which sits bottom-right —
+       can never sit on top of the Install button. */
+    var el = document.createElement('div');
+    el.id = BANNER_ID;
+    var phone = (window.innerWidth || 0) < 640;
+    el.style.cssText = 'position:fixed;left:10px;right:auto;width:min(430px,calc(50vw - 14px));max-width:calc(50vw - 14px);margin:0;z-index:2147482900;display:flex;gap:8px;align-items:center;' +
+      'background:#0b1b33;color:#fff;border-radius:14px;padding:9px 10px;box-shadow:0 8px 28px rgba(0,0,0,.35);' +
+      'bottom:calc(' + (phone ? '88px' : '14px') + ' + env(safe-area-inset-bottom,0px));' +
+      'font:400 12px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif';
+    el.innerHTML =
+      '<button aria-label="Dismiss" data-ap-dismiss style="background:transparent;border:0;color:#9fb0c6;font-size:15px;padding:2px 4px 2px 0;cursor:pointer;flex:none">✕</button>' +
+      '<img class="apib-logo" src="/assets/icon-192.png" alt="" style="width:30px;height:30px;border-radius:8px;flex:none" />' +
+      '<div style="flex:1;min-width:0"><b style="font-size:12px;display:block;line-height:1.3">Get the Assetpulse app</b>' +
+      '<div class="apib-sub" style="color:#9fb0c6;font-size:10.5px;line-height:1.35">Add it to your home screen.</div></div>' +
+      '<button type="button" data-ap-install style="background:#1a6def;color:#fff;border:0;border-radius:9px;padding:8px 12px;font-weight:600;font-size:11.5px;flex:none;cursor:pointer">Install</button>';
+    el.querySelector('[data-ap-install]').onclick = function () { window.installAssetPulse(); };
+    el.querySelector('[data-ap-dismiss]').onclick = function () {
+      lset(DISMISS_KEY, String(Date.now()));
+      el.remove();
+    };
+    if (!document.getElementById('ap-install-style')) {
+      var st = document.createElement('style');
+      st.id = 'ap-install-style';
+      st.textContent =
+        '#ap-install-banner{box-sizing:border-box}' +
+        '@media (max-width:640px){' +
+        '#ap-install-banner{left:8px;width:calc(50vw - 12px);max-width:calc(50vw - 12px);padding:8px 9px;gap:6px}' +
+        '#ap-install-banner .apib-logo{display:none}' +
+        '#ap-install-banner .apib-sub{display:none}' +
+        '#ap-install-banner b{font-size:11px;line-height:1.25}' +
+        '#ap-install-banner [data-ap-install]{padding:7px 10px;font-size:11px}' +
+        '}';
+      document.head.appendChild(st);
+    }
+    document.body.appendChild(el);
+  }
+
+  /* ---------------------------------------------------- browser plumbing */
+
+  window.addEventListener('beforeinstallprompt', function (e) {
+    /* suppress the browser's own mini-infobar — this banner is the only one */
+    e.preventDefault();
+    deferred = e;
+    window.__apDeferredInstall = e;
+    document.querySelectorAll('[data-install]').forEach(function (b) { b.hidden = false; });
+    var el = document.getElementById(BANNER_ID);
+    if (el) el.querySelector('[data-ap-install]').textContent = 'Install';
+    setTimeout(function () { if (!isInstalled()) showBanner(); }, 1500);
+  });
+
+  window.addEventListener('appinstalled', function () {
+    deferred = null;
+    window.__apDeferredInstall = null;
+    markInstalled();
+  });
+
+  window.addEventListener('pageshow', function () {
+    if (isInstalled()) dropBanners();
+    else crossCheckInstalled().then(function (installed) { if (installed) dropBanners(); });
+  });
+
+  function boot() {
+    crossCheckInstalled().then(function (installed) {
+      if (installed) { dropBanners(); return; }
+      /* give beforeinstallprompt a moment to arrive, then decide */
+      setTimeout(showBanner, deferred || window.__apDeferredInstall ? 0 : 6000);
+    });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  /* a stray second copy of this file must never add a second banner */
+  window.__apInstallOnce = true;
+})();

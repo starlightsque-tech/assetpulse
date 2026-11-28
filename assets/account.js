@@ -1,0 +1,4454 @@
+import './video-controls.js?v=41';
+
+/* Assetpulse — investor portal + admin views */
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent } from './app.js?v=37';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=29';
+import { renderPortal } from './portal-admin.js?v=28';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=35';
+import { renderBook } from './book.js?v=28';
+import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
+import { renderTrainEmran } from './train-emran.js?v=1';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+const TIER = {
+  free: { label: 'Free', cls: 'tier-free', star: false },
+  premium: { label: 'Premium', cls: 'tier-premium', star: true },
+  supreme: { label: 'Supreme', cls: 'tier-supreme', star: true },
+  unlimited: { label: 'VIP', cls: 'tier-unlimited', star: true },
+};
+
+const view = (html) => {
+  const host = $('#view');
+  host.innerHTML = html;
+  applyLang();
+  applyContent();
+  return host;
+};
+
+function gate(message = 'Please sign in to open your account.') {
+  return view(`
+    <div class="mx-auto max-w-md">
+      <div class="card card-pad text-center">
+        <h1 class="display text-[18px] font-bold">Sign in required</h1>
+        <p class="mt-2 text-[12.5px] text-muted">${esc(message)}</p>
+        <div class="mt-5 flex justify-center gap-2">
+          <a class="btn btn-dark btn-sm" href="/login">Sign in</a>
+          <a class="btn btn-ghost btn-sm" href="/signup">Create account</a>
+        </div>
+      </div>
+    </div>`);
+}
+
+function loading() {
+  return view(`<div class="mx-auto max-w-md space-y-3"><div class="h-20 skeleton"></div><div class="h-40 skeleton"></div></div>`);
+}
+
+function balCard({ cls, label, primary, secondary, note }) {
+  return `<div class="grad-card ${cls}">
+    <div class="cap">${label}</div>
+    <div class="amt numeric">${primary}</div>
+    <div class="usd numeric">${secondary}</div>
+    <div class="note">${note}</div>
+  </div>`;
+}
+
+/* Verification mark.
+   Free tier   → the word "verified" in green, no badge.
+   Upgraded    → the star badge with "verified*" underneath it. */
+const PAID_TIERS = new Set(['premium', 'supreme', 'unlimited']);
+function verifiedMark(emailVerified, tierKey) {
+  if (!emailVerified) return '<span class="badge-warn">Unverified</span>';
+  if (!PAID_TIERS.has(String(tierKey || 'free'))) {
+    return '<span class="v-verified-text">verified</span>';
+  }
+  return `<span class="v-verified-badge" title="Verified investor">
+    <img src="/assets/verified-badge.svg?v=1" alt="Verified" width="22" height="22" />
+    <span class="v-verified-star">verified*</span>
+  </span>`;
+}
+
+const qa = (href, label, icon, tone = 'blue', extra = '') => `
+  <a class="quick-tile" href="${href}" ${extra}>
+    <span class="quick-ico bg-${tone}/10 text-${tone}">${ICONS[icon] || ICONS.wallet}</span>
+    <span class="text-[11px] leading-tight">${label}</span>
+  </a>`;
+
+/* ------------------------------------------------------------ dashboard */
+
+async function loadMe() {
+  const data = await api('/api/me');
+  return data;
+}
+
+const VIEWS = {};
+
+/* The “Connect with a coin reverse agent” link the operator set in the admin
+   panel (Admin → Settings → Button links, or the reversal agent link). Fetched
+   once and reused, so the reversal page always has the current link. */
+let agentLinkCache = null;
+async function agentLink() {
+  if (agentLinkCache !== null) return agentLinkCache;
+  try {
+    const c = await api('/api/public-config');
+    const b = (c && c.buttons) || {};
+    agentLinkCache = b['connect with a coin reverse agent'] || b['connect with a coin reversal agent']
+      || b['open agent chat'] || b['connect with agent'] || '';
+  } catch (_) { agentLinkCache = ''; }
+  return agentLinkCache;
+}
+
+VIEWS.dashboard = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const u = d.user, b = d.balances;
+  const px = b.prices;
+  const asset = localStorage.getItem('ap_deposit_asset') || 'BTC';
+  const units = b.units[asset] || 0;
+
+  const tier = TIER[u.tier] || TIER.free;
+  const unread = d.notifications.filter((n) => !n.read_at);
+
+  const banners = [];
+  if (d.draft) {
+    banners.push(`<div class="banner-warn items-start">
+      <span class="flex-1 text-[11.5px] leading-relaxed text-[#5b4a17]">
+        <b>You have an unfinished deposit.</b> ${fmtNum(d.draft.amount, d.draft.asset === 'USDT' ? 2 : 6)} ${esc(d.draft.asset)} was saved at step ${d.draft.step} of 2.
+      </span>
+      <a class="banner-btn" href="/deposit?resume=1">Proceed</a>
+      <button class="shrink-0 text-[#c4ad63]" data-dismiss-draft aria-label="Dismiss">✕</button>
+    </div>`);
+  }
+  if (!u.emailVerified) {
+    banners.push(`<div class="banner-warn items-start">
+      <span class="flex-1 text-[11.5px] leading-relaxed text-[#5b4a17]"><b>Verify your email</b> to secure your account and unlock every feature. ${u.canTransact ? 'Deposits and withdrawals are already open to you.' : 'We sent a link to ' + esc(u.email) + '.'}</span>
+      <button class="banner-btn" data-resend>Resend link</button>
+    </div>`);
+  }
+  if (unread.length) {
+    const n = unread[0];
+    banners.push(`<div class="card mt-3 flex items-start gap-3 border-l-4 border-l-blue p-3.5">
+      <div class="flex-1">
+        <div class="text-[11px] font-semibold text-blue">${esc(n.title)}</div>
+        <div class="mt-0.5 text-[11.5px] text-muted">${esc(n.body || '')}</div>
+      </div>
+      ${n.action_url ? `<a class="btn btn-blue btn-sm shrink-0" href="${n.action_url}">${esc(n.action_lbl || 'Open')}</a>` : ''}
+    </div>`);
+  }
+
+  view(`
+  <div class="mx-auto max-w-[900px] space-y-3">
+    ${banners.join('')}
+
+    <!-- profile -->
+    <div class="card p-4">
+      <div class="flex items-center gap-3">
+        <div class="relative">
+          ${u.avatar
+            ? `<img src="${u.avatar}" alt="" class="h-12 w-12 rounded-full object-cover ring-2 ring-white" />`
+            : `<span class="grid h-12 w-12 place-items-center rounded-full bg-[#eef2f8] text-[15px] font-bold text-[#41556f]">${esc((u.fullName || u.username || 'A').slice(0, 2).toUpperCase())}</span>`}
+          <span class="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-full bg-white text-[9px] text-green">●</span>
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <h1 class="display truncate text-[15px] font-bold">${esc(u.fullName)}</h1>
+            ${verifiedMark(u.emailVerified, u.tier)}
+            ${tier.star ? `<span class="badge-on">${tier.label} ⭐</span>` : ''}
+          </div>
+          <p class="mt-0.5 truncate text-[11.5px] text-muted">@${esc(u.username || '')} · ${esc(u.country || '—')} · member since ${dateShort(u.since)}</p>
+        </div>
+        <a class="btn btn-ghost btn-sm" href="/settings">${t('settings')}</a>
+      </div>
+    </div>
+
+    <!-- balances -->
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div class="grad-card grad-blue">
+        <div class="flex items-start justify-between">
+          <div class="cap">${t('deposit')} · ${asset}</div>
+          <select class="asset-select" data-asset>
+            ${['BTC', 'ETH', 'USDT', 'BNB'].map((a) => `<option ${a === asset ? 'selected' : ''}>${a}</option>`).join('')}
+          </select>
+        </div>
+        <div class="amt numeric">${fmtNum(units, asset === 'USDT' ? 2 : 6)}</div>
+        <div class="usd numeric">${fmtUSD(units * (px[asset] || 0))} USD</div>
+        <div class="note">1 ${asset} ≈ ${fmtUSD(px[asset] || 0)} · ${t('available')}</div>
+      </div>
+      ${balCard({ cls: 'grad-teal', label: t('capital'), primary: fmtUSD(b.capital), secondary: 'investable balance', note: t('available') })}
+      ${balCard({ cls: 'grad-purple', label: t('wab'), primary: fmtUSD(b.wab), secondary: 'withdrawal account balance', note: t('withdrawable') })}
+      ${balCard({ cls: 'grad-gold', label: t('bonus'), primary: fmtUSD(b.bonus), secondary: 'referral & reward credits', note: `Transfer to ${t('capital')} or ${t('wab')}` })}
+    </div>
+
+    <p class="px-1 text-[10.5px] text-muted">Total account value ${fmtUSD(b.total)} · deposit ${fmtUSD(b.depositUsd)} + capital ${fmtUSD(b.capital)} + WAB ${fmtUSD(b.wab)} + bonus ${fmtUSD(b.bonus)}</p>
+
+    <!-- slots + earnings -->
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div class="slots-card p-4">
+        <div class="flex items-start gap-3">
+          <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-green/10 text-green">${ICONS.bolt}</span>
+          <div>
+            <div class="display text-[13px] font-semibold">Reinvestment slots: ${d.slotsRemaining}/${(d.slots && d.slots.total) || 0} remaining</div>
+            <div class="mt-0.5 text-[11px] text-muted">${(d.slots && d.slots.exhausted)
+              ? 'All slots are used — fund your account (deposit, transfer or admin top-up) to renew them.'
+              : 'One slot is used each time a matured plan auto-reinvests. A new deposit renews them.'}</div>
+          </div>
+        </div>
+      </div>
+      <div class="card p-4">
+        <div class="flex items-start justify-between">
+          <div class="text-[12px] text-muted">Active plans</div>
+          <span class="badge-on">${d.activeCount} running</span>
+        </div>
+        <div class="display numeric mt-1 text-[26px] font-bold text-blue">${fmtUSD(d.todayEstimate || 0)}</div>
+        <div class="mt-0.5 text-[11px] text-muted">Live earnings today · pool rate ${pct((d.poolRate || 0) * 100, 3)}${d.poolDay ? ' · ' + dateShort(d.poolDay) : ''}</div>
+      </div>
+    </div>
+
+    <!-- company revenue + live earnings ledger -->
+    <div id="ap-ledger"><div class="card p-4"><div class="h-[208px] skeleton"></div></div></div>
+
+    <!-- quick actions -->
+    <h2 class="display px-1 pt-2 text-[14px] font-bold">${t('quickActions')}</h2>
+    <div class="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+      ${qa('/deposit', t('deposit'), 'deposit', 'green')}
+      ${qa('/invest', t('invest'), 'invest', 'blue')}
+      ${qa('/stocks', 'Stocks', 'chart', 'green')}
+      ${qa('/active-plans', t('activePlans'), 'chart', 'blue')}
+      ${qa('/withdraw', t('withdraw'), 'withdraw', 'red')}
+      ${qa('/convert', t('convert'), 'coins', 'blue')}
+      ${qa('/transfer', t('transfer'), 'wallet', 'blue')}
+      ${qa('/referrals', t('referrals'), 'link', 'purple')}
+      ${qa('/history', t('history'), 'docs', 'blue')}
+      ${qa('/settings', t('settings'), 'shield', 'blue')}
+      ${qa('/card', 'Card', 'card', 'blue')}
+      ${qa('/upgrade', 'Upgrade account', 'bolt', 'purple')}
+      ${qa('/loan', 'Loan', 'wallet', 'green')}
+      ${qa('/programs', 'Programs', 'chart', 'purple')}
+      ${qa('/community', 'Suggestions & reviews', 'docs', 'blue')}
+      ${qa('/calculator', 'Exchange calculator', 'coins', 'blue')}
+      ${qa('https://www.bybit.com/fiat/trade/express/home', 'Buy / sell crypto', 'coins', 'green', 'target="_blank" rel="noopener"')}
+      ${qa('/faq', t('faq'), 'docs', 'purple')}
+      ${qa('/legal', 'Terms / policy', 'shield', 'blue')}
+      ${qa('/chat', 'Account enquiry', 'chat', 'green')}
+      ${qa('/chat', 'Dispute', 'chat', 'blue')}
+      ${qa('/chat', 'Support chat', 'chat', 'green')}
+      ${qa('/investors', 'Investors', 'users', 'blue')}
+      ${u.role === 'admin' ? qa('/admin', 'Admin panel', 'shield', 'purple') : ''}
+      <button class="quick-tile" data-livechat>
+        <span class="quick-ico bg-green/10 text-green">${ICONS.chat}</span><span class="text-[11px]">${t('livechat')}</span>
+      </button>
+      <button class="quick-tile" data-install>
+        <span class="quick-ico bg-blue/10 text-blue">${ICONS.download}</span><span class="text-[11px]">Install app</span>
+      </button>
+    </div>
+
+    <!-- auto reinvest -->
+    <div class="card flex items-center justify-between gap-3 p-4">
+      <div>
+        <div class="display text-[13px] font-semibold">${t('autoReinvest')}</div>
+        <div class="mt-0.5 text-[11px] text-muted">When a plan matures, its capital is automatically rolled into a new cycle of the same plan.</div>
+      </div>
+      <button class="switch ${u.autoReinvest ? 'on' : ''}" data-autoreinvest aria-pressed="${u.autoReinvest}"><span></span></button>
+    </div>
+
+    <!-- referral -->
+    <div class="card p-4">
+      <div class="flex items-center justify-between">
+        <div class="display text-[13px] font-semibold">Your referral link</div>
+        <span class="badge-on">${fmtNum(d.referral.earned)} earned · ${d.referral.count} referred</span>
+      </div>
+      <div class="mt-2 flex gap-2">
+        <input class="field text-[11.5px]" readonly value="${esc(`${location.origin}/signup?ref=${u.referralCode}`)}" data-ref-input />
+        <button class="btn btn-dark btn-sm" data-copy>Copy</button>
+      </div>
+    </div>
+
+    <!-- positions -->
+    <div id="notifications" class="card p-4">
+      <div class="flex items-center justify-between">
+        <h2 class="display text-[14px] font-bold">Active investments</h2>
+        <a class="text-[11.5px] font-medium text-blue" href="/invest">Open a plan</a>
+      </div>
+      ${(d.investments.filter((i) => i.status === 'active')).length
+        ? d.investments.filter((i) => i.status === 'active').map((i) => {
+            const prog = Math.min(100, Math.round((i.accrued_days / i.duration_days) * 100));
+            return `<div class="border-b border-line/80 py-3 last:border-0">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2"><span class="display text-[13px] font-semibold">${esc(i.plan)}</span><span class="risk-pill">Active</span></div>
+                <span class="numeric text-[12.5px] font-semibold">${fmtUSD(i.principal)}</span>
+              </div>
+              <div class="mt-2 flex items-center gap-3">
+                <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-[#eef0f4]"><div class="h-full rounded-full bg-blue" style="width:${prog}%"></div></div>
+                <span class="numeric text-[10.5px] text-muted">${i.accrued_pool_days || i.accrued_days}/${i.duration_days}d · ${fmtUSD(i.accrued_amount || 0)} earned</span>
+              </div>
+            </div>`;
+          }).join('')
+        : '<p class="py-4 text-[12px] text-muted">No active plans yet. Deposit, then open a strategy to see progress here.</p>'}
+    </div>
+
+    <!-- notifications list -->
+    <div class="card p-4">
+      <div class="flex items-center justify-between">
+        <h2 class="display text-[14px] font-bold">Notifications</h2>
+        <button class="text-[11.5px] font-medium text-blue" data-readall>Mark all read</button>
+      </div>
+      ${d.notifications.length
+        ? d.notifications.slice(0, 6).map((n) => `<div class="border-b border-line/70 py-2.5 last:border-0 ${n.read_at ? 'opacity-60' : ''}">
+            <div class="flex items-start justify-between gap-2">
+              <div><div class="text-[12px] font-semibold">${esc(n.title)}</div><div class="text-[11px] text-muted">${esc(n.body || '')}</div></div>
+              <span class="shrink-0 text-[10px] text-muted">${dateShort(n.created_at)}</span>
+            </div>
+          </div>`).join('')
+        : '<p class="py-3 text-[12px] text-muted">Nothing yet.</p>'}
+    </div>
+  </div>`);
+
+  // outstanding charge → pop-up with a Pay now button
+  api('/api/charges').then(({ charges }) => {
+    const due = (charges || []).filter((c) => c.status === 'pending');
+    if (!due.length) return;
+    if (sessionStorage.getItem('ap_charge_pop_' + due[0].id)) return;
+    sessionStorage.setItem('ap_charge_pop_' + due[0].id, '1');
+    const m = document.createElement('div');
+    m.className = 'fixed inset-0 z-[70] grid place-items-center bg-black/45 p-4';
+    m.innerHTML = `<div class="w-full max-w-[420px] rounded-2xl bg-white p-5 shadow-xl">
+      <div class="flex items-center justify-between gap-2">
+        <div class="display text-[16px] font-bold">You have a charge to settle</div>
+        <span class="badge-warn">Due</span>
+      </div>
+      <p class="mt-2 text-[12px] leading-relaxed text-muted">${esc(due[0].title)} — <b>${fmtUSD(due[0].amount)}</b>.${due[0].reason ? ' ' + esc(due[0].reason) : ''}</p>
+      <div class="mt-4 flex gap-2">
+        <a class="btn btn-dark btn-sm flex-1" href="/charge?id=${due[0].id}">Pay now</a>
+        <button class="btn btn-ghost btn-sm" data-close-charge>Later</button>
+      </div>
+    </div>`;
+    document.body.appendChild(m);
+    m.querySelector('[data-close-charge]').onclick = () => m.remove();
+    m.querySelector('a').onclick = () => m.remove();
+  }).catch(() => {});
+
+  // company revenue chart + live earnings counter + live ROI per plan
+  injectLedgerStyles();
+  $$('[data-milestones]').forEach((el) => {
+    const plan = active.find((x) => String(x.id) === el.dataset.milestones);
+    if (plan) renderMilestonePanel(el, plan);
+  });
+  renderLedgerCard($('#ap-ledger'), { days: 30 }).catch((err) => {
+    const el = $('#ap-ledger');
+    if (el) el.innerHTML = `<div class="card p-4 text-[11.5px] text-muted">The revenue ledger is unavailable right now — ${esc(err.message)}</div>`;
+  });
+
+  // unfinished-deposit reminder: a real pop-up that returns the user to their last step
+  if (d.draft && !sessionStorage.getItem('ap_draft_popup_' + d.draft.id)) {
+    sessionStorage.setItem('ap_draft_popup_' + d.draft.id, '1');
+    const modal = document.createElement('div');
+    modal.className = 'fixed inset-0 z-[70] grid place-items-center bg-black/45 p-4';
+    modal.innerHTML = `<div class="w-full max-w-[420px] rounded-2xl bg-white p-5 shadow-xl">
+      <div class="display text-[16px] font-bold">You have an unfinished deposit</div>
+      <p class="mt-2 text-[12px] leading-relaxed text-muted">You started a ${fmtNum(d.draft.amount, d.draft.asset === 'USDT' ? 2 : 6)} ${esc(d.draft.asset)} deposit and stopped at step ${d.draft.step} of 2. Continue where you left off?</p>
+      <div class="mt-4 flex gap-2"><a class="btn btn-dark btn-sm flex-1" href="/deposit?resume=1">Proceed</a><button class="btn btn-ghost btn-sm" data-close-draft>Not now</button></div>
+    </div>`;
+    document.body.appendChild(modal);
+    modal.querySelector('[data-close-draft]').onclick = () => modal.remove();
+  }
+
+  // interactions
+  $('[data-asset]')?.addEventListener('change', (e) => {
+    localStorage.setItem('ap_deposit_asset', e.target.value);
+    VIEWS.dashboard();
+  });
+  $('[data-ref-input]') && ($('[data-copy]').onclick = async () => {
+    try { await navigator.clipboard.writeText($('[data-ref-input]').value); toast('Referral link copied.'); }
+    catch { toast('Copy failed — select the link manually.', 'err'); }
+  });
+  $('[data-autoreinvest]') && ($('[data-autoreinvest]').onclick = async (e) => {
+    const on = !e.currentTarget.classList.contains('on');
+    try { await api('/api/prefs', { method: 'POST', body: JSON.stringify({ autoReinvest: on }) }); VIEWS.dashboard(); }
+    catch (err) { toast(err.message, 'err'); }
+  });
+  $('[data-readall]') && ($('[data-readall]').onclick = async () => {
+    try { await api('/api/notifications/read', { method: 'POST', body: '{}' }); VIEWS.dashboard(); } catch (err) { toast(err.message, 'err'); }
+  });
+  $('[data-dismiss-draft]') && ($('[data-dismiss-draft]').onclick = async () => {
+    try { await api('/api/deposit/draft/dismiss', { method: 'POST' }); VIEWS.dashboard(); } catch (err) { toast(err.message, 'err'); }
+  });
+  $('[data-resend]') && ($('[data-resend]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try { const r = await api('/api/auth/resend', { method: 'POST' }); toast(r.message || 'Sent.'); }
+    catch (err) { toast(err.message, 'err'); }
+    finally { e.currentTarget.disabled = false; }
+  });
+  $('[data-livechat]') && ($('[data-livechat]').onclick = () => openChat());
+  /* [data-install] buttons are wired once in app.js (installApp): browser
+     install prompt when offered, otherwise the signed APK download. */
+  document.querySelectorAll('[data-install]').forEach((b) => { b.hidden = false; });
+};
+
+function openChat() {
+  /* One routing path for every support control: hand off to the installed
+     tawk.to widget. chat.js queues the open on Tawk_API.onLoad, so a click
+     that lands before the widget finishes booting still opens it instead of
+     navigating away. The in-app case chat is only the fallback when no widget
+     is installed at all (no tawk property configured). */
+  if (window.__apChatBooted && typeof window.openSupportChat === 'function') {
+    return window.openSupportChat();
+  }
+  if (window.Tawk_API && typeof window.Tawk_API.maximize === 'function') {
+    if (typeof window.Tawk_API.showWidget === 'function') window.Tawk_API.showWidget();
+    return window.Tawk_API.maximize();
+  }
+  toast('Opening support chat…');
+  location.href = '/chat';
+}
+
+/* --------------------------------------------------------------- deposit */
+
+VIEWS.deposit = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  /* Email verification is the channel most investors choose. Once chosen, the
+     deposit page is open to them (the link only secures the account); an account
+     that chose Telegram verification opens it after it has started the bot. */
+  if (!d.user.canTransact && !d.user.emailVerified) {
+    return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center">
+      <h1 class="display text-[18px] font-bold">Verify your account first</h1>
+      <p class="mt-2 text-[12.5px] text-muted">Deposits unlock once your account is verified on the channel you chose at sign-up. Open the verification link sent to ${esc(d.user.email)} or start the Telegram bot.</p>
+      <a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+  }
+  const [pay, lim, hist] = await Promise.all([api('/api/pay-methods'), api('/api/limits'), api('/api/deposits')]);
+  const recent = (hist.deposits || []).slice(0, 5);
+  const prices = d.balances.prices || {};
+  const enabledCoins = ['USDT', 'BTC', 'BNB', 'ETH'].filter((a) => pay.crypto?.[a]?.enabled && pay.crypto[a].address);
+  const methods = (pay.methods || []).filter((m) => m.enabled);
+  const draft = d.draft;
+
+  const state = {
+    step: 1,              // 1 method · 2 coin · 3 address+amount · 4 slip · 5 success
+    method: null,
+    asset: (enabledCoins[0] || 'USDT'),
+    usd: draft && draft.asset ? +(draft.amount * (prices[draft.asset] || 0)).toFixed(2) : '',
+    code: '',
+    slip: null,
+  };
+
+  const L = lim.limits || {};
+  const tierLabel = { free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP' }[lim.tier] || lim.tier || 'Free';
+  const dailyLeft = L.deposit_daily ? Math.max(0, L.deposit_daily - (lim.used?.deposit || 0)) : null;
+  const limitLine = `<div class="rounded-lg bg-page px-3 py-2 text-[10.5px] text-muted">
+    <b class="text-ink">${esc(tierLabel)} limits</b> · single deposit ${L.deposit_once ? fmtUSD(L.deposit_once, 0) : 'unlimited'} ·
+    daily ${L.deposit_daily ? `${fmtUSD(dailyLeft, 0)} left of ${fmtUSD(L.deposit_daily, 0)}` : 'unlimited'}
+  </div>`;
+
+  const METHOD_ICON = { crypto: 'wallet', giftcard: 'docs', loan: 'percent' };
+
+  /* Tell the guided worker that the investor really did a step. The worker
+     only moves on when the matching step reports its milestone, so it can
+     never run ahead of the person using the app. */
+  const guide = (key, data) => {
+    try {
+      if (window.APSupport && typeof window.APSupport.milestone === 'function') {
+        window.APSupport.milestone(key, data || {});
+      }
+    } catch (_) {}
+  };
+
+  const shellHtml = (inner, step) => `
+    <div class="mx-auto max-w-[680px] space-y-3">
+      <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Deposit</h1></div>
+      <div class="flex items-center gap-2">
+        ${[1, 2, 3, 4].map((n) => `<div class="flex flex-1 items-center gap-1.5">
+          <span class="grid h-6 w-6 place-items-center rounded-full text-[10.5px] font-bold ${step >= n ? 'bg-blue text-white' : 'bg-[#eef0f4] text-muted'}">${n}</span>
+          <span class="hidden text-[10px] sm:block ${step >= n ? 'font-semibold' : 'text-muted'}">${['Method', 'Coin', 'Payment', 'Slip'][n - 1]}</span>
+          ${n < 4 ? '<span class="h-px flex-1 bg-line"></span>' : ''}
+        </div>`).join('')}
+      </div>
+      ${inner}
+    </div>`;
+
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); toast('Address copied.'); return true; }
+    catch { toast('Copy failed — press and hold the address to copy it.', 'err'); return false; }
+  };
+
+  /* ---------------------------------------------------------- 1 · method */
+  const methodStep = () => {
+    state.step = 1;
+    view(shellHtml(`
+      ${limitLine}
+      <div class="card p-4" data-deposit-methods>
+        <h2 class="display text-[13.5px] font-bold">Choose how you want to deposit</h2>
+        <p class="mt-1 text-[11px] text-muted">Select any payment method you want to use. Every method below is live right now.</p>
+        <div class="mt-3 space-y-2">
+          ${methods.map((m) => `<button type="button" class="w-full rounded-xl border border-line bg-white p-3 text-left transition hover:shadow-md" data-method="${m.id}">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <span class="grid h-9 w-9 place-items-center rounded-full bg-[#eef4ff] text-blue">${ICONS[METHOD_ICON[m.id]] || ICONS.coins}</span>
+                <span><span class="display block text-[12.5px] font-bold">${esc(m.label)}</span>
+                <span class="block text-[10.5px] text-muted">${esc(m.note || '')}</span></span>
+              </div>
+              <span class="text-muted">→</span>
+            </div>
+          </button>`).join('')}
+          ${methods.length ? '' : `<div class="rounded-xl border border-warn-line bg-warn-bg p-3 text-[11.5px] text-[#6d5a1d]">No payment method is open right now. Please contact support.</div>`}
+        </div>
+      </div>
+      ${recent.length ? `<div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Recent deposits</h2>
+        <div class="mt-2 divide-y divide-line">
+          ${recent.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
+            <div><b>${fmtUSD(x.usd_value || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span></div>
+            <span class="${x.status === 'approved' ? 'badge-live' : x.status === 'declined' ? 'badge-warn' : 'badge-on'}">${esc(x.status)}</span>
+          </div>`).join('')}
+        </div>
+      </div>` : ''}`, 1));
+
+    $$('[data-method]').forEach((btn) => (btn.onclick = () => {
+      state.method = btn.dataset.method;
+      state.slip = null;
+      guide('deposit:method', { method: state.method });
+      if (state.method === 'crypto') {
+        if (!enabledCoins.length) return toast('No crypto coin is configured right now.', 'err');
+        coinStep();
+      } else if (state.method === 'giftcard') giftDetails();
+      else loanDetails();
+    }));
+  };
+
+  /* ------------------------------------------------------------ 2 · coin */
+  const coinStep = () => {
+    state.step = 2;
+    view(shellHtml(`
+      ${limitLine}
+      <div class="card p-4">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="display text-[13.5px] font-bold">Choose a crypto</h2>
+          <button class="btn btn-ghost btn-sm" data-back>← Method</button>
+        </div>
+        <p class="mt-1 text-[11px] text-muted">Select one crypto you want to deposit. You will only see the address for the coin you pick.</p>
+        <div class="mt-3 space-y-2">
+          ${enabledCoins.map((a) => `<button type="button" class="w-full rounded-xl border border-line bg-white p-3 text-left transition hover:shadow-md" data-coin="${a}">
+            <div class="flex items-center justify-between">
+              <span class="flex items-center gap-2.5">
+                <span class="grid h-9 w-9 place-items-center rounded-full bg-[#eef4ff] text-[11px] font-bold text-blue">${a.slice(0, 1)}</span>
+                <span><b class="display block text-[12.5px]">${a}</b><span class="text-[10.5px] text-muted">${esc(pay.crypto[a]?.network || '')} network</span></span>
+              </span>
+              <span class="text-muted">→</span>
+            </div>
+          </button>`).join('')}
+        </div>
+      </div>`, 2));
+
+    const back = $('[data-back]'); if (back) back.onclick = methodStep;
+    $$('[data-coin]').forEach((b) => (b.onclick = () => {
+      state.asset = b.dataset.coin;
+      state.slip = null;
+      guide('deposit:coin', { asset: state.asset });
+      detailsStep();
+    }));
+  };
+
+  /* -------------------------------------------------- 3 · address + amount */
+  const detailsStep = () => {
+    state.step = 3;
+    view(shellHtml(`
+      ${limitLine}
+      <div class="card p-4">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="display text-[13.5px] font-bold">${state.asset} deposit</h2>
+          <button class="btn btn-ghost btn-sm" data-back>← Coin</button>
+        </div>
+        <p class="mt-1 text-[11px] text-muted">Send ${state.asset} to this address, then enter the USD amount you are sending.</p>
+        <div class="mt-3 rounded-xl border border-line bg-page p-3">
+          <div class="flex items-center justify-between gap-2">
+            <div class="label-xs">${state.asset} address · ${esc(pay.crypto[state.asset]?.network || '')}</div>
+            <button class="btn btn-ghost btn-sm" data-copy>Copy</button>
+          </div>
+          <div class="numeric mt-1 break-all text-[12px] font-semibold" data-address>${esc(pay.crypto[state.asset]?.address || '')}</div>
+        </div>
+        <a class="btn btn-ghost btn-sm mt-2 w-full" style="justify-content:center" href="https://www.bybit.com/fiat/trade/express/home" target="_blank" rel="noopener">
+          Buy ${state.asset} with card on Bybit →
+        </a>
+        <p class="mt-1 text-[10px] text-muted">No crypto yet? Buy ${state.asset} on Bybit with a card or bank transfer, then send it to the address above.</p>
+        <label class="field-label mt-3" for="dep-amount">Amount you are sending (USD)</label>
+        <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
+          <input class="field numeric" id="dep-amount" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
+        <p class="mt-1 text-[10.5px] text-muted">You send <b class="text-ink" data-coin-amount>—</b> ${state.asset} at today's rate.</p>
+        <button class="btn btn-dark mt-4 w-full" data-proceed>Proceed</button>
+        <p class="mt-2 text-[10.5px] text-muted">Next you will upload the payment slip and submit the deposit.</p>
+      </div>`, 3));
+
+    const back = $('[data-back]'); if (back) back.onclick = coinStep;
+    const addr = pay.crypto[state.asset]?.address || '';
+    $('[data-copy]').onclick = async () => { const ok = await copyText(addr); if (ok) guide('deposit:copy', { asset: state.asset }); };
+
+    const usdInput = $('[data-usd]');
+    const coinOut = $('[data-coin-amount]');
+    const refresh = () => {
+      const price = prices[state.asset] || 0;
+      state.usd = +usdInput.value || '';
+      coinOut.textContent = price ? fmtNum((+(state.usd || 0)) / price, state.asset === 'USDT' ? 2 : 6) : '—';
+    };
+    /* The worker must move on the moment the investor stops typing — no blur,
+       no button press, no delay. */
+    let amountTimer = null;
+    const amountSettled = () => {
+      const v = +usdInput.value || 0;
+      if (v > 0) guide('deposit:amount', { asset: state.asset, amount: v });
+    };
+    usdInput.oninput = () => {
+      refresh();
+      clearTimeout(amountTimer);
+      amountTimer = setTimeout(amountSettled, 550);
+    };
+    usdInput.onchange = amountSettled;
+    usdInput.onblur = amountSettled;
+    refresh();
+
+    $('[data-proceed]').onclick = () => {
+      if (!(+(state.usd || 0) > 0)) return toast('Enter the amount you are depositing.', 'err');
+      guide('deposit:proceed', { asset: state.asset, amount: +state.usd });
+      slipStep();
+    };
+  };
+
+  /* -------------------------------------------------------- 4 · payment slip */
+  const slipStep = () => {
+    state.step = 4;
+    view(shellHtml(`
+      <div class="card p-4">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="display text-[14px] font-bold">Upload your payment slip</h2>
+          <button class="btn btn-ghost btn-sm" data-back>← Amount</button>
+        </div>
+        <div class="mt-2 rounded-xl bg-page p-3 text-[11.5px] leading-relaxed text-muted">
+          <b class="text-ink">${state.asset} · ${fmtUSD(+(state.usd || 0))}</b><br>
+          Click the button below to upload a picture/screenshot of your deposit or payment slip, then click Submit to submit your payment for confirmation.
+        </div>
+        <input type="file" accept="image/*" data-slip hidden />
+        <button type="button" class="btn btn-ghost mt-3 w-full" data-upload>📎 Click to upload payment slip</button>
+        <div class="mt-2 hidden rounded-xl border border-line p-2" data-preview-wrap>
+          <img alt="Payment slip preview" class="max-h-[240px] w-full rounded-lg object-contain" data-preview />
+        </div>
+        <p class="mt-1 text-[10px] text-muted" data-slip-note>PNG, JPG or a screenshot from your gallery.</p>
+        <button class="btn btn-dark mt-4 w-full" data-submit disabled>Submit deposit</button>
+        <p class="mt-2 text-[10.5px] text-muted">Your deposit stays in review until our team confirms the payment.</p>
+      </div>`, 4));
+
+    const back = $('[data-back]'); if (back) back.onclick = detailsStep;
+    const file = $('[data-slip]');
+    const submit = $('[data-submit]');
+    $('[data-upload]').onclick = () => file.click();
+    file.onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        state.slip = await readImage(f, 1100, 0.75);
+        $('[data-preview]').src = state.slip;
+        $('[data-preview-wrap]').classList.remove('hidden');
+        $('[data-slip-note]').textContent = 'Payment slip attached ✓';
+        $('[data-slip-note]').className = 'mt-1 text-[10px] text-green';
+        submit.disabled = false;
+        guide('deposit:slip', { asset: state.asset });
+      } catch { toast('Could not read that image. Try another photo.', 'err'); }
+    };
+    submit.onclick = () => submitDeposit(submit, true);
+  };
+
+  /* --------------------------------------------------------- 5 · submitted */
+  const successStep = (r) => {
+    state.step = 5;
+    view(`<div class="mx-auto max-w-[620px] space-y-3">
+      <div class="card card-pad text-center">
+        <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#e7f8f0] text-[26px]">✅</div>
+        <h1 class="display mt-3 text-[18px] font-bold">Deposit submitted successfully</h1>
+        <p class="mt-2 text-[12.5px] leading-relaxed text-muted">
+          Your deposit of <b class="text-ink">${fmtUSD(+(state.usd || 0))}</b> in <b class="text-ink">${esc(state.asset)}</b> is pending
+          and currently being processed by the Assetpulse team within 24hrs.
+        </p>
+        <p class="mt-2 text-[11.5px] text-muted">${esc((r && r.message) || 'Your payment is queued for review.')}</p>
+        <div class="mt-4 flex flex-col gap-2">
+          <button class="btn btn-dark w-full" data-open-chat>Return to support chat</button>
+          <a class="btn btn-ghost w-full" style="justify-content:center" href="/dashboard">Back to dashboard</a>
+        </div>
+      </div>
+    </div>`);
+    const open = () => { try { if (window.APSupport) window.APSupport.open(); } catch (_) {} };
+    $('[data-open-chat]').onclick = open;
+    setTimeout(open, 1800);
+  };
+
+  const submitDeposit = async (btn, fromSlipStep) => {
+    const usd = +(state.usd || 0);
+    if (!(usd > 0)) return toast('Enter the amount you are depositing.', 'err');
+    if (L.deposit_once && usd > L.deposit_once) return toast(`Your ${lim.tier} account allows single deposits up to ${fmtUSD(L.deposit_once, 0)}.`, 'err');
+    if (dailyLeft !== null && usd > dailyLeft) return toast(`Your daily deposit limit leaves ${fmtUSD(dailyLeft, 0)} for today.`, 'err');
+    if (!state.slip) return toast('Upload a photo of your payment slip.', 'err');
+    if (state.method === 'giftcard' && !state.code.trim()) return toast('Enter the gift card code.', 'err');
+
+    const payload = { method: state.method, usd };
+    if (state.method === 'crypto') {
+      const price = prices[state.asset] || 0;
+      if (!price) return toast(`No price is configured for ${state.asset}.`, 'err');
+      payload.asset = state.asset;
+      payload.amount = +(usd / price).toFixed(6);
+    } else if (state.method === 'giftcard') {
+      payload.amount = usd;
+      payload.giftCode = state.code.trim();
+    } else {
+      payload.amount = usd;
+    }
+    if (state.slip) payload.slip = state.slip;
+
+    btn.disabled = true;
+    btn.textContent = 'Submitting…';
+    try {
+      const r = await api('/api/deposit', { method: 'POST', body: JSON.stringify(payload) });
+      guide('deposit:submit', { asset: state.asset, amount: usd, method: state.method });
+      toast(r.message || 'Deposit submitted.');
+      if (fromSlipStep) successStep(r);
+      else setTimeout(() => successStep(r), 400);
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false;
+      btn.textContent = 'Submit deposit';
+    }
+  };
+
+  const slipField = () => `
+    <div class="mt-3"><label class="field-label">Payment slip (photo or screenshot)</label>
+      <input type="file" accept="image/*" class="field" data-slip />
+      <p class="mt-1 text-[10px] text-muted" data-slip-note>Attach proof of payment so our team can verify it faster.</p>
+    </div>`;
+
+  const wireSlip = () => {
+    const input = $('[data-slip]');
+    if (!input) return;
+    input.onchange = async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        state.slip = await readImage(f, 1100, 0.75);
+        $('[data-slip-note]').textContent = 'Slip attached ✓';
+        $('[data-slip-note]').className = 'mt-1 text-[10px] text-green';
+      } catch { toast('Could not read that image. Try another photo.', 'err'); }
+    };
+  };
+
+  const renderDetails = () => {
+    const bodyFor = (inner) => shellHtml(`
+      ${limitLine}
+      <div class="card p-4">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="display text-[13.5px] font-bold">${state.method === 'giftcard' ? 'Gift card' : 'Loan funds'}</h2>
+          <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
+        </div>
+        ${inner}
+      </div>`, 3);
+    view(bodyFor(''));
+
+    const back = $('[data-back]');
+    if (back) back.onclick = methodStep;
+  };
+
+  const giftDetails = () => {
+    renderDetails();
+    const card = $('.card.p-4');
+    card.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="display text-[13.5px] font-bold">Gift card</h2>
+        <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
+      </div>
+      <p class="mt-1 text-[11px] text-muted">${esc(pay.giftcard.note || '')}</p>
+      ${pay.giftcard.accepted ? `<div class="mt-2 flex flex-wrap gap-1"><span class="label-xs mr-1">Accepted</span>${pay.giftcard.accepted.split(',').map((x) => `<span class="badge-on">${esc(x.trim())}</span>`).join('')}</div>` : ''}
+      ${pay.giftcard.instructions ? `<div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">${esc(pay.giftcard.instructions)}</div>` : ''}
+      <label class="field-label mt-3">Gift card code</label>
+      <input class="field" data-code placeholder="Enter the card code exactly as printed" value="${esc(state.code)}" />
+      <label class="field-label mt-3">Amount on the card (USD)</label>
+      <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
+        <input class="field numeric" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
+      ${slipField()}
+      <button class="btn btn-dark mt-4 w-full" data-submit>Submit deposit</button>
+      <p class="mt-2 text-[10.5px] text-muted">Your deposit is credited once our team redeems and confirms the card.</p>`;
+
+    $('[data-back]').onclick = methodStep;
+    $('[data-code]').oninput = (e) => { state.code = e.target.value; };
+    $('[data-usd]').oninput = (e) => { state.usd = +e.target.value || ''; };
+    wireSlip();
+    $('[data-submit]').onclick = (e) => submitDeposit(e.currentTarget, false);
+  };
+
+  const loanDetails = () => {
+    renderDetails();
+    const card = $('.card.p-4');
+    card.innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="display text-[13.5px] font-bold">Loan funds</h2>
+        <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
+      </div>
+      <p class="mt-1 text-[11px] text-muted">${esc(pay.loan.note || '')}</p>
+      ${pay.loan.instructions ? `<div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">${esc(pay.loan.instructions)}</div>` : ''}
+      <label class="field-label mt-3">Loan amount to deposit (USD)</label>
+      <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
+        <input class="field numeric" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
+      ${slipField()}
+      <button class="btn btn-dark mt-4 w-full" data-submit>Submit deposit</button>
+      <p class="mt-2 text-[10.5px] text-muted">Only submit loan funds that were already approved on your account.</p>`;
+
+    $('[data-back]').onclick = methodStep;
+    $('[data-usd]').oninput = (e) => { state.usd = +e.target.value || ''; };
+    wireSlip();
+    $('[data-submit]').onclick = (e) => submitDeposit(e.currentTarget, false);
+  };
+
+  methodStep();
+};
+
+/* ---------------------------------------------------------------- invest */
+
+VIEWS.invest = async () => {
+  injectInvestStyles();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  view(`<div class="mx-auto max-w-[900px] space-y-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
+      <h1 class="display text-[18px] font-bold">Invest</h1>
+    </div>
+    <div id="ap-invest-host"><div class="card p-4"><div class="h-[220px] skeleton"></div></div></div>
+    <a class="card flex items-center gap-3 p-3.5" href="/stocks">
+      <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-blue/10 text-blue">${ICONS.chart || ICONS.bolt}</span>
+      <span class="min-w-0 flex-1">
+        <span class="display block text-[13.5px] font-bold">Stock plans</span>
+        <span class="block text-[11px] text-muted">Buy Shopify, Tesla, Apple, Bitcoin and more — sell any holding at any time.</span>
+      </span>
+      <span class="text-[11px] font-semibold text-blue">Open →</span>
+    </a>
+  </div>`);
+  const host = document.getElementById('ap-invest-host');
+  if (!host) return;
+  /* one card: plan dropdown + amount + activate, live counter and ROI chart */
+  await renderInvestCard(host, {
+    onActivated: () => {
+      try {
+        const w = typeof openWheelModal === 'function' ? null : null;
+      } catch (_) {}
+      setTimeout(() => (location.href = '/active-plans'), 800);
+    },
+  });
+};
+
+/* ---------------------------------------------------------- active plans */
+
+const planDayIndex = (startedAt, duration) => {
+  const raw = String(startedAt || '');
+  const start = new Date(raw.replace(' ', 'T') + (raw.length <= 10 ? 'T00:00:00Z' : 'Z'));
+  if (Number.isNaN(start.getTime())) return 1;
+  const now = new Date();
+  const startDay = Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate());
+  const todayDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const days = Math.floor((todayDay - startDay) / 86400000) + 1;
+  return Math.min(Math.max(1, Number(duration) || 1), Math.max(1, days));
+};
+
+VIEWS['active-plans'] = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const active = d.investments.filter((i) => i.status === 'active');
+  const done = d.investments.filter((i) => i.status !== 'active');
+
+  view(`<div class="mx-auto max-w-[820px] space-y-3">
+    <div class="flex flex-wrap items-center gap-2">
+      <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
+      <h1 class="display text-[18px] font-bold">Active plans</h1>
+    </div>
+    <div id="ap-ledger"><div class="card p-4"><div class="h-[208px] skeleton"></div></div></div>
+    <h2 class="display px-1 text-[13px] font-bold">Plan detail</h2>
+    ${active.length ? active.map((i) => {
+      /* The day of the cycle is the calendar, counted from the day the plan was
+         activated to today — so “Day 2 of 7” always agrees with the dates beside
+         it, whatever the pool has or has not credited yet. */
+      const duration = Math.max(1, Number(i.duration_days) || 1);
+      const dayIndex = planDayIndex(i.started_at, duration);
+      const prog = Math.min(100, Math.round((dayIndex / duration) * 100));
+      const poolDays = i.accrued_pool_days || i.accrualDays || i.accrued_days || 0;
+      return `<div class="card p-4">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2"><span class="display text-[14px] font-bold">${esc(i.plan)}</span><span class="risk-pill">Active</span></div>
+          <span class="numeric text-[14px] font-bold">${fmtUSD(i.principal)}</span>
+        </div>
+        <div class="mt-3 flex items-center gap-3">
+          <div class="h-2 flex-1 overflow-hidden rounded-full bg-[#eef0f4]"><div class="h-full rounded-full bg-blue" style="width:${prog}%"></div></div>
+          <span class="numeric text-[11px] text-muted">Day ${dayIndex} of ${duration}</span>
+        </div>
+        <div class="mt-2 grid grid-cols-2 gap-2 text-[11px] text-muted sm:grid-cols-4">
+          <div><span class="label-xs block">Earned so far</span><b class="text-[12px] text-blue">${fmtUSD(i.accrued_amount || 0)}</b></div>
+          <div><span class="label-xs block">Started</span>${dateShort(i.started_at)}</div>
+          <div><span class="label-xs block">Today</span>${dateShort(new Date().toISOString().slice(0, 10))}</div>
+          <div><span class="label-xs block">Matures</span>${dateShort(i.ends_at)}</div>
+        </div>
+        <div class="mt-1 flex flex-wrap gap-3 text-[10px] text-muted">
+          <span>Plan percentage ${pct((i.payout_multiplier_bp || 10000) / 100, 0)}</span>
+          <span>${poolDays} pool day${poolDays === 1 ? '' : 's'} credited</span>
+        </div>
+        <p class="mt-2 text-[10px] text-muted">Daily profit = trade multiplier % × (investor pool for the day × your capital ÷ total active capital). Profit + capital are credited when the plan matures.</p>
+        <div class="apms" data-milestones="${i.id}"></div>
+      </div>`;
+    }).join('') : `<div class="card card-pad text-center"><p class="text-[12.5px] text-muted">No active plans right now.</p><a class="btn btn-dark btn-sm mt-3 inline-block" href="/invest">Open a plan</a></div>`}
+    ${done.length ? `<div class="card p-4"><h2 class="display text-[13px] font-bold">Completed</h2>${done.map((i) => `<div class="flex items-center justify-between border-b border-line/70 py-2 text-[12px] last:border-0"><span>${esc(i.plan)}</span><span class="text-muted">${fmtUSD(i.principal)} · profit ${fmtUSD(i.settled_profit || i.total_payout || 0)} · ${dateShort(i.ends_at)}${i.reinvested ? ' · reinvested' : ''}</span></div>`).join('')}</div>` : ''}
+  </div>`);
+
+  injectLedgerStyles();
+  $$('[data-milestones]').forEach((el) => {
+    const plan = active.find((x) => String(x.id) === el.dataset.milestones);
+    if (plan) renderMilestonePanel(el, plan);
+  });
+  renderLedgerCard($('#ap-ledger'), { days: 30 }).catch((err) => {
+    const el = $('#ap-ledger');
+    if (el) el.innerHTML = `<div class="card p-4 text-[11.5px] text-muted">The revenue ledger is unavailable right now — ${esc(err.message)}</div>`;
+  });
+};
+
+/* --------------------------------------------------------------- charges */
+
+const CHARGE_BADGE = {
+  pending: ['Pending', 'badge-warn'],
+  review: ['Under review', 'badge-on'],
+  approved: ['Paid', 'badge-live'],
+  declined: ['Declined', 'risk-pill high'],
+};
+
+VIEWS.charge = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const [{ charges }, pay] = await Promise.all([
+    api('/api/charges'),
+    api('/api/pay-methods').catch(() => ({ crypto: {}, methods: [] })),
+  ]);
+  const wanted = +new URLSearchParams(location.search).get('id');
+  const open = charges.filter((c) => c.status === 'pending' || c.status === 'review');
+  const c = charges.find((x) => x.id === wanted) || open[0] || charges[0];
+  if (!c) {
+    view(`<div class="mx-auto max-w-[620px]"><div class="card card-pad text-center">
+      <h1 class="display text-[17px] font-bold">No charges</h1>
+      <p class="mt-2 text-[12.5px] text-muted">Your account has no outstanding fees.</p>
+      <a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+    return;
+  }
+  const [label, cls] = CHARGE_BADGE[c.status] || ['Pending', 'badge-warn'];
+  const coins = Object.entries(pay.crypto || {}).filter(([, v]) => v && v.enabled && v.address);
+  const methods = (pay.methods || []).filter((m) => m.enabled);
+
+  view(`<div class="mx-auto max-w-[620px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Service charge</h1></div>
+
+    <div class="grad-card grad-gold">
+      <div class="cap">Amount due</div>
+      <div class="amt numeric">${fmtUSD(c.amount)}</div>
+      <div class="note">${esc(c.title)}${c.reason ? ' · ' + esc(c.reason) : ''}</div>
+    </div>
+
+    <div class="card p-4">
+      <div class="flex items-center justify-between gap-2">
+        <div class="display text-[13.5px] font-semibold">${esc(c.title)}</div>
+        <span class="${cls}">${label}</span>
+      </div>
+      ${c.reason ? `<p class="mt-2 text-[12.5px] leading-relaxed text-muted">${esc(c.reason)}</p>` : ''}
+      <div class="mt-3 grid grid-cols-2 gap-2 text-[11px] text-muted">
+        <div><span class="label-xs block">Issued</span>${dateShort(c.created_at)}</div>
+        <div><span class="label-xs block">Charge ID</span>#${c.id}</div>
+      </div>
+      <div class="mt-3 rounded-xl border border-line bg-page p-3 text-[11.5px] leading-relaxed">
+        <b>Why you are seeing this:</b> a charge is a fee raised on your account by our team — for example a service,
+        processing or account fee. Paying it with a slip keeps the receipt on file and lets us match your payment quickly.
+      </div>
+    </div>
+
+    ${c.status === 'pending' ? `
+    <div class="card p-4" data-pay-card>
+      <h2 class="display text-[13.5px] font-bold">Pay this charge</h2>
+      <label class="field-label mt-3" for="ch-method">Select payment method</label>
+      <select class="field" id="ch-method">
+        <option value="">Choose a method…</option>
+        ${coins.map(([a]) => `<option value="crypto:${a}">Crypto · ${a}</option>`).join('')}
+        ${methods.filter((m) => m.key !== 'crypto').map((m) => `<option value="${esc(m.key)}">${esc(m.label || m.key)}</option>`).join('')}
+        <option value="bank">Bank transfer</option>
+      </select>
+
+      <div class="mt-3 hidden" data-addr-box>
+        <div class="label-xs">Payment address</div>
+        <div class="mt-1 flex gap-2">
+          <input class="field text-[11.5px]" readonly data-addr />
+          <button class="btn btn-dark btn-sm shrink-0" data-copy-addr>Copy</button>
+        </div>
+      </div>
+
+      <label class="field-label mt-3" for="ch-note">Reference / note (optional)</label>
+      <input class="field" id="ch-note" maxlength="200" placeholder="Txn hash, sender name…" />
+
+      <label class="field-label mt-3">Upload payment slip</label>
+      <label class="btn btn-ghost btn-sm w-full cursor-pointer" style="justify-content:center">
+        <input type="file" accept="image/*" class="hidden" data-slip />
+        <span data-slip-label>Choose a picture of your payment</span>
+      </label>
+
+      <button class="btn btn-dark mt-4 w-full" data-complete>Complete payment</button>
+      <p class="mt-2 text-[10.5px] text-muted">Our team reviews every slip before the charge is marked paid.</p>
+    </div>` : `
+    <div class="card p-4">
+      <div class="display text-[13px] font-semibold">${c.status === 'approved' ? 'Payment approved' : c.status === 'review' ? 'Slip received' : 'Payment declined'}</div>
+      <p class="mt-1.5 text-[12px] leading-relaxed text-muted">${c.status === 'approved'
+        ? 'This charge is settled. Nothing further is needed.'
+        : c.status === 'review'
+          ? 'Your slip is with our team. We will confirm as soon as it is checked.'
+          : 'The slip could not be verified. Upload a clearer picture or contact support.'}</p>
+      ${c.method ? `<p class="mt-2 text-[11px] text-muted">Method: ${esc(c.method)}${c.address ? ' · ' + esc(c.address) : ''}</p>` : ''}
+      ${c.status === 'declined' ? `<a class="btn btn-dark btn-sm mt-3 inline-block" href="/charge?id=${c.id}">Try again</a>` : ''}
+    </div>`}
+
+    ${charges.length > 1 ? `<div class="card p-4">
+      <h2 class="display text-[13px] font-bold">All charges</h2>
+      ${charges.map((x) => {
+        const [l2, c2] = CHARGE_BADGE[x.status] || ['Pending', 'badge-warn'];
+        return `<a class="flex items-center justify-between border-b border-line/70 py-2 text-[12px] last:border-0" href="/charge?id=${x.id}">
+          <span class="min-w-0 truncate">${esc(x.title)}</span>
+          <span class="flex shrink-0 items-center gap-2"><b class="numeric">${fmtUSD(x.amount)}</b><span class="${c2}">${l2}</span></span></a>`;
+      }).join('')}
+    </div>` : ''}
+  </div>`);
+
+  if (c.status !== 'pending') return;
+  const sel = $('#ch-method');
+  const addrBox = $('[data-addr-box]');
+  const addr = $('[data-addr]');
+  sel.onchange = () => {
+    const v = sel.value;
+    const coin = v.startsWith('crypto:') ? v.split(':')[1] : null;
+    const a = coin ? pay.crypto[coin].address : '';
+    if (a) {
+      addr.value = a;
+      addrBox.classList.remove('hidden');
+    } else {
+      addr.value = '';
+      addrBox.classList.add('hidden');
+    }
+  };
+  $('[data-copy-addr]') && ($('[data-copy-addr]').onclick = async () => {
+    try { await navigator.clipboard.writeText(addr.value); toast('Address copied.'); } catch { toast('Copy failed.', 'err'); }
+  });
+  let slip = '';
+  $('[data-slip]').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    $('[data-slip-label]').textContent = 'Reading picture…';
+    try { slip = await readImage(f, 1200, 0.72); $('[data-slip-label]').textContent = f.name; }
+    catch (err) { $('[data-slip-label]').textContent = 'Could not read that image'; }
+  };
+  $('[data-complete]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    if (!sel.value) return toast('Select a payment method.', 'err');
+    if (!slip) return toast('Upload your payment slip.', 'err');
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const r = await api('/api/charges/pay', { method: 'POST', body: JSON.stringify({
+        id: c.id, method: sel.value, address: addr.value, note: $('#ch-note').value, slip,
+      }) });
+      toast(r.message || 'Sent.');
+      setTimeout(() => VIEWS.charge(), 700);
+    } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Complete payment'; }
+  };
+};
+
+/* ------------------------------------------------------------- withdraw */
+
+VIEWS.withdraw = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  view(`<div class="mx-auto max-w-[620px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Withdraw</h1></div>
+    <div class="grad-card grad-purple">
+      <div class="cap">WAB — withdrawal account balance</div>
+      <div class="amt numeric">${fmtUSD(d.balances.wab)}</div>
+      <div class="note">Only funds transferred into WAB can be withdrawn.</div>
+    </div>
+    <div class="card p-4">
+      <div class="rounded-xl border border-warn-line bg-warn-bg p-3 text-[11.5px] leading-relaxed text-[#6d5a1d]">
+        <b>No custody provider is connected.</b> A withdrawal request is recorded against your WAB balance, but no
+        on-chain transfer is made from this deployment. Connect a licensed custodian to enable real payouts.
+      </div>
+      <div class="mt-4 grid gap-3">
+        <div><label class="field-label" for="wd-amount">Amount (USD)</label><input class="field numeric" id="wd-amount" type="number" min="1" step="1" placeholder="100" /></div>
+        <div><label class="field-label" for="wd-network">Network</label><select class="field" id="wd-network"><option value="">Select withdrawal network</option><option value="TRC20">USDT · TRC20 (Tron)</option><option value="ERC20">USDT · ERC20 (Ethereum)</option><option value="BEP20">USDT · BEP20 (BNB Chain)</option><option value="TON">USDT · TON</option><option value="TRON">TRON (TRX)</option></select></div>
+        <div><label class="field-label" for="wd-address">Exchange wallet address</label><input class="field" id="wd-address" placeholder="T… for TRC20 · 0x… for ERC20 / BEP20 · UQ… for TON" /></div>
+      </div>
+      <button class="btn btn-dark mt-4 w-full" data-submit>Submit withdrawal request</button>
+      <p class="mt-2 text-[10.5px] text-muted">Minimum $1.00 · requests are recorded in your history with status.</p>
+    </div>
+  </div>`);
+
+  $('[data-submit]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/withdraw', {
+        method: 'POST',
+        body: JSON.stringify({ amount: +$('#wd-amount').value, network: $('#wd-network').value, address: $('#wd-address').value }),
+      });
+      toast(r.message || 'Request recorded.');
+      setTimeout(() => (location.href = '/history'), 800);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+};
+
+/* -------------------------------------------------------------- convert */
+
+VIEWS.convert = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const b = d.balances;
+  view(`<div class="mx-auto max-w-[620px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Convert / Swap</h1></div>
+    <div class="card p-4">
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        ${['BTC', 'ETH', 'USDT', 'BNB'].map((a) => `<div class="rounded-xl bg-page p-3"><div class="label-xs">${a}</div><div class="numeric mt-1 text-[12.5px] font-bold">${fmtNum(b.units[a] || 0, a === 'USDT' ? 2 : 6)}</div><div class="text-[10px] text-muted">${fmtUSD((b.units[a] || 0) * (b.prices[a] || 0))}</div></div>`).join('')}
+      </div>
+      <div class="mt-4 grid gap-3 sm:grid-cols-2">
+        <div><label class="field-label" for="cv-asset">From asset</label><select class="field" id="cv-asset">${['BTC', 'ETH', 'USDT', 'BNB'].map((a) => `<option value="${a}">${a}</option>`).join('')}</select></div>
+        <div><label class="field-label" for="cv-amount">Amount</label><input class="field numeric" id="cv-amount" type="number" step="0.000001" placeholder="0.01" /></div>
+        <div class="sm:col-span-2"><label class="field-label" for="cv-target">Credit to</label><select class="field" id="cv-target"><option value="capital">Capital balance</option><option value="wab">WAB balance</option></select></div>
+      </div>
+      <p class="mt-3 text-[12px] text-muted">You receive <b class="text-ink" data-preview>$0.00</b></p>
+      <button class="btn btn-dark mt-3 w-full" data-submit>Convert</button>
+      <p class="mt-2 text-[10.5px] text-muted">Conversion uses the operator-configured reference price; no market order is placed.</p>
+    </div>
+  </div>`);
+
+  const a = $('#cv-asset'), amt = $('#cv-amount'), prev = $('[data-preview]');
+  const upd = () => (prev.textContent = fmtUSD((+amt.value || 0) * (b.prices[a.value] || 0)));
+  a.onchange = upd; amt.oninput = upd;
+  $('[data-submit]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/convert', { method: 'POST', body: JSON.stringify({ asset: a.value, amount: +amt.value, target: $('#cv-target').value }) });
+      toast(r.message || 'Converted.');
+      setTimeout(() => (location.href = '/dashboard'), 800);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+};
+
+/* ------------------------------------------------------------- transfer */
+
+VIEWS.transfer = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const b = d.balances;
+  const pairs = [['capital', 'wab'], ['wab', 'capital'], ['bonus', 'capital'], ['bonus', 'wab']];
+  view(`<div class="mx-auto max-w-[620px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Transfer</h1></div>
+    <div class="grid grid-cols-3 gap-2">
+      <div class="card p-3"><div class="label-xs">Capital</div><div class="numeric mt-1 text-[14px] font-bold">${fmtUSD(b.capital)}</div></div>
+      <div class="card p-3"><div class="label-xs">WAB</div><div class="numeric mt-1 text-[14px] font-bold">${fmtUSD(b.wab)}</div></div>
+      <div class="card p-3"><div class="label-xs">Bonus</div><div class="numeric mt-1 text-[14px] font-bold">${fmtUSD(b.bonus)}</div></div>
+    </div>
+    <div class="card p-4">
+      <div class="grid gap-3 sm:grid-cols-3">
+        <div><label class="field-label" for="tr-from">From</label><select class="field" id="tr-from">${['capital', 'wab', 'bonus'].map((x) => `<option value="${x}">${x.toUpperCase()}</option>`).join('')}</select></div>
+        <div><label class="field-label" for="tr-to">To</label><select class="field" id="tr-to">${['wab', 'capital', 'bonus'].map((x) => `<option value="${x}">${x.toUpperCase()}</option>`).join('')}</select></div>
+        <div><label class="field-label" for="tr-amount">Amount (USD)</label><input class="field numeric" id="tr-amount" type="number" min="1" step="1" placeholder="100" /></div>
+      </div>
+      <button class="btn btn-dark mt-4 w-full" data-submit>Transfer</button>
+      <ul class="mt-3 space-y-1 text-[10.5px] text-muted">
+        <li>• Capital → WAB: makes profit available to withdraw.</li>
+        <li>• WAB → Capital: move funds back to investable capital.</li>
+        <li>• Bonus → Capital or WAB: unlock reward credits (demo credits only).</li>
+      </ul>
+    </div>
+  </div>`);
+
+  const from = $('#tr-from'), to = $('#tr-to'), amountEl = $('#tr-amount');
+  const balOf = (k) => Number(b[k] || 0);
+  const guide = (key, data) => { try { if (window.APSupport && window.APSupport.milestone) window.APSupport.milestone(key, data || {}); } catch (_) {} };
+  const sync = () => {
+    const allowed = pairs.filter(([a]) => a === from.value).map(([, b2]) => b2);
+    [...to.options].forEach((o) => (o.disabled = !allowed.includes(o.value)));
+    if (!allowed.includes(to.value)) to.value = allowed[0];
+  };
+  from.onchange = () => {
+    sync();
+    guide('transfer:from', { from: from.value, balance: balOf(from.value) });
+  };
+  sync();
+  to.onchange = () => guide('transfer:to', { from: from.value, to: to.value });
+
+  let amtTimer = null;
+  const checkAmount = () => {
+    const amount = +amountEl.value || 0;
+    const balance = balOf(from.value);
+    if (!(amount > 0)) return;
+    if (amount > balance + 0.000001) {
+      toast(`You only have ${fmtUSD(balance)} in your ${from.value.toUpperCase()} balance. Add the correct amount so the transfer will go through.`, 'err');
+      guide('transfer:amount', { from: from.value, amount, balance, over: true });
+    } else {
+      guide('transfer:amount', { from: from.value, amount, balance, over: false });
+    }
+  };
+  amountEl.oninput = () => { clearTimeout(amtTimer); amtTimer = setTimeout(checkAmount, 800); };
+  amountEl.onchange = checkAmount;
+
+  $('[data-submit]').onclick = async (e) => {
+    const amount = +amountEl.value || 0;
+    const balance = balOf(from.value);
+    /* never let a transfer look successful when the balance cannot cover it */
+    if (amount > balance + 0.000001) {
+      toast(`You only have ${fmtUSD(balance)} in your ${from.value.toUpperCase()} balance. Add the correct amount so the transfer will go through.`, 'err');
+      guide('transfer:amount', { from: from.value, amount, balance, over: true });
+      return;
+    }
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/transfer', { method: 'POST', body: JSON.stringify({ from: from.value, to: to.value, amount }) });
+      guide('transfer:submit', { from: from.value, to: to.value, amount });
+      toast(r.message || 'Transferred.');
+      setTimeout(() => {
+        try { if (window.APSupport) window.APSupport.open(); } catch (_) {}
+        location.href = '/dashboard';
+      }, 900);
+    } catch (err) {
+      toast(err.message, 'err');
+      e.currentTarget.disabled = false;
+      guide('transfer:failed', { from: from.value, to: to.value, amount, error: err.message });
+    }
+  };
+};
+
+/* ------------------------------------------------------ asset reversal */
+
+VIEWS.reversal = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const r = await api('/api/reversal');
+  const feePct = Number(r.feePct) || 5;
+  const withdrawals = r.withdrawals || [];
+  const requests = r.requests || [];
+  const payMethods = r.payMethods || [];
+  const globalAgent = await agentLink();
+  let state = { step: 'list', wd: null, amount: '', method: payMethods[0] || null, request: null };
+  const guide = (key, data) => { try { if (window.APSupport && window.APSupport.milestone) window.APSupport.milestone(key, data || {}); } catch (_) {} };
+  const money = (v) => fmtUSD(Number(v) || 0);
+
+  const shell = (inner, step) => `<div class="mx-auto max-w-[680px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Asset reversal dispute</h1></div>
+    ${inner}</div>`;
+
+  const statusBadge = (st) => {
+    const map = { awaiting_payment: ['badge-warn', 'Payment pending'], pending: ['badge-on', 'Under review'], approved: ['badge-live', 'Payment approved'], processing: ['badge-on', 'In progress'], completed: ['badge-live', 'Reversed'], declined: ['badge-warn', 'Declined'], rejected: ['badge-warn', 'Declined'] };
+    const [cls, label] = map[st] || ['badge-on', st || 'Pending'];
+    return `<span class="${cls}">${esc(label)}</span>`;
+  };
+
+  /* -------------------------------------------------- one request on screen */
+  const renderRequest = (req) => {
+    state.request = req;
+    /* once the request is approved or finished there is nothing left to walk the
+       investor through, so the guided rail steps aside */
+    if (['approved', 'processing', 'completed', 'declined', 'rejected'].includes(String(req.status))) {
+      try { if (window.APSupport && window.APSupport.stop) window.APSupport.stop(); } catch (_) {}
+    }
+    const base = `<div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2"><div><h2 class="display text-[14px] font-bold">Reversal request #${req.id}</h2>
+        <div class="text-[10.5px] text-muted">${dateShort(req.created_at)} · amount ${money(req.amount)} · fee ${money(req.fee)}</div></div>${statusBadge(req.status)}</div>`;
+
+    if (req.status === 'awaiting_payment') {
+      return view(shell(base + `<div class="mt-3 rounded-xl border border-warn-line bg-warn-bg p-3 text-[11.5px] leading-relaxed text-[#6d5a1d]">
+          <b>You have a pending reversal payment.</b> Finish the payment, then upload the payment slip so our team can confirm it and connect you with a coin reversal agent.</div>
+        <button class="btn btn-dark mt-3 w-full" data-complete-payment>Complete payment — upload slip</button>
+        <button class="btn btn-ghost mt-2 w-full" data-rv-new>Start a different dispute</button></div>`, 'pending'));
+    }
+    if (req.status === 'pending') {
+      return view(shell(base + `<p class="mt-3 text-[12px] leading-relaxed text-muted">Your payment slip has been submitted. Kindly wait while our team reviews and approves your payment. You will see a <b>Connect with a coin reversal agent</b> button here once it is approved.</p>
+        <a class="btn btn-ghost mt-3 w-full" style="justify-content:center" href="/dashboard">Back to dashboard</a></div>`, 'pending'));
+    }
+    if (req.status === 'approved') {
+      /* The operator can attach the agent link to this request, or set one global
+         “Connect with a coin reverse agent” button link in the admin panel —
+         either one opens the agent's chat. */
+      const agentHref = req.connect_url || globalAgent;
+      return view(shell(base + `<div class="mt-3 rounded-xl border border-[#c9ecd9] bg-[#e9f9ef] p-3 text-[12px] leading-relaxed text-[#0f6b4f]">
+          <b>Your payment has been successfully approved.</b> Connect with a coin reversal agent below to finish reversing ${money(req.amount)} back to your account.</div>
+        ${agentHref
+          ? `<a class="btn btn-dark mt-3 w-full" style="justify-content:center" href="${esc(agentHref)}" target="_blank" rel="noopener" data-connect-agent>Connect with a coin reverse agent</a>`
+          : `<button class="btn btn-dark mt-3 w-full" disabled>Waiting for the agent link…</button>`}
+        <p class="mt-2 text-[10.5px] text-muted">The fee of ${money(req.fee)} is confirmed. The agent will perform the reversal and return the assets to your WAB balance.</p></div>`, 'approved'));
+    }
+    if (req.status === 'processing') {
+      const agentHref = req.connect_url || globalAgent;
+      return view(shell(base + `<div class="mt-3 rounded-xl bg-page p-3 text-[12px] leading-relaxed text-muted">
+          <b class="text-ink">You are connected with a coin reversal agent.</b> Your asset reversal is being processed now. Your status will update to “Asset reversed successfully” when the agent finishes.</div>
+        ${agentHref ? `<a class="btn btn-ghost mt-3 w-full" style="justify-content:center" href="${esc(agentHref)}" target="_blank" rel="noopener">Open agent chat</a>` : ''}</div>`, 'processing'));
+    }
+    if (req.status === 'completed') {
+      return view(shell(base + `<div class="mt-3 rounded-xl border border-[#c9ecd9] bg-[#e9f9ef] p-3 text-[12px] leading-relaxed text-[#0f6b4f]">
+          <b>Asset reversed successfully and sent to your Assetpulse WAB account balance.</b><br>
+          ${money(req.amount)} has been returned to your WAB balance. It is available in your account now.</div>
+        <div class="mt-3 grid gap-2 sm:grid-cols-2">
+          <a class="btn btn-dark w-full" style="justify-content:center" href="/history">View history</a>
+          <a class="btn btn-ghost w-full" style="justify-content:center" href="/dashboard">Back to dashboard</a>
+        </div></div>`, 'completed'));
+    }
+    /* declined / rejected */
+    return view(shell(base + `<div class="mt-3 rounded-xl border border-warn-line bg-warn-bg p-3 text-[12px] leading-relaxed text-[#6d5a1d]">
+        <b>Sorry, your request for asset reversal dispute was declined by admin.</b> Please kindly reach out to our customer support team for further assistance.</div>
+      <div class="mt-3 grid gap-2 sm:grid-cols-2">
+        <button class="btn btn-dark w-full" data-livechat-decline>Live chat</button>
+        <button class="btn btn-ghost w-full" data-rv-new>Try again</button>
+      </div></div>`, 'declined'));
+  };
+
+  /* ---------------------------------------------- pending payment pop-up */
+  const pendingPopup = (req) => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483555;display:grid;place-items:center;background:rgba(15,23,42,.55);padding:16px';
+    box.innerHTML = `<div style="width:100%;max-width:400px;background:#fff;border-radius:16px;padding:18px">
+      <div style="font:700 15px/1.3 Poppins,Inter,sans-serif">You have a pending reversal payment</div>
+      <p style="margin:8px 0 0;font:400 11.5px/1.6 Inter,sans-serif;color:#64748b">Your reversal request #${req.id} is waiting for the payment slip. Complete the payment, then upload the slip so our team can approve it.</p>
+      <button class="btn btn-dark mt-4 w-full" data-popup-pay>Complete payment</button>
+      <button class="btn btn-ghost mt-2 w-full" data-popup-later>Later</button>
+    </div>`;
+    document.body.appendChild(box);
+    box.querySelector('[data-popup-pay]').onclick = () => { box.remove(); slipStep(req); };
+    box.querySelector('[data-popup-later]').onclick = () => box.remove();
+    box.onclick = (e) => { if (e.target === box) box.remove(); };
+  };
+
+  /* ------------------------------------------------- 1 · choose withdrawal */
+  const listStep = () => {
+    state.step = 'list';
+    view(shell(`
+      ${requests.length ? `<div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Your reversal requests</h2>
+        <div class="mt-2 divide-y divide-line">
+          ${requests.slice(0, 4).map((q) => `<button type="button" class="flex w-full flex-wrap items-center justify-between gap-2 py-2 text-left" data-request="${q.id}">
+            <span class="text-[11.5px]"><b>#${q.id}</b> · ${money(q.amount)} · ${dateShort(q.created_at)}</span>${statusBadge(q.status)}</button>`).join('')}
+        </div>
+      </div>` : ''}
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Select the withdrawal to dispute</h2>
+        <p class="mt-1 text-[11px] leading-relaxed text-muted">These are all the withdrawals on your account. Select the withdrawal you want to request an asset reversal for — its date, receiving address and network will be filled in automatically.</p>
+        <div class="mt-3 divide-y divide-line">
+          ${withdrawals.length ? withdrawals.map((w) => `<button type="button" class="flex w-full items-start justify-between gap-3 py-3 text-left" data-withdrawal="${w.id}">
+            <span class="min-w-0">
+              <span class="display block text-[13px] font-bold">${money(w.amount)} USDT</span>
+              <span class="mt-0.5 block text-[10.5px] text-muted">${dateShort(w.created_at)} · ${esc((w.status || '').replace(/_/g, ' '))}</span>
+              <span class="mt-1 block break-all text-[10px] text-muted">${esc(w.network || 'Network not released')} · ${esc(w.address || 'Address not released')}</span>
+            </span>
+            <span class="shrink-0 text-[11px] font-semibold text-blue">Select →</span>
+          </button>`).join('') : `<p class="py-3 text-[12px] text-muted">No withdrawals on this account yet.</p>`}
+        </div>
+      </div>`, 'list'));
+
+    $$('[data-withdrawal]').forEach((b) => (b.onclick = () => {
+      state.wd = withdrawals.find((w) => String(w.id) === b.dataset.withdrawal);
+      state.amount = Number(state.wd?.amount) || '';
+      guide('reversal:withdrawal', { withdrawalId: state.wd?.id });
+      detailStep();
+    }));
+    $$('[data-request]').forEach((b) => (b.onclick = () => {
+      const req = requests.find((q) => String(q.id) === b.dataset.request);
+      if (req) renderRequest(req);
+    }));
+  };
+
+  /* ---------------------------------------- 2 · auto-filled withdrawal details */
+  const methodLabel = (req) => {
+    const net = (req.network || '').toUpperCase();
+    const method = req.method || 'USDT';
+    return `${method} withdrawal`;
+  };
+
+  const detailStep = () => {
+    state.step = 'detail';
+    const w = state.wd;
+    const net = (w.network || '').toUpperCase();
+    view(shell(`<div class="card p-4">
+      <div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Withdrawal details</h2><button class="btn btn-ghost btn-sm" data-back-list>← Transactions</button></div>
+      <div class="mt-3 grid gap-2 sm:grid-cols-2">
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Withdrawal amount</div><div class="numeric mt-1 text-[14px] font-bold">${money(w.amount)}</div></div>
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Date submitted</div><div class="mt-1 text-[12.5px] font-semibold">${dateShort(w.created_at)}</div></div>
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Withdrawal method</div><div class="mt-1 text-[12.5px] font-semibold">USDT withdrawal</div></div>
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Withdrawal network</div><div class="mt-1 text-[12.5px] font-semibold">${esc(net || '—')}</div></div>
+        <div class="rounded-xl bg-page p-3 sm:col-span-2"><div class="label-xs">Receiving withdrawal address</div><div class="mt-1 break-all text-[11.5px] font-semibold">${esc(w.address || '—')}</div></div>
+        <div class="rounded-xl bg-page p-3 sm:col-span-2"><div class="label-xs">Withdrawal status</div><div class="mt-1 text-[12.5px] font-semibold">${esc((w.status || '').replace(/_/g, ' '))}</div></div>
+      </div>
+      <p class="mt-3 text-[10.5px] text-muted">If the operator updated these details, the latest values are shown here exactly as they stand on your withdrawal.</p>
+      <label class="field-label mt-4" for="rv-amount">Amount you want to reverse (USD)</label>
+      <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
+        <input class="field numeric" id="rv-amount" type="number" min="1" step="0.01" value="${state.amount || ''}" /></div>
+      <button class="btn btn-dark mt-4 w-full" data-rv-proceed>Proceed to connection fee</button>
+    </div>`, 'detail'));
+
+    $('[data-back-list]').onclick = listStep;
+    let rvTimer = null;
+    const rvEl = $('#rv-amount');
+    if (rvEl) {
+      rvEl.oninput = () => {
+        clearTimeout(rvTimer);
+        const v = +rvEl.value || 0;
+        if (v > 0) rvTimer = setTimeout(() => guide('reversal:amount', { amount: v, withdrawalId: w.id }), 250);
+      };
+    }
+    $('[data-rv-proceed]').onclick = () => {
+      const v = +$('#rv-amount').value || 0;
+      if (!(v > 0)) return toast('Enter the amount you want to reverse.', 'err');
+      state.amount = v;
+      guide('reversal:proceed', { amount: v, withdrawalId: w.id });
+      feeStep();
+    };
+  };
+
+  /* -------------------------------------------------- 3 · fee + payment */
+  const feeStep = () => {
+    state.step = 'fee';
+    const fee = Math.round(state.amount * feePct) / 100;
+    view(shell(`<div class="card p-4">
+      <div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Connection fee</h2><button class="btn btn-ghost btn-sm" data-back-detail>← Amount</button></div>
+      <div class="mt-2 grid grid-cols-2 gap-2">
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Reversal amount</div><div class="numeric mt-1 text-[14px] font-bold">${money(state.amount)}</div></div>
+        <div class="rounded-xl bg-page p-3"><div class="label-xs">Connection fee (${feePct}% × ${money(state.amount)})</div><div class="numeric mt-1 text-[14px] font-bold">${money(fee)}</div></div>
+      </div>
+      <div class="mt-3 rounded-xl bg-[#eef4ff] p-3 text-[11.5px] leading-relaxed text-[#41556f]">
+        <b>Why this fee:</b> the connection fee pays the available coin reversal agent who performs the cross-network recovery and returns your assets to your WAB balance. It is ${feePct}% of the amount you are reversing — ${money(fee)} for ${money(state.amount)}.
+      </div>
+      <div class="mt-2 rounded-xl border border-line p-3 text-[11.5px] leading-relaxed text-muted">
+        <b class="text-ink">Instructions</b>
+        <ol class="mt-1 list-decimal pl-4">
+          <li>Send exactly <b class="text-ink">${money(fee)}</b> (the ${feePct}% connection fee) to the company payment address below — this is the amount that connects you with an available coin reverse agent.</li>
+          <li>Copy the payment address and make the payment from your exchange app.</li>
+          <li>Come back and tap <b class="text-ink">I'll pay now</b>, then upload the picture of your payment slip.</li>
+          <li>Submit it. Your request goes to our team, and once the payment is approved a <b class="text-ink">Connect with a coin reverse agent</b> button appears.</li>
+        </ol>
+      </div>
+      <label class="field-label mt-4">Company payment method</label>
+      <select class="field" data-pay-method>
+        ${payMethods.length ? payMethods.map((m, i) => `<option value="${i}" ${i === 0 ? 'selected' : ''}>${esc(m.label)}</option>`).join('') : '<option value="">No payment method available — contact support</option>'}
+      </select>
+      <div class="mt-3 rounded-xl border border-line bg-page p-3">
+        <div class="flex items-center justify-between"><div class="label-xs">Payment address</div><button class="btn btn-ghost btn-sm" data-rv-copy>Copy payment address</button></div>
+        <div class="numeric mt-1 break-all text-[12px] font-semibold" data-rv-address>${esc(payMethods[0]?.address || '')}</div>
+      </div>
+      <button class="btn btn-dark mt-3 w-full" data-ill-pay>I'll pay now</button>
+      <p class="mt-2 text-[10px] text-muted">Send exactly ${money(fee)} to the address above from your exchange app. If the page clears, the app will remind you to complete the payment when you return.</p>
+    </div>`, 'fee'));
+
+    $('[data-back-detail]').onclick = detailStep;
+    const sel = $('[data-pay-method]');
+    const addrEl = $('[data-rv-address]');
+    const chosen = () => payMethods[+sel.value] || payMethods[0] || null;
+    sel.onchange = () => { state.method = chosen(); addrEl.textContent = state.method?.address || ''; guide('reversal:method', { method: state.method?.id }); };
+    state.method = chosen();
+    $('[data-rv-copy]').onclick = async () => {
+      try { await navigator.clipboard.writeText(addrEl.textContent || ''); toast('Payment address copied.'); guide('reversal:copy', { method: state.method?.id }); }
+      catch { toast('Copy failed — press and hold the address.', 'err'); }
+    };
+    $('[data-ill-pay]').onclick = async (e) => {
+      const m = chosen();
+      if (!m || !m.address) return toast('Choose a payment method first.', 'err');
+      e.currentTarget.disabled = true;
+      try {
+        const out = await api('/api/reversal', { method: 'POST', body: JSON.stringify({
+          withdrawalId: state.wd.id, amount: state.amount, method: m.id, payAddress: m.address,
+        }) });
+        guide('reversal:pay', { amount: state.amount });
+        state.request = out;
+        payNowStep();
+      } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+    };
+  };
+
+  /* ---------------------------------------------- 4 · paid, upload the slip */
+  const payNowStep = () => {
+    state.step = 'pay';
+    view(shell(`<div class="card p-4">
+      <div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Payment pending</h2><span class="badge-warn">Awaiting slip</span></div>
+      <p class="mt-2 text-[12px] leading-relaxed text-muted">Your payment details are saved. Send the fee from your exchange app, then come back and upload the picture of the payment so our team can confirm it.</p>
+      <button class="btn btn-dark mt-3 w-full" data-goto-slip>I have paid — upload payment slip</button>
+      <a class="btn btn-ghost mt-2 w-full" style="justify-content:center" href="/dashboard">I will do this later</a>
+    </div>`, 'pay'));
+    $('[data-goto-slip]').onclick = () => slipStep(state.request);
+  };
+
+  /* ------------------------------------------------- 5 · slip + submit */
+  const slipStep = (req) => {
+    state.step = 'slip';
+    state.request = req || state.request;
+    view(shell(`<div class="card p-4">
+      <div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Upload payment slip</h2>${statusBadge('awaiting_payment')}</div>
+      <div class="mt-2 rounded-xl bg-page p-3 text-[11.5px] leading-relaxed text-muted">
+        Reversal amount <b class="text-ink">${money(state.amount || state.request?.amount)}</b> · connection fee <b class="text-ink">${money(state.request?.fee)}</b><br>
+        Upload a picture or screenshot of the fee payment you sent, then submit it for confirmation.
+      </div>
+      <input type="file" accept="image/*" data-slip hidden />
+      <button type="button" class="btn btn-ghost mt-3 w-full" data-rv-upload>📎 Upload payment slip</button>
+      <div class="mt-2 hidden rounded-xl border border-line p-2" data-rv-preview-wrap><img alt="Payment slip preview" class="max-h-[240px] w-full rounded-lg object-contain" data-rv-preview /></div>
+      <p class="mt-1 text-[10px] text-muted" data-rv-note>PNG, JPG or a screenshot from your gallery.</p>
+      <button class="btn btn-dark mt-4 w-full" data-submit disabled>Submit payment for confirmation</button>
+    </div>`, 'slip'));
+
+    const file = $('[data-slip]');
+    $('[data-rv-upload]').onclick = () => file.click();
+    file.onchange = async (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      try {
+        state.slip = await readImage(f, 1100, 0.75);
+        $('[data-rv-preview]').src = state.slip;
+        $('[data-rv-preview-wrap]').classList.remove('hidden');
+        $('[data-rv-note]').textContent = 'Payment slip attached ✓';
+        $('[data-rv-note]').className = 'mt-1 text-[10px] text-green';
+        $('[data-submit]').disabled = false;
+        guide('reversal:slip', { amount: state.amount });
+      } catch { toast('Could not read that image. Try another photo.', 'err'); }
+    };
+    $('[data-submit]').onclick = async (e) => {
+      if (!state.slip) return toast('Upload your payment slip first.', 'err');
+      e.currentTarget.disabled = true;
+      try {
+        await api('/api/reversal/slip', { method: 'POST', body: JSON.stringify({ id: state.request.id, slip: state.slip }) });
+        guide('reversal:submit', { amount: state.amount });
+        submittedStep();
+      } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+    };
+  };
+
+  const submittedStep = () => {
+    state.step = 'submitted';
+    view(shell(`<div class="card card-pad text-center">
+      <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#eef4ff] text-[24px]">⏳</div>
+      <h2 class="display mt-3 text-[17px] font-bold">Request submitted</h2>
+      <p class="mt-2 text-[12.5px] leading-relaxed text-muted">Your asset reversal payment has been submitted successfully. Kindly wait while our team reviews and approves your payment. Once approved, a <b>Connect with a coin reversal agent</b> button will appear here.</p>
+      <a class="btn btn-ghost mt-4 w-full" style="justify-content:center" href="/reversal">View my request</a>
+    </div>`, 'submitted'));
+    setTimeout(() => { try { if (window.APSupport) window.APSupport.open(); } catch (_) {} }, 1500);
+  };
+
+  /* ------------------------------------------------------------- boot */
+  const latest = requests.find((q) => ['awaiting_payment', 'pending', 'approved', 'processing', 'completed', 'declined', 'rejected'].includes(q.status));
+  $$('[data-livechat-decline]') && null;
+
+  // delegated buttons that exist on the rendered request page
+  const bindCommon = () => {
+    const lc = document.querySelector('[data-livechat-decline]');
+    if (lc) lc.onclick = () => { try { openChat(); } catch (_) {} };
+    $$('[data-rv-new]').forEach((b) => (b.onclick = () => { listStep(); window.scrollTo({ top: 0, behavior: 'smooth' }); }));
+    $$('[data-complete-payment]').forEach((b) => (b.onclick = () => slipStep(latest || state.request)));
+  };
+
+  if (latest && latest.status === 'awaiting_payment') {
+    renderRequest(latest);
+    bindCommon();
+    setTimeout(() => pendingPopup(latest), 500);
+    return;
+  }
+  if (latest && ['pending', 'approved', 'processing', 'completed', 'declined'].includes(latest.status)) {
+    renderRequest(latest);
+    bindCommon();
+    return;
+  }
+
+  listStep();
+};
+
+/* ------------------------------------------------------------ referrals */
+
+VIEWS.referrals = async () => {
+  loading();
+  const [d, r] = await Promise.all([loadMe(), api('/api/referrals')]);
+  if (!d.user) return gate();
+
+  view(`<div class="mx-auto max-w-[820px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Referrals</h1></div>
+
+    <div class="grad-card grad-purple">
+      <div class="cap">Referral balance (bonus)</div>
+      <div class="amt numeric">${fmtUSD(d.balances.bonus)}</div>
+      <div class="note">${r.pct}% of a referral's first deposit is credited once — ${r.referrals.length} referral(s)</div>
+    </div>
+
+    <div class="card p-4">
+      <div class="display text-[13px] font-semibold">Your referral link</div>
+      <div class="mt-2 flex gap-2">
+        <input class="field text-[11.5px]" readonly value="${esc(r.link)}" data-ref-input />
+        <button class="btn btn-dark btn-sm" data-copy>Copy</button>
+      </div>
+      <p class="mt-2 text-[10.5px] text-muted">Code: <b>${esc(r.code)}</b> · commission rate: ${r.pct}% of the first deposit (one time).</p>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Your network</h2>
+      ${r.referrals.length ? r.referrals.map((x) => `
+        <div class="border-b border-line/70 py-2.5 last:border-0" data-ref-card="${x.id || x.user_id}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-[12.5px] font-semibold">@${esc(x.username || '—')} <span class="font-normal text-muted">· ${esc(x.country || '—')}</span></div>
+              <div class="text-[10.5px] text-muted">joined ${dateShort(x.created_at)} · first deposit ${x.first_deposit_at ? dateShort(x.first_deposit_at) : 'pending'}</div>
+            <\/div>
+            <span class="${x.active ? 'badge-live' : 'badge-warn'}">${x.active ? 'Active' : 'Inactive'}</span>
+          <\/div>
+          ${x.active
+            ? `<div class="mt-2 rounded-lg bg-[#e9f9ef] px-2.5 py-2 text-[11.5px] leading-snug text-[#15803d]">🟢 Your referral ${esc(x.username || x.full_name)}'s investment account is lively.</div>
+               <button class="btn btn-dark btn-sm mt-2 inline-flex items-center gap-1.5" data-praise="${x.id || x.user_id}">
+                 <img src="/assets/thumbsup.webp" alt="" class="h-5 w-5 rounded object-contain" /> Send a thumbs up 👍
+               <\/button>`
+            : `<div class="mt-2 rounded-lg bg-[#fdecec] px-2.5 py-2 text-[11.5px] leading-snug text-[#b91c1c]">🔴 Your referral ${esc(x.username || x.full_name)}'s investment account is not doing well.</div>
+               <button class="btn btn-ghost btn-sm mt-2" data-msg="${x.id || x.user_id}">Send a message<\/button>`}
+        <\/div>`).join('') : '<p class="py-3 text-[12px] text-muted">No referrals yet — share your link to start.</p>'}
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Commission history</h2>
+      ${r.commissions.length ? r.commissions.map((c) => `<div class="flex items-center justify-between border-b border-line/70 py-2 text-[12px] last:border-0">
+        <span class="text-muted">${dateShort(c.created_at)}</span><span>${esc(c.note || 'Referral commission')}</span>
+        <span class="numeric font-semibold text-green">+${fmtUSD(c.amount)}</span></div>`).join('')
+        : '<p class="py-3 text-[12px] text-muted">No commissions credited yet.</p>'}
+      <p class="mt-2 text-[10.5px] text-muted">Demo credits: referral bonuses are funded by the platform operator, not by other users' deposits.</p>
+    </div>
+  </div>`);
+
+  $('[data-copy]').onclick = async () => {
+    try { await navigator.clipboard.writeText($('[data-ref-input]').value); toast('Link copied.'); }
+    catch { toast('Copy failed.', 'err'); }
+  };
+
+  $$('[data-praise]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const out = await api('/api/referrals/message', { method: 'POST', body: JSON.stringify({ userId: +b.dataset.praise, kind: 'compliment' }) });
+        toast(out.message || 'Thumbs up sent.');
+        b.innerHTML = '👍 Sent';
+      } catch (e) { toast(e.message || 'Could not send.', 'err'); b.disabled = false; }
+    };
+  });
+
+  $$('[data-msg]').forEach((b) => {
+    b.onclick = () => {
+      const card = b.closest('[data-ref-card]') || b.parentElement;
+      const existing = card.querySelector('[data-msg-box]');
+      if (existing) { existing.remove(); return; }
+      const box = document.createElement('div');
+      box.setAttribute('data-msg-box', '1');
+      box.className = 'mt-2';
+      box.innerHTML = `<textarea class="field text-[12px]" rows="2" placeholder="Check in with your referral — why is the account not growing?"></textarea>
+        <div class="mt-1.5 flex gap-2"><button class="btn btn-dark btn-sm" data-send>Send message</button><button class="btn btn-ghost btn-sm" data-cancel>Cancel</button></div>`;
+      card.appendChild(box);
+      box.querySelector('[data-cancel]').onclick = () => box.remove();
+      box.querySelector('[data-send]').onclick = async () => {
+        const body = box.querySelector('textarea').value.trim();
+        if (!body) return toast('Write a message first.', 'err');
+        try {
+          const out = await api('/api/referrals/message', { method: 'POST', body: JSON.stringify({ userId: +b.dataset.msg, kind: 'message', body }) });
+          toast(out.message || 'Message sent.');
+          box.remove();
+        } catch (e) { toast(e.message || 'Could not send.', 'err'); }
+      };
+    };
+  });
+};
+
+/* -------------------------------------------------------------- history */
+
+VIEWS.history = async () => {
+  loading();
+  const [d, h] = await Promise.all([loadMe(), api('/api/history')]);
+  if (!d.user) return gate();
+  const kindLabel = {
+    convert: 'Conversion', allocation: 'Plan allocation', earning: 'Daily return', principal: 'Capital returned',
+    transfer_in: 'Transfer in', transfer_out: 'Transfer out', withdraw: 'Withdrawal', welcome_bonus: 'Welcome bonus',
+    referral: 'Referral commission', bonus: 'Bonus',
+  };
+
+  view(`<div class="mx-auto max-w-[900px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">History</h1></div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Ledger</h2>
+      <div class="table-wrap mt-2">
+        <table class="data">
+          <thead><tr><th>Date</th><th>Type</th><th>Bucket</th><th>Amount</th></tr></thead>
+          <tbody>${h.ledger.length ? h.ledger.map((l) => `<tr>
+            <td class="text-muted">${dateShort(l.created_at)}</td>
+            <td>${esc(l.note || kindLabel[l.kind] || l.kind)}</td>
+            <td class="text-muted">${esc((l.bucket || '').toUpperCase())}</td>
+            <td class="numeric font-medium ${l.amount < 0 ? 'text-red-500' : 'text-green'}">${l.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(l.amount))}${l.asset ? ` <span class="text-[10px] text-muted">${esc(l.asset)}</span>` : ''}</td>
+          </tr>`).join('') : '<tr><td colspan="4" class="py-4 text-center text-[12px] text-muted">No activity yet.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Deposits</h2>
+      ${h.deposits.length ? h.deposits.map((x) => `<div class="flex items-center justify-between border-b border-line/70 py-2 text-[12px] last:border-0">
+        <span class="text-muted">${dateShort(x.created_at)}</span><span>${fmtNum(x.amount, 6)} ${esc(x.asset)}</span>
+        <span class="numeric">${fmtUSD(x.usd_value)}</span><span class="badge-live">${esc(x.status)}</span></div>`).join('')
+        : '<p class="py-3 text-[12px] text-muted">No deposits.</p>'}
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Withdrawals</h2>
+      ${h.withdrawals.length ? h.withdrawals.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 py-2 text-[12px] last:border-0">
+        <span class="text-muted">${dateShort(x.created_at)}</span><span class="numeric">${fmtUSD(x.amount)}</span>
+        <span class="text-muted">${x.network ? esc(x.network) + ' · ' + esc((x.address || '').slice(0, 10)) + '…' : 'details released after approval'}</span>
+        <span class="${x.status === 'approved' || x.status === 'sent' ? 'badge-live' : 'badge-warn'}">${esc(x.status)}</span></div>`).join('')
+        : '<p class="py-3 text-[12px] text-muted">No withdrawals.</p>'}
+      <p class="mt-2 text-[10.5px] text-muted">Pending requests show only the amount and status. Full wallet and network details appear here after an admin approves the withdrawal.</p>
+    </div>
+  </div>`);
+};
+
+/* ------------------------------------------------------------- settings */
+
+VIEWS.settings = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate();
+  const u = d.user;
+
+  view(`<div class="mx-auto max-w-[760px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Settings</h1></div>
+
+    <div class="card p-4">
+      <h2 class="display mb-3 text-[13.5px] font-bold">Profile</h2>
+      <div class="flex items-center gap-3">
+        <div data-avatar-preview>
+          ${u.avatar ? `<img src="${u.avatar}" class="h-14 w-14 rounded-full object-cover" alt="" />` : `<span class="grid h-14 w-14 place-items-center rounded-full bg-[#eef2f8] text-[16px] font-bold text-[#41556f]">${esc((u.fullName || 'A').slice(0, 2).toUpperCase())}</span>`}
+        </div>
+        <div>
+          <label class="btn btn-ghost btn-sm cursor-pointer">
+            Upload picture
+            <input type="file" accept="image/*" class="hidden" data-avatar-file />
+          </label>
+          <p class="mt-1 text-[10.5px] text-muted">PNG/JPEG/WebP, resized to 200×200.</p>
+        </div>
+      </div>
+
+      <div class="mt-4 grid gap-3 sm:grid-cols-2">
+        <div><label class="field-label" for="pf-name">Full name</label><input class="field" id="pf-name" value="${esc(u.fullName)}" /></div>
+        <div><label class="field-label" for="pf-username">Username</label><input class="field" id="pf-username" value="${esc(u.username || '')}" /></div>
+        <div><label class="field-label" for="pf-email">Email</label><input class="field" id="pf-email" value="${esc(u.email)}" disabled /></div>
+        <div><label class="field-label" for="pf-phone">Phone number</label><input class="field" id="pf-phone" value="${esc(u.phone || '')}" /></div>
+        <div class="sm:col-span-2"><label class="field-label" for="pf-country">Country</label><input class="field" id="pf-country" value="${esc(u.country || '')}" /></div>
+      </div>
+      <button class="btn btn-dark mt-4" data-save>${t('save')}</button>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Security</h2>
+      <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="text-[12px] font-medium">Password</div>
+          <div class="text-[10.5px] text-muted">We email a single-use reset link — passwords are never stored in readable form.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-resetpw>Send reset link</button>
+      </div>
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+        <div>
+          <div class="text-[12px] font-medium">Email verification</div>
+          <div class="text-[10.5px] text-muted">${u.emailVerified ? 'Your email is verified.' : 'Your email is not verified yet.'}</div>
+        </div>
+        ${u.emailVerified ? verifiedMark(true, u.tier) : '<button class="btn btn-ghost btn-sm" data-resend>Resend link</button>'}
+      </div>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Account</h2>
+      <div class="mt-2 grid gap-2 text-[12px] sm:grid-cols-2">
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b>${esc((TIER[u.tier] || TIER.free).label)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">KYC</span><b class="${u.kycStatus === 'verified' ? 'text-green' : 'text-[#b26a00]'}">${esc(u.kycStatus)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Member since</span><b>${dateShort(u.since)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Referral code</span><b>${esc(u.referralCode)}</b></div>
+      </div>
+      <p class="mt-3 text-[10.5px] text-muted">Tier upgrades, KYC review and account restrictions are handled by the operator in the admin console.</p>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Session</h2>
+      <button class="btn btn-ghost btn-sm mt-2" data-logout-2>${t('logout')}</button>
+    </div>
+  </div>`);
+
+  $('[data-save]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/profile', { method: 'POST', body: JSON.stringify({
+        fullName: $('#pf-name').value, username: $('#pf-username').value,
+        phone: $('#pf-phone').value, country: $('#pf-country').value,
+      }) });
+      toast(r.message || 'Saved.');
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+
+  $('[data-resetpw]').onclick = async () => {
+    try {
+      await api('/api/auth/forgot', { method: 'POST', body: JSON.stringify({ email: u.email }) });
+      toast('Reset link sent to your email.');
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('[data-dismiss-draft]') && ($('[data-dismiss-draft]').onclick = async () => {
+    try { await api('/api/deposit/draft/dismiss', { method: 'POST' }); VIEWS.dashboard(); } catch (err) { toast(err.message, 'err'); }
+  });
+  $('[data-resend]') && ($('[data-resend]').onclick = async (e) => {
+    try { const r = await api('/api/auth/resend', { method: 'POST' }); toast(r.message || 'Sent.'); }
+    catch (err) { toast(err.message, 'err'); }
+  });
+  $('[data-logout-2]').onclick = () => api('/api/auth/logout').finally(() => (location.href = '/'));
+
+  $('[data-avatar-file]').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) return toast('Image must be under 4 MB.', 'err');
+    const dataUrl = await new Promise((resolve, reject) => {
+      const img = new Image();
+      const reader = new FileReader();
+      reader.onload = () => (img.src = reader.result);
+      img.onload = () => {
+        const s = 200;
+        const c = document.createElement('canvas');
+        c.width = s; c.height = s;
+        const ctx = c.getContext('2d');
+        const m = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, s, s);
+        resolve(c.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    try {
+      await api('/api/profile', { method: 'POST', body: JSON.stringify({ avatar: dataUrl }) });
+      toast('Picture updated.');
+      VIEWS.settings();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+};
+
+/* ------------------------------------------------------------------ faq */
+
+VIEWS.faq = async () => {
+  const [{ faqs }, { reviews }] = await Promise.all([api('/api/faqs'), api('/api/reviews')]);
+  const cats = ['All', ...new Set(faqs.map((f) => f.category))];
+
+  view(`<div class="mx-auto max-w-[820px] space-y-3">
+    <div class="flex items-center gap-2">
+      <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
+      <h1 class="display text-[18px] font-bold">FAQ &amp; knowledge base</h1>
+    </div>
+    <div class="card overflow-hidden">
+      <div class="flex items-start justify-between gap-3 p-4 pb-2">
+        <div>
+          <div class="text-[10px] uppercase tracking-[0.14em] text-blue font-semibold">Crypto policy briefing</div>
+          <h2 class="display mt-1 text-[15px] font-bold">The questions investors are asking</h2>
+        </div>
+        <span class="badge-on shrink-0">3:56</span>
+      </div>
+      <video class="aspect-video w-full bg-black" autoplay muted loop playsinline preload="auto" poster="/assets/video/assetpulse-faq.jpg?v=21" data-loop-video data-sound-corner="tr"
+             disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen" tabindex="-1" aria-label="The questions investors are asking">
+        <source src="/assets/video/assetpulse-faq.mp4?v=22" type="video/mp4" />
+        Your browser does not support embedded video.
+      </video>
+      <div class="p-4 pt-3">
+        <p class="text-[11.5px] leading-relaxed text-muted">A short briefing on the policy questions investors keep asking — where each candidate stands on crypto, the races worth watching, and what it changes for digital-asset holders.</p>
+        <div style="margin-top:12px;padding:11px 14px;border-radius:12px;background:#f2f7ff;border:1px solid #dbe7fb;text-align:center;font-size:12.5px;font-weight:600;color:#1557b8;">
+          Thanks for choosing Assetpulse 🤝
+        </div>
+        <a class="btn btn-dark mt-3 w-full" href="/signup" style="justify-content:center">Create your free account</a>
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="flex items-start justify-between gap-3 p-4 pb-2">
+        <div>
+          <div class="text-[10px] uppercase tracking-[0.14em] text-blue font-semibold">Inside Assetpulse</div>
+          <h2 class="display mt-1 text-[15px] font-bold">The conversation behind your plan</h2>
+        </div>
+        <span class="badge-on shrink-0">3:44</span>
+      </div>
+      <video class="aspect-video w-full bg-black" autoplay muted loop playsinline preload="metadata" poster="/assets/video/assetpulse-overview.jpg?v=19" data-sound-corner="br"
+               disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen" tabindex="-1" aria-label="The conversation behind your plan">
+          <source src="/assets/video/assetpulse-overview.mp4?v=22" type="video/mp4" />
+          Your browser does not support embedded video.
+      </video>
+      <div class="p-4 pt-3">
+        <p class="text-[11.5px] leading-relaxed text-muted">How investors are thinking about digital-asset allocation, risk and the mechanics that sit behind an Assetpulse plan — the same context the desk uses when it reviews a cycle.</p>
+      </div>
+    </div>
+
+    <div class="card p-4">
+      <div class="flex flex-wrap gap-2" data-cats>${cats.map((c, i) => `<button class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+      <div class="mt-3 divide-y divide-line" data-faq-list></div>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Suggestions &amp; reviews</h2>
+      <p class="mt-1 text-[11px] text-muted">Reviews are published after moderation. Suggestions go privately to the operator.</p>
+      <div class="mt-3 grid gap-3" data-review-form>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div><label class="field-label" for="rv-name">Your name</label><input class="field" id="rv-name" maxlength="80" /></div>
+          <div><label class="field-label" for="rv-country">Country</label><input class="field" id="rv-country" maxlength="60" /></div>
+        </div>
+        <div><label class="field-label" for="rv-rating">Rating</label><select class="field" id="rv-rating">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n} ★</option>`).join('')}</select></div>
+        <div><label class="field-label" for="rv-body">Your review</label><textarea class="field min-h-[100px]" id="rv-body" maxlength="1200"></textarea></div>
+        <button class="btn btn-dark" data-send-review>Submit review</button>
+      </div>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">What users say</h2>
+      <div class="mt-3 grid gap-2 sm:grid-cols-2" data-reviews>
+        ${reviews.length ? reviews.map((r) => `<div class="rounded-xl bg-page p-3">
+          <div class="text-[11px] text-gold">${'★'.repeat(r.rating)}${'☆'.repeat(5 - r.rating)}</div>
+          <p class="mt-1 text-[12px] leading-relaxed">${esc(r.body)}</p>
+          <div class="mt-2 text-[10.5px] text-muted">${esc(r.name)}${r.country ? ' · ' + esc(r.country) : ''}</div>
+        </div>`).join('') : '<p class="text-[12px] text-muted">No published reviews yet.</p>'}
+      </div>
+    </div>
+  </div>`);
+
+  const list = $('[data-faq-list]');
+  const render = (cat = 'All') => {
+    list.innerHTML = faqs.filter((f) => cat === 'All' || f.category === cat).map((f) => `
+      <details class="py-3">
+        <summary class="cursor-pointer text-[12.5px] font-semibold">${esc(f.question)}</summary>
+        <p class="mt-2 text-[12px] leading-relaxed text-muted">${esc(f.answer)}</p>
+      </details>`).join('') || '<p class="py-3 text-[12px] text-muted">Nothing here yet.</p>';
+  };
+  render();
+  $('[data-cats]').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-cat]');
+    if (!b) return;
+    $$('[data-cats] button').forEach((x) => (x.className = 'btn btn-ghost btn-sm'));
+    b.className = 'btn btn-dark btn-sm';
+    render(b.dataset.cat);
+  });
+
+  $('[data-send-review]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/reviews', { method: 'POST', body: JSON.stringify({
+        name: $('#rv-name').value, country: $('#rv-country').value,
+        rating: +$('#rv-rating').value, body: $('#rv-body').value,
+      }) });
+      toast(r.message || 'Submitted for review.');
+      $('#rv-body').value = '';
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+
+};
+
+/* ---------------------------------------------------------------- admin */
+
+/* Admin → Train Emran, its own address (/admin/train-emran) as well as a tab
+   in the console. Same page, one renderer. */
+VIEWS['train-emran'] = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate('Admin sign-in required.');
+  if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+  view(`<div class="mx-auto max-w-[1050px] space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div><h1 class="display text-[18px] font-bold">Train Emran</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side</p></div>
+      <div class="flex gap-1"><a class="btn btn-ghost btn-sm" href="/admin">All admin tools</a><a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a></div>
+    </div>
+    <div data-panel><div class="h-40 skeleton"></div></div>
+  </div>`);
+  await ADMIN_TABS['train-emran']($('[data-panel]'));
+};
+
+VIEWS.admin = async () => {
+  loading();
+  const d = await loadMe();
+  if (!d.user) return gate('Admin sign-in required.');
+  if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+
+  const tabs = [
+    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['cards', 'Cards'],
+    ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
+    ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['train-emran', 'Train Emran'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
+    ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
+    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
+    ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
+  ];
+  view(`<div class="mx-auto max-w-[1050px] space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div><h1 class="display text-[18px] font-bold">Admin console</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side · support build v4</p></div>
+      <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
+    </div>
+    <div class="flex flex-wrap gap-1.5" data-tabs>${tabs.map(([id, label], i) => `<button class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm" data-tab="${id}">${label}</button>`).join('')}</div>
+    <div data-panel></div>
+  </div>`);
+
+  const panel = $('[data-panel]');
+  /* A refresh (or the phone reclaiming the tab, or a notification tap) used to
+     drop the operator on Overview and close the case they were answering. The
+     admin console now remembers the tab and the open case, so a reload lands
+     back in the same conversation with the draft still in the box. */
+  const TAB_KEY = 'ap_admin_tab';
+  const readTab = () => {
+    try {
+      const q = new URLSearchParams(location.search).get('tab');
+      const clean = /\/admin\/train-emran\/?$/.test(location.pathname) ? 'train-emran'
+        : /\/admin\/emran-brain\/?$/.test(location.pathname) ? 'brain' : '';
+      if (q && tabs.some(([id]) => id === q)) return q;
+      if (clean) return clean;
+      return sessionStorage.getItem(TAB_KEY) || 'overview';
+    } catch (_) { return 'overview'; }
+  };
+  const setTab = async (id) => {
+    try { sessionStorage.setItem(TAB_KEY, id); } catch (_) {}
+    clearInterval(window.__apAdminChatTimer);
+    $$('[data-tabs] button').forEach((b) => (b.className = 'btn btn-ghost btn-sm'));
+    $(`[data-tab="${id}"]`).className = 'btn btn-dark btn-sm';
+    panel.innerHTML = '<div class="h-40 skeleton"></div>';
+    try { await ADMIN_TABS[id](panel); } catch (err) { panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(err.message)}</div>`; }
+  };
+  $$('[data-tabs] button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
+  const first = readTab();
+  await setTab(tabs.some(([id]) => id === first) ? first : 'overview');
+
+  /* new user messages must reach the operator without a refresh, on any tab */
+  clearInterval(window.__apAdminAlertTimer);
+  const checkAdminChat = async () => {
+    if (!document.body.contains(panel) || document.hidden) return;
+    try {
+      const r = await api('/api/admin/chat');
+      const n = apUnreadTotal(r.threads || []);
+      apPaintBadge(n);
+      if (window.__apChatUnread != null && n > window.__apChatUnread) {
+        apBeep();
+        const changed = (r.threads || []).filter((t) => (t.user_msgs || 0) > apSeen(t.id))
+          .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
+        if (changed) {
+          toast(`New reply · ${changed.case_id || 'case'} · @${changed.username || 'user'}: ${String(changed.last_user_message || changed.last_message || '').slice(0, 90)}`, 'ok');
+        }
+      }
+      window.__apChatUnread = n;
+    } catch (_) {}
+  };
+  /* one check immediately sets the baseline, then every 4s for near-real-time */
+  checkAdminChat();
+  window.__apAdminAlertTimer = setInterval(checkAdminChat, 4000);
+};
+
+const ADMIN_TABS = {};
+
+/* ------------------------------------------------- charges (admin) */
+
+ADMIN_TABS.charges = async (panel) => {
+  const [{ charges }, { users }] = await Promise.all([api('/api/admin/charges'), api('/api/admin/users')]);
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Issue a charge</h2>
+    <p class="mt-1 text-[11px] text-muted">Raise a fee on one user, several users, or every active account. "Debit" takes it from the user's capital balance immediately; "Pay by slip" notifies them and waits for a payment slip.</p>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      <div><label class="field-label">Charge title</label><input class="field" data-c-title maxlength="120" placeholder="Quarterly account fee" /></div>
+      <div><label class="field-label">Amount (USD)</label><input class="field numeric" data-c-amount type="number" min="1" step="1" placeholder="25" /></div>
+    </div>
+    <div class="mt-3"><label class="field-label">Reason shown to the user</label><textarea class="field min-h-[70px]" data-c-reason maxlength="800" placeholder="Why this charge was raised and what it covers."></textarea></div>
+    <div class="mt-3 grid gap-3 sm:grid-cols-3">
+      <div><label class="field-label">How it is collected</label><select class="field" data-c-mode><option value="external">Pay by slip (notify user)</option><option value="debit">Debit from capital now</option></select></div>
+      <div><label class="field-label">Who</label><select class="field" data-c-target><option value="selected">Selected users</option><option value="all">All users</option></select></div>
+      <div>
+        <label class="field-label">Users</label>
+        <div class="text-[10.5px] text-muted mb-1" data-c-count>0 selected</div>
+        <input class="field mb-1" data-c-search placeholder="Search name or email…" />
+        <div class="rounded-lg border border-line bg-white overflow-y-auto" style="max-height:190px" data-c-users>
+          ${users.map((u) => `<label class="flex items-center gap-2 px-2.5 py-1.5 border-b border-line/60 last:border-0 cursor-pointer" data-u-row data-name="${esc(((u.full_name || u.username || '') + ' ' + (u.email || '')).toLowerCase())}">
+            <input type="checkbox" value="${u.id}" data-u-check style="accent-color:#1a6def" />
+            <span class="min-w-0"><span class="block text-[12px] font-semibold truncate">${esc(u.full_name || u.username)}</span><span class="block text-[10px] text-muted truncate">${esc(u.email)}</span></span>
+          </label>`).join('')}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm mt-1" data-c-selectall>Select all</button>
+      </div>
+    </div>
+    <button class="btn btn-dark mt-4" data-c-send>Notify user</button>
+  </div>
+
+  <div class="card mt-3 p-4">
+    <div class="flex items-center justify-between"><h2 class="display text-[13.5px] font-bold">Charges</h2><span class="badge-on">${charges.length}</span></div>
+    <div class="table-wrap mt-2"><table class="data"><thead><tr><th>User</th><th>Charge</th><th>Amount</th><th>Status</th><th>Slip</th><th>Actions</th></tr></thead>
+      <tbody>${charges.map((c) => `<tr>
+        <td><b>${esc(c.full_name || c.username)}</b><div class="text-[10px] text-muted">${esc(c.email)}</div></td>
+        <td>${esc(c.title)}${c.reason ? `<div class="text-[10px] text-muted">${esc(c.reason).slice(0, 60)}</div>` : ''}</td>
+        <td class="numeric">${fmtUSD(c.amount)}</td>
+        <td><span class="${c.status === 'approved' ? 'badge-live' : c.status === 'review' ? 'badge-on' : c.status === 'declined' ? 'risk-pill high' : 'badge-warn'}">${esc(c.status)}</span></td>
+        <td>${c.has_slip ? '<span class="badge-on">attached</span>' : '<span class="text-muted">—</span>'}</td>
+        <td class="whitespace-nowrap">${c.status === 'review' || c.status === 'pending'
+          ? `<button class="btn btn-green btn-sm" data-approve="${c.id}">Approve</button> <button class="btn btn-ghost btn-sm" data-decline="${c.id}">Decline</button>`
+          : '<span class="text-[10px] text-muted">settled</span>'}</td>
+      </tr>`).join('') || '<tr><td colspan="6" class="text-[12px] text-muted">No charges yet.</td></tr>'}</tbody></table></div>
+  </div>`;
+
+  const $p = (sel) => panel.querySelector(sel);
+  const allBoxes = () => [...panel.querySelectorAll('[data-u-check]')];
+
+  const syncCount = () => {
+    const n = allBoxes().filter((b) => b.checked).length;
+    const c = $p('[data-c-count]');
+    if (c) c.textContent = $p('[data-c-target]').value === 'all' ? 'Every active user will be charged' : `${n} selected`;
+  };
+  $p('[data-c-target]').onchange = (e) => {
+    const all = e.target.value === 'all';
+    $p('[data-c-users]').style.opacity = all ? 0.45 : 1;
+    $p('[data-c-users]').style.pointerEvents = all ? 'none' : '';
+    $p('[data-c-search]').disabled = all;
+    syncCount();
+  };
+  $p('[data-c-search]').oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    panel.querySelectorAll('[data-u-row]').forEach((row) => {
+      row.style.display = !q || row.dataset.name.includes(q) ? '' : 'none';
+    });
+  };
+  $p('[data-c-selectall]').onclick = () => {
+    const visible = allBoxes().filter((b) => b.closest('[data-u-row]').style.display !== 'none');
+    const allOn = visible.every((b) => b.checked);
+    visible.forEach((b) => (b.checked = !allOn));
+    $p('[data-c-selectall]').textContent = allOn ? 'Select all' : 'Clear selection';
+    syncCount();
+  };
+  allBoxes().forEach((b) => (b.onchange = syncCount));
+  syncCount();
+
+  $p('[data-c-send]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const userIds = allBoxes().filter((b) => b.checked).map((b) => +b.value);
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const r = await api('/api/admin/charges', { method: 'POST', body: JSON.stringify({
+        title: $p('[data-c-title]').value, reason: $p('[data-c-reason]').value,
+        amount: +$p('[data-c-amount]').value, mode: $p('[data-c-mode]').value,
+        target: $p('[data-c-target]').value, userIds,
+      }) });
+      toast(r.message || 'Charges issued.');
+      ADMIN_TABS.charges(panel);
+    } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Notify user'; }
+  };
+  panel.querySelectorAll('[data-approve]').forEach((b) => (b.onclick = async () => {
+    try { const r = await api('/api/admin/charges/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.approve, action: 'approve' }) }); toast(r.message || 'Approved.'); ADMIN_TABS.charges(panel); }
+    catch (err) { toast(err.message, 'err'); }
+  }));
+  panel.querySelectorAll('[data-decline]').forEach((b) => (b.onclick = async () => {
+    try { const r = await api('/api/admin/charges/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.decline, action: 'decline' }) }); toast(r.message || 'Declined.'); ADMIN_TABS.charges(panel); }
+    catch (err) { toast(err.message, 'err'); }
+  }));
+};
+
+ADMIN_TABS.oldversion = async (panel) => {
+  const { settings } = await api('/api/admin/settings');
+  const get = (k) => (settings.find((s) => s.key === k) || {}).value || '';
+  const on = get('old_version_on') === '1';
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Old domain version</h2>
+    <p class="mt-1 text-[11px] text-muted">When this is on, every visitor except an admin sees only a notice: "this is the Assetpulse old domain version", with a button to your upgraded site. Admins keep full access.</p>
+    <div class="mt-3 flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+      <div><div class="text-[12.5px] font-semibold">Show the old-version notice</div><div class="text-[10.5px] text-muted">Currently ${on ? 'ON — visitors are redirected by notice' : 'OFF — the app is visible'}</div></div>
+      <button class="switch ${on ? 'on' : ''}" data-ov-toggle><span></span></button>
+    </div>
+    <label class="field-label mt-4">Upgraded website link (the button target)</label>
+    <input class="field" data-ov-url placeholder="https://app.assetpulse.workers.dev" value="${esc(get('old_version_url'))}" />
+    <button class="btn btn-dark mt-3" data-ov-save>Save link</button>
+    <p class="mt-2 text-[10.5px] text-muted">Visitors are never redirected automatically — they click the button.</p>
+  </div>`;
+
+  panel.querySelector('[data-ov-toggle]').onclick = async (e) => {
+    const next = !e.currentTarget.classList.contains('on');
+    e.currentTarget.classList.toggle('on', next);
+    try { await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'old_version_on', value: next ? '1' : '0' }) }); toast(next ? 'Old-version notice is ON.' : 'Notice off — app visible.'); }
+    catch (err) { toast(err.message, 'err'); }
+  };
+  panel.querySelector('[data-ov-save]').onclick = async (e) => {
+    try { await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'old_version_url', value: panel.querySelector('[data-ov-url]').value.trim() }) }); toast('Link saved.'); }
+    catch (err) { toast(err.message, 'err'); }
+  };
+};
+
+ADMIN_TABS.overview = async (panel) => {
+  const o = await api('/api/admin/overview');
+  const s = o.stats;
+  const tile = (label, value, sub = '') => `<div class="card p-4"><div class="label-xs">${label}</div><div class="display mt-1.5 text-[20px] font-bold">${value}</div><div class="mt-0.5 text-[10.5px] text-muted">${sub}</div></div>`;
+  panel.innerHTML = `
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      ${tile('Users', fmtNum(s.users, 0), `${s.verified} verified · ${s.new_7d} new (7d)`)}
+      ${tile('Active plans', fmtNum(s.active_investments, 0), `${fmtUSD(s.active_capital)} allocated`)}
+      ${tile('Deposits (sandbox)', fmtUSD(s.deposits_usd), `${s.deposits} records`)}
+      ${tile('Withdrawal requests', fmtNum(s.withdrawals, 0), 'recorded only — no custody')}
+    </div>
+    <div class="card mt-3 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="display text-[13.5px] font-bold">Email delivery</h2>
+        <span class="${o.mailConfigured ? 'badge-live' : 'badge-warn'}">${o.mailConfigured ? 'Brevo key detected' : 'BREVO secret missing'}</span>
+      </div>
+      <div class="mt-2 divide-y divide-line">
+        ${o.mail.length ? o.mail.map((m) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
+          <span class="text-muted">${dateShort(m.created_at)}</span><span>${esc(m.template)}</span>
+          <span class="${m.status === 'delivered' || m.status === 'opened' ? 'badge-live' : m.status === 'rejected' ? 'badge-warn' : 'badge-on'}">${esc(m.status)}</span>
+          ${m.error ? `<span class="w-full truncate text-[10px] text-red-600">${esc(m.error)}</span>` : ''}
+        </div>`).join('') : '<p class="py-2 text-[12px] text-muted">No emails sent yet.</p>'}
+      </div>
+      <p class="mt-2 text-[10.5px] text-muted">“accepted” means Brevo took the call — press <b>Sync delivery status</b> in the Email tab to reconcile real delivery events. Brevo rejects any sender that is not authenticated in your account.</p>
+    </div>`;
+};
+
+
+ADMIN_TABS.kyc = async (panel) => {
+  panel.innerHTML = '<div class="h-40 skeleton"></div>';
+  const { users, audit } = await api('/api/admin/kyc');
+  panel.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">KYC review</h2>
+      <span class="badge-on">${users.filter((u) => u.kyc_status === 'pending').length} pending</span>
+    </div>
+    <div class="mt-3 space-y-2" data-cases>
+      ${users.length ? users.map((u) => `<div class="rounded-xl border border-line p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-[12.5px] font-semibold">${esc(u.full_name)} <span class="font-normal text-muted">@${esc(u.username || '—')}</span></div>
+            <div class="text-[10.5px] text-muted">${esc(u.email)} · ${esc(u.country || '—')} · ${u.docs} document(s)${u.last_upload ? ` · last ${dateShort(u.last_upload)}` : ''}</div>
+          </div>
+          <span class="${u.kyc_status === 'verified' ? 'badge-live' : u.kyc_status === 'rejected' ? 'badge-warn' : 'badge-on'}">${esc(u.kyc_status)}</span>
+        </div>
+        <div class="mt-2 flex flex-wrap gap-1" data-docs="${u.id}">
+          <button class="btn btn-ghost btn-sm" data-load-docs="${u.id}">Load documents</button>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <input class="field max-w-[320px] text-[11.5px]" placeholder="Review note (shown to the user and stored in the audit trail)" data-note="${u.id}" />
+          <button class="btn btn-dark btn-sm" data-approve="${u.id}">Approve</button>
+          <button class="btn btn-ghost btn-sm" data-reject="${u.id}">Reject</button>
+        </div>
+      </div>`).join('') : '<p class="text-[12px] text-muted">No KYC submissions yet.</p>'}
+    </div>
+    <h3 class="display mt-5 text-[12.5px] font-bold">Audit trail</h3>
+    <div class="mt-1 divide-y divide-line">
+      ${audit.length ? audit.map((a) => `<div class="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px]">
+        <span class="text-muted">${dateShort(a.created_at)}</span>
+        <span>@${esc(a.username || '—')}</span>
+        <span class="font-medium">${esc(a.action)}</span>
+        <span class="text-muted">${esc(a.actor_name || '')}</span>
+        ${a.note ? `<span class="w-full text-[10px] text-muted">${esc(a.note)}</span>` : ''}
+      </div>`).join('') : '<p class="py-2 text-[12px] text-muted">No reviews recorded.</p>'}
+    </div>
+  </div>`;
+
+  panel.querySelectorAll('[data-load-docs]').forEach((btn) => (btn.onclick = async () => {
+    const id = btn.dataset.loadDocs;
+    const host = panel.querySelector(`[data-docs="${id}"]`);
+    try {
+      const { documents } = await api(`/api/admin/kyc/docs?user=${id}`);
+      host.innerHTML = documents.length
+        ? documents.map((doc) => `<a class="btn btn-ghost btn-sm" target="_blank" rel="noopener"
+            href="/api/admin/kyc/doc?id=${doc.id}">${esc(doc.kind)} · ${Math.round(doc.size / 1024)} KB</a>`).join('')
+        : '<span class="text-[11px] text-muted">No files.</span>';
+    } catch (err) { toast(err.message, 'err'); }
+  }));
+
+  panel.querySelectorAll('[data-approve]').forEach((btn) => (btn.onclick = () => reviewKyc(btn.dataset.approve, 'approved')));
+  panel.querySelectorAll('[data-reject]').forEach((btn) => (btn.onclick = () => reviewKyc(btn.dataset.reject, 'rejected')));
+
+  async function reviewKyc(userId, action) {
+    const note = panel.querySelector(`[data-note="${userId}"]`)?.value || '';
+    try {
+      const r = await api('/api/admin/kyc/review', { method: 'POST', body: JSON.stringify({ userId: +userId, action, note }) });
+      toast(r.message || 'KYC updated.');
+      await ADMIN_TABS.kyc(panel);
+    } catch (err) { toast(err.message, 'err'); }
+  }
+};
+
+
+/* ---- operator alerts: one beep + one badge, never a page refresh ---- */
+let apAudioCtx = null;
+function apAudio() {
+  try {
+    apAudioCtx = apAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (apAudioCtx.state === 'suspended') apAudioCtx.resume();
+    return apAudioCtx;
+  } catch (_) { return null; }
+}
+function apBeep() {
+  const ctx = apAudio();
+  if (!ctx) return;
+  const t0 = ctx.currentTime;
+  [0, 0.18].forEach((offset, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = i ? 988 : 784;
+    gain.gain.setValueAtTime(0.0001, t0 + offset);
+    gain.gain.exponentialRampToValueAtTime(0.16, t0 + offset + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + offset + 0.16);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0 + offset);
+    osc.stop(t0 + offset + 0.18);
+  });
+}
+if (typeof document !== 'undefined') document.addEventListener('click', () => apAudio(), { once: true });
+const apSeenKey = (id) => `ap_chat_seen_${id}`;
+const apSeen = (id) => { try { return +localStorage.getItem(apSeenKey(id)) || 0; } catch (_) { return 0; } };
+const apMarkSeen = (id, n) => { try { localStorage.setItem(apSeenKey(id), String(n || 0)); } catch (_) {} };
+function apUnreadTotal(threads) {
+  return (threads || []).reduce((sum, t) => sum + Math.max(0, (t.user_msgs || 0) - apSeen(t.id)), 0);
+}
+function apPaintBadge(n) {
+  const tab = document.querySelector('[data-tab="chat"]');
+  if (!tab) return;
+  let b = tab.querySelector('[data-chat-badge]');
+  if (!n) { if (b) b.remove(); return; }
+  if (!b) {
+    b = document.createElement('span');
+    b.setAttribute('data-chat-badge', '1');
+    b.style.cssText = 'display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:5px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font:700 10px/17px Inter,sans-serif;vertical-align:middle';
+    tab.appendChild(b);
+  }
+  b.textContent = n > 9 ? '9+' : String(n);
+}
+
+ADMIN_TABS.chat = async (panel) => {
+  panel.innerHTML = '<div class="h-40 skeleton"></div>';
+  const { threads } = await api('/api/admin/chat');
+  const unread = apUnreadTotal(threads);
+  apPaintBadge(unread);
+  if (window.__apChatUnread != null && unread > window.__apChatUnread) apBeep();
+  window.__apChatUnread = unread;
+  const workerInfo = await api('/api/admin/chat/worker').catch(() => ({ count: 0, threads: [] }));
+
+  panel.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">Support chat</h2>
+      <div class="flex gap-2">
+        <input class="field max-w-[190px] text-[11.5px]" placeholder="AP-2026-XXXXXX" data-case-input />
+        <button class="btn btn-ghost btn-sm" data-reopen>Reopen by case ID</button>
+      </div>
+    </div>
+    <div class="mt-3" data-worker-slot></div>
+    <div class="mt-3 space-y-2">
+      ${threads.length ? threads.map((t) => `<div class="rounded-xl border border-line p-3" data-case="${t.id}">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-[12.5px] font-semibold">${esc(t.case_name)}</div>
+            <div class="text-[10.5px] text-muted">${esc(t.case_id)} · @${esc(t.username || '—')} · ${esc(t.email)} · ${t.messages} msg · updated ${dateShort(t.updated_at)}</div>
+          </div>
+          <div class="flex items-center gap-2">
+            ${(t.user_msgs || 0) - apSeen(t.id) > 0 ? `<span class="badge-live" style="background:#ef4444;color:#fff">${Math.min(99, (t.user_msgs || 0) - apSeen(t.id))} new</span>` : ''}
+            <span class="${t.status === 'open' ? 'badge-live' : 'badge-warn'}">${esc(t.status)}</span>
+            <button class="btn btn-ghost btn-sm" data-open="${t.id}">Open</button>
+          </div>
+        </div>
+        <div class="mt-1 truncate text-[10.5px] text-muted">${esc((t.last_message || '').slice(0, 90))}</div>
+        <div class="mt-2 hidden" data-thread="${t.id}"></div>
+      </div>`).join('') : '<p class="text-[12px] text-muted">No support cases yet.</p>'}
+    </div>
+  </div>`;
+
+  panel.querySelectorAll('[data-open]').forEach((btn) => (btn.onclick = async () => {
+    const id = btn.dataset.open;
+    try { sessionStorage.setItem('ap_admin_case', id); } catch (_) {}
+    const rowThread = (threads || []).find((x) => String(x.id) === String(id));
+    if (rowThread) { apMarkSeen(id, rowThread.user_msgs || 0); apPaintBadge(apUnreadTotal(threads)); }
+    const host = panel.querySelector(`[data-thread="${id}"]`);
+    if (!host.classList.contains('hidden')) { host.classList.add('hidden'); return; }
+    try {
+      const { thread, messages } = await api(`/api/admin/chat/thread?id=${id}`);
+      host.classList.remove('hidden');
+      host.innerHTML = `
+        <div class="mt-2 max-h-[300px] space-y-2 overflow-y-auto rounded-lg bg-page p-2" data-admin-msgs>
+          ${messages.map((m) => `<div class="text-[11.5px] ${m.role === 'admin' ? 'text-right' : ''}">
+            <div class="inline-block max-w-[85%] rounded-xl px-2.5 py-1.5 ${m.role === 'admin' ? 'bg-[#1b2330] text-white' : m.role === 'support' ? 'bg-[#eef4ff]' : 'bg-white border border-line'}">
+              <div class="text-[9px] opacity-60">${m.role} · ${dateShort(m.created_at)}</div>${esc(m.body)}</div>
+          </div>`).join('') || '<p class="text-[11px] text-muted">No messages.</p>'}
+        </div>
+        <div class="mt-1 flex items-center gap-1 text-[10.5px] text-blue" data-admin-typing hidden>
+          <span>Investor is typing</span>
+          <span class="ap-adots"><i></i><i></i><i></i></span>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          <input class="field max-w-[300px] text-[11.5px]" placeholder="Reply as Assetpulse support" data-reply="${thread.id}" ${thread.status !== 'open' ? 'disabled' : ''} />
+          <input type="file" accept="image/*" data-reply-file="${thread.id}" hidden />
+          <button class="btn btn-ghost btn-sm" data-reply-attach="${thread.id}" title="Send a screenshot">📎</button>
+          <button class="btn btn-dark btn-sm" data-send="${thread.id}" ${thread.status !== 'open' ? 'disabled' : ''}>Send</button>
+          <button class="btn btn-ghost btn-sm" data-resolve="${thread.id}" ${thread.status !== 'open' ? 'disabled' : ''}>Resolve case</button>
+          <button class="btn btn-ghost btn-sm" data-cert-send="${thread.id}">Send company certificate</button>
+          <span class="text-[10px] text-muted">${esc(thread.status === 'open' ? 'Open' : 'Resolved by ' + (thread.resolved_by || 'admin'))}</span>
+        </div>`;
+      /* The thread stays open after a reply: the reply is appended in place and
+         nothing is re-rendered, so the operator is never dropped back to the
+         case list (and never has to reopen the conversation) between messages. */
+      const replyOnce = async (text, file) => {
+        const input = host.querySelector(`[data-reply="${id}"]`);
+        const sendBtn = host.querySelector(`[data-send="${id}"]`);
+        if (!text && !file) return;
+        sendBtn.disabled = true;
+        try {
+          let attachment = null;
+          if (file) {
+            const dataUrl = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                  const scale = Math.min(1, 1200 / (img.width || 1200));
+                  const c = document.createElement('canvas');
+                  c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+                  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                  resolve(c.toDataURL('image/jpeg', 0.72));
+                };
+                img.onerror = reject;
+                img.src = reader.result;
+              };
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            });
+            attachment = { data: dataUrl, mime: 'image/jpeg', name: file.name || 'screenshot.jpg' };
+          }
+          const r = await api('/api/admin/chat/reply', { method: 'POST', body: JSON.stringify({ threadId: +id, body: text, attachment }) });
+          if (input) { input.value = ''; }
+          try { sessionStorage.removeItem(`ap_admin_draft_${id}`); } catch (_) {}
+          const box = host.querySelector('[data-admin-msgs]');
+          if (box && r && r.sent) {
+            const el = document.createElement('div');
+            el.innerHTML = window.APSupport && window.APSupport.row
+              ? window.APSupport.row(r.sent, true)
+              : `<div class="text-[11.5px] text-right"><div class="inline-block max-w-[85%] rounded-xl px-2.5 py-1.5 bg-[#1b2330] text-white">${esc(r.sent.body)}</div></div>`;
+            while (el.firstChild) box.appendChild(el.firstChild);
+            box.scrollTop = box.scrollHeight;
+          }
+          toast('Reply sent.');
+        } catch (err) { toast(err.message, 'err'); }
+        finally { sendBtn.disabled = false; }
+      };
+      host.querySelector(`[data-send="${id}"]`).onclick = () => {
+        const input = host.querySelector(`[data-reply="${id}"]`);
+        replyOnce(input ? input.value.trim() : '', null);
+      };
+      const replyFile = host.querySelector(`[data-reply-file="${id}"]`);
+      const replyAttach = host.querySelector(`[data-reply-attach="${id}"]`);
+      if (replyAttach && replyFile) {
+        replyAttach.onclick = () => replyFile.click();
+        replyFile.onchange = () => {
+          const f = replyFile.files && replyFile.files[0];
+          replyFile.value = '';
+          if (f) replyOnce('', f);
+        };
+      }
+      /* ---- live: the investor's typing state and new messages ---- */
+      const msgBox = host.querySelector('[data-admin-msgs]');
+      const typingBox = host.querySelector('[data-admin-typing]');
+      const replyInput = host.querySelector(`[data-reply="${id}"]`);
+      const DRAFT_KEY = `ap_admin_draft_${id}`;
+      try {
+        const saved = sessionStorage.getItem(DRAFT_KEY);
+        if (saved && replyInput) replyInput.value = saved;
+      } catch (_) {}
+
+      const paintThread = (thread, msgs, userTyping) => {
+        const rich = window.APSupport && typeof window.APSupport.row === 'function';
+        msgBox.innerHTML = (msgs || []).map((m) => {
+          if (rich && (m.kind === 'guide' || m.kind === 'image' || (m.meta && String(m.meta).indexOf('attachmentId') > -1))) {
+            return window.APSupport.row(m, m.role === 'admin');
+          }
+          return `<div class="text-[11.5px] ${m.role === 'admin' ? 'text-right' : ''}">
+            <div class="inline-block max-w-[85%] rounded-xl px-2.5 py-1.5 ${m.role === 'admin' ? 'bg-[#1b2330] text-white' : m.role === 'support' ? 'bg-[#eef4ff]' : 'bg-white border border-line'}">
+              <div class="text-[9px] opacity-60">${m.role} · ${dateShort(m.created_at)}</div>${esc(m.body)}</div>
+          </div>`;
+        }).join('') || '<p class="text-[11px] text-muted">No messages.</p>';
+        msgBox.scrollTop = msgBox.scrollHeight;
+        if (typingBox) typingBox.hidden = !userTyping;
+      };
+      paintThread(thread, messages, false);
+
+      let adminTypingOff = null;
+      let lastAdminPing = 0;
+      if (replyInput && thread.status === 'open') {
+        replyInput.oninput = () => {
+          try { sessionStorage.setItem(DRAFT_KEY, replyInput.value); } catch (_) {}
+          const now = Date.now();
+          if (now - lastAdminPing > 1500) {
+            lastAdminPing = now;
+            api('/api/admin/chat/typing', { method: 'POST', body: JSON.stringify({ threadId: +id, typing: true }) }).catch(() => {});
+          }
+          clearTimeout(adminTypingOff);
+          adminTypingOff = setTimeout(() => api('/api/admin/chat/typing', { method: 'POST', body: JSON.stringify({ threadId: +id, typing: false }) }).catch(() => {}), 3500);
+        };
+      }
+
+      clearInterval(window.__apAdminChatTimer);
+      window.__apAdminChatTimer = setInterval(async () => {
+        if (!document.body.contains(msgBox)) { clearInterval(window.__apAdminChatTimer); return; }
+        if (document.hidden) return;
+        try {
+          const r = await api(`/api/admin/chat/thread?id=${id}`);
+          const sig = (r.messages || []).map((m) => m.id).join(',') + '|' + (r.userTyping ? 1 : 0);
+          if (sig === window.__apAdminSig) return;
+          window.__apAdminSig = sig;
+          paintThread(r.thread, r.messages, r.userTyping);
+        } catch (_) {}
+      }, 3000);
+
+      host.querySelector(`[data-cert-send="${id}"]`).onclick = async () => {
+        try {
+          const r = await api('/api/admin/chat/certificate', { method: 'POST', body: JSON.stringify({ threadId: +id }) });
+          toast(r.message || 'Certificate sent.');
+          await ADMIN_TABS.chat(panel);
+        } catch (err) { toast(err.message, 'err'); }
+      };
+      host.querySelector(`[data-resolve="${id}"]`).onclick = async () => {
+        try {
+          const r = await api('/api/admin/chat/resolve', { method: 'POST', body: JSON.stringify({ threadId: +id }) });
+          toast(r.message || 'Resolved.');
+          await ADMIN_TABS.chat(panel);
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    } catch (err) { toast(err.message, 'err'); }
+  }));
+
+  panel.querySelector('[data-reopen]').onclick = async () => {
+    const caseId = panel.querySelector('[data-case-input]').value.trim();
+    if (!caseId) return toast('Paste a case ID first.', 'err');
+    try {
+      const r = await api('/api/admin/chat/reopen', { method: 'POST', body: JSON.stringify({ caseId }) });
+      toast(r.message || 'Reopened.');
+      if (r.threadId) { try { sessionStorage.setItem('ap_admin_case', String(r.threadId)); } catch (_) {} }
+      await ADMIN_TABS.chat(panel);
+    } catch (err) { toast(err.message, 'err'); }
+  };
+
+  /* ---- the assistant's live conversations, with a one-click takeover ---- */
+  const slot = panel.querySelector('[data-worker-slot]');
+  if (slot) {
+    slot.innerHTML = workerInfo.count
+      ? `<div class="rounded-xl border p-3" style="border-color:#c7dbff;background:#f2f7ff">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-[11.5px] font-semibold text-[#1a6def]">The support worker is handling ${workerInfo.count} conversation${workerInfo.count === 1 ? '' : 's'}</div>
+            <span class="text-[10px] text-muted">Take over any one — the worker keeps the rest</span>
+          </div>
+          <div class="mt-2 space-y-1.5">
+            ${workerInfo.threads.map((w) => `<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5">
+              <div class="min-w-0">
+                <div class="text-[11.5px] font-semibold">${esc(w.full_name || w.email)} <span class="text-[10px] text-muted">· ${esc(w.case_id)}</span></div>
+                <div class="truncate text-[10px] text-muted">${esc((w.last_message || '').slice(0, 70))}</div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button class="btn btn-ghost btn-sm" data-worker-continue="${w.id}">Let the worker continue</button>
+                <button class="btn btn-dark btn-sm" data-takeover="${w.id}">Take over &amp; open</button>
+              </div>
+            </div>`).join('')}
+          </div>
+        </div>` : '';
+    slot.querySelectorAll('[data-worker-continue]').forEach((b) => (b.onclick = () => {
+      const row = b.closest('div.rounded-lg') || b.parentElement;
+      if (row) row.remove();
+      const left = slot.querySelectorAll('[data-takeover]').length;
+      if (!left) slot.innerHTML = '<div class="rounded-xl border border-line p-3 text-[11px] text-muted">The worker is handling every open conversation. You will be notified when a new one starts.</div>';
+    }));
+    slot.querySelectorAll('[data-takeover]').forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api('/api/admin/chat/takeover', { method: 'POST', body: JSON.stringify({ threadId: +b.dataset.takeover }) });
+        toast(r.message || 'You have this chat now.');
+        try { sessionStorage.setItem('ap_admin_case', String(r.threadId)); } catch (_) {}
+        await ADMIN_TABS.chat(panel);
+        const openBtn = panel.querySelector(`[data-open="${r.threadId}"]`);
+        if (openBtn) openBtn.click();
+      } catch (err) { toast(err.message, 'err'); b.disabled = false; }
+    }));
+  }
+
+  /* a reload lands back in the case that was open */
+  let lastCase = 0;
+  try { lastCase = +sessionStorage.getItem('ap_admin_case') || 0; } catch (_) {}
+  const remembered = lastCase && panel.querySelector(`[data-thread="${lastCase}"]`);
+  if (remembered) {
+    const openBtn = remembered.closest('.rounded-xl')?.querySelector('[data-open]');
+    if (openBtn) openBtn.click();
+  }
+};
+
+/* ------------------------------------------- engine health (admin) */
+
+const ago = (secs) => {
+  if (secs === null || secs === undefined || secs === '') return 'never';
+  const s = Math.max(0, Math.round(Number(secs) || 0));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${(s / 3600).toFixed(1)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+};
+const healthTone = (ageSecs, limitSecs) => (ageSecs === null || ageSecs === undefined ? 'badge-warn' : Number(ageSecs) <= limitSecs ? 'badge-live' : 'risk-pill high');
+
+ADMIN_TABS.engine = async (panel) => {
+  const paint = async () => {
+    const h = await api('/api/admin/engine-health');
+    const price = h.price || {};
+    const desk = h.desk || {};
+    const pool = h.pool || {};
+    const cap = Number(h.cap || 0);
+    const rate = Number(pool.rate || 0);
+    const fill = cap > 0 ? Math.min(100, (rate / cap) * 100) : 0;
+    const jobs = Object.values(h.jobs || {});
+    const last = desk.last_cycle || null;
+
+    panel.innerHTML = `<div class="grid gap-3 sm:grid-cols-2">
+      <div class="card p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div><div class="label-xs text-blue">Cron · every 5 minutes</div><h3 class="display mt-1 text-[14px] font-bold">Last price tick</h3></div>
+          <span class="${healthTone(price.heartbeat?.age_seconds, 900)}">${price.heartbeat?.age_seconds === undefined ? 'never' : ago(price.heartbeat.age_seconds)}</span>
+        </div>
+        <div class="mt-2 text-[12px] text-muted">${fmtNum(price.symbols, 0)} symbols priced · last price write ${price.last_at ? esc(price.last_at) + ' UTC' : '—'}</div>
+        <div class="mt-2 text-[11px] ${price.stale ? 'text-[#b26a00]' : 'text-muted'}">${price.stale ? 'Prices are older than 15 minutes — the tick is not keeping up.' : 'Price cache is fresh.'}</div>
+        <div class="mt-2 text-[10.5px] text-muted">heartbeat: ok=${price.heartbeat?.ok ?? '—'} · runs=${price.heartbeat?.runs ?? 0}</div>
+      </div>
+
+      <div class="card p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div><div class="label-xs text-blue">Cron · hourly</div><h3 class="display mt-1 text-[14px] font-bold">Last desk cycle</h3></div>
+          <span class="${healthTone(desk.heartbeat?.age_seconds, 3900)}">${desk.heartbeat?.age_seconds === undefined ? 'never' : ago(desk.heartbeat.age_seconds)}</span>
+        </div>
+        <div class="mt-2 text-[12px] text-muted">last closed day <b>${esc(last?.cycle_date || '—')}</b> · net ${last ? fmtUSD(last.net_pnl) : '—'} · pool ${last ? fmtUSD(last.investor_pool_amt) : '—'}</div>
+        <div class="mt-1 text-[11px] text-muted">${last ? `closed ${ago(last.age_seconds)} · status ${esc(last.status)} · mirrored ${last.mirrored ? 'yes' : 'no'}` : 'The desk has not closed a day yet.'}</div>
+        <div class="mt-2 text-[10.5px] text-muted">heartbeat: ok=${desk.heartbeat?.ok ?? '—'} · runs=${desk.heartbeat?.runs ?? 0}</div>
+      </div>
+
+      <div class="card p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div><div class="label-xs text-blue">Payout bridge</div><h3 class="display mt-1 text-[14px] font-bold">Unmirrored settlement runs</h3></div>
+          <span class="${Number(desk.unmirrored || 0) === 0 ? 'badge-live' : 'risk-pill high'}">${Number(desk.unmirrored || 0)}</span>
+        </div>
+        <p class="mt-2 text-[11px] text-muted">Closed desk days that have not reached the investor pool yet. The hourly cron mirrors one per run.</p>
+        <div class="mt-2 space-y-1">
+          ${(desk.pending || []).length
+            ? desk.pending.map((r) => `<div class="flex items-center justify-between rounded-lg bg-page px-2.5 py-1.5 text-[11.5px]"><span>${esc(r.cycle_date)}</span><span class="numeric text-muted">${fmtUSD(r.investor_pool_amt)}</span></div>`).join('')
+            : '<div class="text-[11.5px] text-muted">Nothing pending — every closed day is in the pool.</div>'}
+        </div>
+        <button class="btn btn-ghost btn-sm mt-3" data-mirror ${Number(desk.unmirrored || 0) ? '' : 'disabled'}>Mirror next day now</button>
+      </div>
+
+      <div class="card p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div><div class="label-xs text-blue">Cron · daily</div><h3 class="display mt-1 text-[14px] font-bold">Today's pool rate vs cap</h3></div>
+          <span class="${rate >= cap - 1e-9 && cap > 0 ? 'badge-warn' : 'badge-live'}">${pool.at_cap ? 'at cap' : 'inside cap'}</span>
+        </div>
+        <div class="mt-2 flex items-end justify-between">
+          <div><div class="display text-[24px] font-bold numeric">${pct(rate * 100, 3)}</div><div class="text-[10.5px] text-muted">effective rate paid</div></div>
+          <div class="text-right"><div class="display text-[16px] font-bold numeric text-muted">70 / 20 / 10</div><div class="text-[10.5px] text-muted">investors / reserve / ops</div></div>
+        </div>
+        <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-line"><div class="h-2 rounded-full" style="width:${fill}%;background:${fill > 99 ? '#f0b429' : '#10b981'}"></div></div>
+        <div class="mt-2 text-[11px] text-muted">${pool.headroom_pct === null ? '' : `${pool.headroom_pct}% headroom`} · raw ${pct(Number(pool.raw_rate || 0) * 100, 2)} · day ${esc(pool.day || '—')}</div>
+        <div class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+          <div class="rounded-lg bg-page px-2.5 py-1.5">paid <b class="numeric">${fmtUSD(pool.paid)}</b></div>
+          <div class="rounded-lg bg-page px-2.5 py-1.5">carried <b class="numeric">${fmtUSD(pool.remainder)}</b></div>
+          <div class="rounded-lg bg-page px-2.5 py-1.5">pool <b class="numeric">${fmtUSD(pool.pool)}</b></div>
+          <div class="rounded-lg bg-page px-2.5 py-1.5">capital <b class="numeric">${fmtUSD(pool.active_capital)}</b></div>
+        </div>
+        <div class="mt-2 text-[10.5px] text-muted">${pool.distributed ? 'distributed' : 'not distributed yet'} · ${Number(pool.active_plans || 0)} active plans · source ${esc(pool.source || '—')}</div>
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <div class="flex items-center justify-between"><h3 class="display text-[13.5px] font-bold">Job heartbeats</h3><span class="badge-on">${jobs.length} jobs</span></div>
+      <div class="table-wrap mt-2"><table class="data"><thead><tr><th>Job</th><th>Last run (UTC)</th><th>Age</th><th>Runs</th><th>Status</th><th>Detail</th></tr></thead><tbody>
+        ${jobs.map((j) => `<tr>
+          <td class="font-medium">${esc(j.job)}</td>
+          <td class="text-muted">${esc(j.last_run_at || '—')}</td>
+          <td class="text-muted">${ago(j.age_seconds)}</td>
+          <td class="numeric">${Number(j.runs || 0)}</td>
+          <td><span class="${Number(j.ok) ? 'badge-live' : 'risk-pill high'}">${Number(j.ok) ? 'ok' : 'failed'}</span></td>
+          <td class="max-w-[360px] truncate text-[10.5px] text-muted" title="${esc(j.detail || '')}">${esc(j.detail || '—')}</td>
+        </tr>`).join('') || '<tr><td colspan="6" class="py-3 text-center text-[12px] text-muted">No heartbeat yet — the Worker writes one per cron run.</td></tr>'}
+      </tbody></table></div>
+      <p class="mt-2 text-[10.5px] text-muted">Triggers: <b>*/5 * * * *</b> price tick · <b>0 * * * *</b> news + desk cycle + mirror · <b>10 0 * * *</b> pool distribution + maturity. Payouts use the pie split in Settings → <code>pool_investor_pct</code> / <code>pool_reserve_pct</code> / <code>pool_ops_pct</code> (default 70/20/10); <code>pool_max_daily_rate</code> stays 0 (off) unless a day must be smoothed.</p>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <div class="label-xs text-blue">Quick action</div>
+          <h3 class="display mt-1 text-[13.5px] font-bold">Verify &amp; welcome</h3>
+        </div>
+        <span class="${Number(h.unverified_total || 0) ? 'badge-warn' : 'badge-live'}">${fmtNum(h.unverified_total || 0, 0)} unverified</span>
+      </div>
+      <p class="mt-1.5 text-[11px] text-muted">Newly created accounts that have not confirmed their address. Verifying here activates the account immediately — tick the welcome box to send the Brevo welcome email in the same click.</p>
+      <label class="mt-2 flex items-center gap-2 text-[11.5px] cursor-pointer"><input type="checkbox" data-vw-welcome checked style="accent-color:#1a6def" /> Send the welcome email with each verification</label>
+      <div class="table-wrap mt-2"><table class="data"><thead><tr><th>Account</th><th>Tier</th><th>Created</th><th>Action</th></tr></thead><tbody>
+        ${(h.unverified || []).map((u) => `<tr data-vw-row="${u.id}">
+          <td><b>${esc(u.full_name || u.username || '—')}</b><div class="text-[10px] text-muted">${esc(u.email || '')}</div></td>
+          <td class="capitalize text-muted">${esc(u.tier || 'free')}</td>
+          <td class="text-muted">${ago(u.age_seconds)}</td>
+          <td><button class="btn btn-dark btn-sm" data-vw="${u.id}">Verify &amp; welcome</button></td>
+        </tr>`).join('') || '<tr><td colspan="4" class="py-3 text-center text-[12px] text-muted">Every account is verified — nothing waiting.</td></tr>'}
+      </tbody></table></div>
+      ${Number(h.unverified_total || 0) > (h.unverified || []).length ? `<p class="mt-2 text-[10.5px] text-muted">Showing the ${(h.unverified || []).length} newest of ${fmtNum(h.unverified_total, 0)}. Open Users to search the rest.</p>` : ''}
+    </div>`;
+
+    panel.querySelectorAll('[data-vw]').forEach((b) => (b.onclick = async () => {
+      const box = panel.querySelector('[data-vw-welcome]');
+      const sendWelcome = !!(box && box.checked);
+      b.disabled = true; b.textContent = 'Verifying…';
+      try {
+        const r = await api('/api/admin/user/verify', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vw, verified: true, sendWelcome }) });
+        const sent = r.email ? (r.email.sent ? ' · welcome email sent' : sendWelcome ? ' · welcome email failed' : '') : '';
+        toast(`Account verified${sent}`);
+        await paint();
+      } catch (err) { toast(err.message, 'err'); b.disabled = false; b.textContent = 'Verify & welcome'; }
+    }));
+
+    const mirror = panel.querySelector('[data-mirror]');
+    if (mirror) mirror.onclick = async () => {
+      mirror.disabled = true; mirror.textContent = 'Mirroring…';
+      try {
+        const r = await api('/api/admin/portal/mirror', { method: 'POST', body: '{}' });
+        toast(`Mirrored ${r.ingest?.day || ''} · pool ${fmtUSD(r.ingest?.investor_pool)} paid ${fmtUSD(r.distribution?.paid)}`);
+        await paint();
+      } catch (err) { toast(err.message, 'err'); mirror.disabled = false; mirror.textContent = 'Mirror next day now'; }
+    };
+  };
+
+  panel.innerHTML = '<div class="h-40 skeleton"></div>';
+  await paint();
+};
+
+ADMIN_TABS.users = async (panel) => {
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Add a user</h2>
+    <p class="mt-1 text-[11px] text-muted">Open an account on the user's behalf. If you mark it verified, the user is signed in and ready — they never receive or need a verification link. Choose whether a welcome email goes out.</p>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      <div><label class="field-label">Full name</label><input class="field" data-n-name maxlength="120" placeholder="Ada Obi" /></div>
+      <div><label class="field-label">Email</label><input class="field" data-n-email type="email" maxlength="160" placeholder="ada@example.com" /></div>
+      <div><label class="field-label">Username (optional)</label><input class="field" data-n-username maxlength="40" placeholder="auto from the email" /></div>
+      <div><label class="field-label">Password (optional)</label><input class="field" data-n-password maxlength="120" placeholder="Blank = generate a temporary one" /></div>
+      <div><label class="field-label">Country (optional)</label><input class="field" data-n-country maxlength="60" /></div>
+      <div><label class="field-label">Phone (optional)</label><input class="field" data-n-phone maxlength="32" /></div>
+      <div><label class="field-label">Tier</label><select class="field" data-n-tier>${['free', 'premium', 'supreme', 'unlimited'].map((x) => `<option value="${x}">${TIER[x]?.label || x}</option>`).join('')}</select></div>
+      <div class="flex flex-col justify-end gap-2 pb-1">
+        <label class="flex items-center gap-2 text-[12px] cursor-pointer"><input type="checkbox" data-n-verified checked style="accent-color:#10b981" /> Mark account as verified (no verification step for the user)</label>
+        <label class="flex items-center gap-2 text-[12px] cursor-pointer"><input type="checkbox" data-n-welcome checked style="accent-color:#1a6def" /> Send the welcome email to this address</label>
+      </div>
+    </div>
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      <button class="btn btn-dark" data-n-create>Create account</button>
+      <span class="text-[10.5px] text-muted">Emails need the BREVO secret on the Worker — the result tells you if the send failed.</span>
+    </div>
+    <div class="mt-3 hidden" data-n-result></div>
+  </div>
+
+  <div class="card mt-3 p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">Users</h2>
+      <input class="field max-w-[260px]" placeholder="Search email, username or name" data-q />
+    </div>
+    <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Country</th><th>Tier</th><th>Capital</th><th>WAB</th><th>Deposited</th><th>Status</th><th>Actions</th></tr></thead><tbody data-rows></tbody></table></div>
+  </div>`;
+
+  const load = async (q = '') => {
+    const { users } = await api(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+    $('[data-rows]').innerHTML = users.map((u) => `<tr>
+      <td><div class="font-medium">${esc(u.full_name)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></td>
+      <td class="text-muted">${esc(u.country || '—')}</td>
+      <td>${esc(u.tier)}${u.role === 'admin' ? ' <span class="badge-on">admin</span>' : ''}</td>
+      <td class="numeric">${fmtUSD(u.capital)}</td>
+      <td class="numeric">${fmtUSD(u.wab)}</td>
+      <td class="numeric">${fmtUSD(u.deposited)}</td>
+      <td><span class="${u.email_verified ? 'badge-live' : 'badge-warn'}">${u.email_verified ? 'verified' : 'unverified'}</span> <span class="text-[10px] text-muted">${esc(u.status)}</span></td>
+      <td>
+        <div class="flex flex-wrap gap-1">
+          <select class="mini-select" data-set-tier="${u.id}">${['free', 'premium', 'supreme', 'unlimited'].map((x) => `<option value="${x}" ${x === u.tier ? 'selected' : ''}>${TIER[x]?.label || x}</option>`).join('')}</select>
+          <select class="mini-select" data-set-status="${u.id}">${['active', 'frozen', 'disabled'].map((x) => `<option ${x === u.status ? 'selected' : ''}>${x}</option>`).join('')}</select>
+          <button class="btn btn-ghost btn-sm" data-toggle-admin="${u.id}" data-role="${u.role}">${u.role === 'admin' ? 'Revoke admin' : 'Make admin'}</button>
+          <button class="btn btn-blue btn-sm" data-login-as="${u.id}" data-email="${esc(u.email)}">Login as user</button>
+          <button class="btn btn-ghost btn-sm" data-balance="${u.id}">Balance</button>
+          <button class="btn btn-ghost btn-sm" data-slots="${u.id}" data-slots-now="${u.reinvest_slots ?? 2}" data-slots-used="${u.reinvest_used ?? 0}" title="Reinvestment slots: used/total">Slots ${u.reinvest_used ?? 0}/${u.reinvest_slots ?? 2}</button>
+          <button class="${u.email_verified ? 'btn btn-ghost btn-sm' : 'btn btn-green btn-sm'}" data-verify="${u.id}" data-verified="${u.email_verified ? 1 : 0}" title="Mark this account verified / unverified">${u.email_verified ? 'Unverify' : 'Verify account'}</button>
+        </div>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="8" class="py-4 text-center text-[12px] text-muted">No users.</td></tr>';
+
+    panel.querySelectorAll('[data-set-tier]').forEach((sel) => (sel.onchange = async () => {
+      await api('/api/admin/user', { method: 'POST', body: JSON.stringify({ id: +sel.dataset.setTier, tier: sel.value }) });
+      toast('Tier updated.');
+    }));
+    panel.querySelectorAll('[data-set-status]').forEach((sel) => (sel.onchange = async () => {
+      await api('/api/admin/user', { method: 'POST', body: JSON.stringify({ id: +sel.dataset.setStatus, status: sel.value }) });
+      toast('Status updated.');
+    }));
+    panel.querySelectorAll('[data-login-as]').forEach((btn) => (btn.onclick = async () => {
+      if (!confirm(`Sign in as ${btn.dataset.email}? You can return by signing in as an admin again.`)) return;
+      try {
+        const r = await api('/api/admin/login-as', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.loginAs }) });
+        toast(`Logged in as ${r.as}`);
+        location.href = r.redirect || '/dashboard';
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-balance]').forEach((btn) => (btn.onclick = async () => {
+      const bucket = (prompt('Which balance? capital, wab, bonus, or a crypto asset (BTC/ETH/USDT/BNB)', 'capital') || '').trim();
+      if (!bucket) return;
+      const amount = prompt('Amount to add (use a negative number to debit)');
+      if (!amount) return;
+      try {
+        const isBucket = ['capital', 'wab', 'bonus'].includes(bucket.toLowerCase());
+        const r = await api('/api/admin/balance', { method: 'POST', body: JSON.stringify({ userId: +btn.dataset.balance, bucket: isBucket ? bucket.toLowerCase() : undefined, asset: isBucket ? undefined : bucket.toUpperCase(), amount: +amount, note: 'Adjusted by admin' }) });
+        toast(r.message || 'Adjusted.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-slots]').forEach((btn) => (btn.onclick = async () => {
+      const now = prompt(`Reinvestment slots for this user (currently ${btn.dataset.slotsUsed} used of ${btn.dataset.slotsNow}).`, btn.dataset.slotsNow);
+      if (now === null) return;
+      const reset = confirm('Also reset the slots already used? (OK = reset to 0 used)');
+      try {
+        const r = await api('/api/admin/reinvest-slots', { method: 'POST', body: JSON.stringify({ userId: +btn.dataset.slots, slots: Number(now), resetUsed: reset }) });
+        toast(r.message || 'Slots updated.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-verify]').forEach((btn) => (btn.onclick = async () => {
+      const on = btn.dataset.verified !== '1';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/admin/user/verify', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.verify, verified: on }) });
+        toast(r.message || 'Updated.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+    panel.querySelectorAll('[data-toggle-admin]').forEach((btn) => (btn.onclick = async () => {
+      const next = btn.dataset.role === 'admin' ? 'user' : 'admin';
+      try {
+        await api('/api/admin/user', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.toggleAdmin, role: next }) });
+        toast(next === 'admin' ? 'Admin granted.' : 'Admin revoked.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+  };
+
+  let timer;
+  $('[data-q]').oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => load(e.target.value), 300); };
+
+  $('[data-n-create]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const box = $('[data-n-result]');
+    btn.disabled = true; btn.textContent = 'Creating…';
+    try {
+      const r = await api('/api/admin/users', { method: 'POST', body: JSON.stringify({
+        fullName: $('[data-n-name]').value,
+        email: $('[data-n-email]').value,
+        username: $('[data-n-username]').value || null,
+        password: $('[data-n-password]').value || null,
+        country: $('[data-n-country]').value || null,
+        phone: $('[data-n-phone]').value || null,
+        tier: $('[data-n-tier]').value,
+        verified: $('[data-n-verified]').checked,
+        sendWelcome: $('[data-n-welcome]').checked,
+      }) });
+      const u = r.user || {};
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="rounded-xl border border-[#c9ecd9] bg-[#e9f9ef] p-3">
+        <div class="text-[12.5px] font-semibold">Account created — ${esc(u.full_name || '')} (${esc(u.email || '')})</div>
+        <div class="mt-1 text-[11.5px] text-muted">username <b>${esc(u.username || '—')}</b> · ${u.verified ? 'verified — the user can sign in immediately' : 'unverified — the verification link is below'}</div>
+        ${r.password ? `<div class="mt-2 text-[11.5px]">Temporary password: <b class="numeric">${esc(r.password)}</b> <span class="text-muted">(shown once — share it with the user)</span></div>` : '<div class="mt-2 text-[11.5px] text-muted">Password: the one you entered.</div>'}
+        <div class="mt-1 text-[11.5px]">Welcome email: <b>${r.email?.requested ? (r.email.sent ? 'sent' : 'failed — ' + esc(r.email.error || '')) : 'not sent (your choice)'}</b></div>
+        ${r.verificationUrl ? `<div class="mt-1 text-[11px] break-all">Verify link: <span class="text-blue">${esc(r.verificationUrl)}</span></div>` : ''}
+      </div>`;
+      toast(r.message || 'Account created.');
+      $('[data-n-name]').value = ''; $('[data-n-email]').value = ''; $('[data-n-username]').value = '';
+      $('[data-n-password]').value = ''; $('[data-n-country]').value = ''; $('[data-n-phone]').value = '';
+      await load($('[data-q]').value);
+    } catch (err) {
+      toast(err.message, 'err');
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="rounded-xl border border-[#fdeaea] bg-[#fdecec] p-3 text-[12px] text-[#b91c1c]">${esc(err.message)}</div>`;
+    } finally { btn.disabled = false; btn.textContent = 'Create account'; }
+  };
+
+  await load();
+};
+
+ADMIN_TABS.content = async (panel) => {
+  const pages = ['home', 'about', 'news', 'team', 'strategies', 'performance', 'faq', 'legal', 'nav', 'global'];
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Page content</h2>
+    <p class="mt-1 text-[11px] text-muted">Override text, headings, images, buttons and videos per page. Keys are read by the page renderer; values are stored in D1 (audited by updated_at).</p>
+    <div class="mt-3 flex flex-wrap items-end gap-2">
+      <div><label class="field-label">Page</label><select class="field" data-page>${pages.map((p) => `<option>${p}</option>`).join('')}</select></div>
+      <div><label class="field-label">Key</label><input class="field" data-key placeholder="hero_title" /></div>
+      <div><label class="field-label">Kind</label><select class="field" data-kind><option>text</option><option>image</option><option>video</option><option>button</option><option>label</option></select></div>
+      <button class="btn btn-dark btn-sm" data-load>Load</button>
+    </div>
+    <div class="mt-4 grid gap-3 sm:grid-cols-2">
+      <div><label class="field-label">Value</label><textarea class="field min-h-[90px]" data-value placeholder="Text, URL of an image/video, or button label"></textarea></div>
+      <div><label class="field-label">Link (buttons / images / video)</label><input class="field" data-href placeholder="https://…" /></div>
+    </div>
+    <div class="mt-3 flex gap-2"><button class="btn btn-dark btn-sm" data-save>Save block</button><button class="btn btn-ghost btn-sm" data-del>Delete block</button></div>
+    <div class="table-wrap mt-4"><table class="data"><thead><tr><th>Key</th><th>Kind</th><th>Value</th><th>Updated</th></tr></thead><tbody data-rows></tbody></table></div>
+  </div>`;
+
+  const loadRows = async () => {
+    const page = $('[data-page]').value;
+    const { content } = await api(`/api/admin/content?page=${encodeURIComponent(page)}`);
+    $('[data-rows]').innerHTML = content.length ? content.map((c) => `<tr>
+      <td class="font-medium">${esc(c.block_key)}</td><td class="text-muted">${esc(c.kind)}</td>
+      <td class="max-w-[320px] truncate">${esc(c.value)}</td><td class="text-muted">${dateShort(c.updated_at)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="py-3 text-center text-[12px] text-muted">No overrides for this page.</td></tr>';
+  };
+  $('[data-load]').onclick = loadRows;
+  $('[data-page]').onchange = loadRows;
+  $('[data-save]').onclick = async () => {
+    try {
+      await api('/api/admin/content', { method: 'POST', body: JSON.stringify({
+        page: $('[data-page]').value, block_key: $('[data-key]').value, kind: $('[data-kind]').value,
+        value: $('[data-value]').value, href: $('[data-href]').value || null,
+      }) });
+      toast('Content saved.');
+      await loadRows();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  $('[data-del]').onclick = async () => {
+    try {
+      await api('/api/admin/content/delete', { method: 'POST', body: JSON.stringify({ page: $('[data-page]').value, block_key: $('[data-key]').value }) });
+      toast('Deleted.'); await loadRows();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  await loadRows();
+};
+
+ADMIN_TABS.faqs = async (panel) => {
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">FAQ</h2>
+    <div class="mt-3 grid gap-3">
+      <input type="hidden" data-id />
+      <div><label class="field-label">Question</label><input class="field" data-q maxlength="300" /></div>
+      <div><label class="field-label">Answer</label><textarea class="field min-h-[90px]" data-a maxlength="4000"></textarea></div>
+      <div class="grid gap-3 sm:grid-cols-3">
+        <div><label class="field-label">Category</label><input class="field" data-c placeholder="General" /></div>
+        <div><label class="field-label">Sort</label><input class="field numeric" data-s type="number" value="0" /></div>
+        <div><label class="field-label">Published</label><select class="field" data-p><option value="1">Yes</option><option value="0">No</option></select></div>
+      </div>
+      <div class="flex gap-2"><button class="btn btn-dark btn-sm" data-save>Save FAQ</button><button class="btn btn-ghost btn-sm" data-clear>New</button></div>
+    </div>
+    <div class="mt-4 space-y-2" data-list></div>
+  </div>`;
+
+  const load = async () => {
+    const { faqs } = await api('/api/admin/faqs');
+    $('[data-list]').innerHTML = faqs.map((f) => `<div class="flex items-start justify-between gap-2 rounded-lg bg-page p-3">
+      <div><div class="text-[12px] font-semibold">${esc(f.question)}</div><div class="text-[10.5px] text-muted">${esc(f.category)} · ${f.published ? 'published' : 'draft'}</div></div>
+      <div class="flex shrink-0 gap-1"><button class="btn btn-ghost btn-sm" data-edit='${JSON.stringify(f).replace(/'/g, '&#39;')}'>Edit</button><button class="btn btn-ghost btn-sm" data-rm="${f.id}">Delete</button></div>
+    </div>`).join('') || '<p class="text-[12px] text-muted">No FAQ entries.</p>';
+    panel.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => {
+      const f = JSON.parse(b.dataset.edit);
+      $('[data-id]').value = f.id; $('[data-q]').value = f.question; $('[data-a]').value = f.answer;
+      $('[data-c]').value = f.category; $('[data-s]').value = f.sort; $('[data-p]').value = String(f.published);
+    }));
+    panel.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = async () => {
+      await api('/api/admin/faqs/delete', { method: 'POST', body: JSON.stringify({ id: +b.dataset.rm }) });
+      toast('Deleted.'); await load();
+    }));
+  };
+  $('[data-clear]').onclick = () => { $('[data-id]').value = ''; $('[data-q]').value = ''; $('[data-a]').value = ''; };
+  $('[data-save]').onclick = async () => {
+    try {
+      await api('/api/admin/faqs', { method: 'POST', body: JSON.stringify({
+        id: $('[data-id]').value ? +$('[data-id]').value : null,
+        question: $('[data-q]').value, answer: $('[data-a]').value, category: $('[data-c]').value || 'General',
+        published: $('[data-p]').value === '1', sort: +$('[data-s]').value || 0,
+      }) });
+      toast('FAQ saved.'); $('[data-id]').value = ''; await load();
+    } catch (err) { toast(err.message, 'err'); }
+  };
+  await load();
+};
+
+ADMIN_TABS.reviews = async (panel) => {
+  panel.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div><h2 class="display text-[13.5px] font-bold">Reviews</h2>
+      <p class="mt-1 text-[11px] text-muted">Approve or reject what users submit, or generate a ready-to-publish batch. Generated rows are flagged <b>demo</b> and can be removed in one click.</p></div>
+    </div>
+    <div class="mt-3 flex flex-wrap items-end gap-2">
+      <div><label class="field-label">How many</label><input class="field w-24" data-gen-count type="number" min="1" max="60" value="20" /></div>
+      <div><label class="field-label">Status</label><select class="field" data-gen-status><option value="approved">Approved (live)</option><option value="pending">Pending (drafts)</option></select></div>
+      <button class="btn btn-dark btn-sm" data-gen>Generate reviews</button>
+      <button class="btn btn-ghost btn-sm" data-gen-clear>Remove generated</button>
+    </div>
+    <div class="mt-3 space-y-2" data-list></div>
+  </div>`;
+  const load = async () => {
+    const { reviews } = await api('/api/admin/reviews');
+    $('[data-list]').innerHTML = reviews.map((r) => `<div class="rounded-lg bg-page p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="text-[12px] font-semibold">${esc(r.name)} ${r.country ? `<span class="font-normal text-muted">· ${esc(r.country)}</span>` : ''}</div>
+        <span class="flex items-center gap-1.5">${r.seed ? '<span class="badge-on">demo</span>' : ''}<span class="${r.status === 'approved' ? 'badge-live' : r.status === 'rejected' ? 'badge-warn' : 'badge-on'}">${esc(r.status)}</span></span>
+      </div>
+      <p class="mt-1 text-[12px]">${esc(r.body)}</p>
+      <div class="mt-2 flex flex-wrap gap-1">
+        <button class="btn btn-ghost btn-sm" data-st="approved" data-id="${r.id}">Approve</button>
+        <button class="btn btn-ghost btn-sm" data-st="rejected" data-id="${r.id}">Reject</button>
+        <button class="btn btn-ghost btn-sm" data-st="pending" data-id="${r.id}">Reset</button>
+      </div>
+    </div>`).join('') || '<p class="text-[12px] text-muted">No reviews.</p>';
+    panel.querySelectorAll('[data-st]').forEach((b) => (b.onclick = async () => {
+      await api('/api/admin/reviews', { method: 'POST', body: JSON.stringify({ id: +b.dataset.id, status: b.dataset.st }) });
+      toast('Review updated.'); await load();
+    }));
+  };
+
+  panel.querySelector('[data-gen]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const count = Math.max(1, Math.min(60, +panel.querySelector('[data-gen-count]').value || 20));
+      const status = panel.querySelector('[data-gen-status]').value;
+      const r = await api('/api/admin/reviews/generate', { method: 'POST', body: JSON.stringify({ count, status }) });
+      toast(r.message || 'Generated.');
+      await load();
+    } catch (err) { toast(err.message, 'err'); }
+    finally { e.currentTarget.disabled = false; }
+  };
+  panel.querySelector('[data-gen-clear]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/reviews/seed', { method: 'DELETE', body: '{}' });
+      toast(r.message || 'Removed.');
+      await load();
+    } catch (err) { toast(err.message, 'err'); }
+    finally { e.currentTarget.disabled = false; }
+  };
+  await load();
+};
+
+ADMIN_TABS.email = async (panel) => {
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Email (Brevo)</h2>
+    <div class="mt-3 grid gap-3">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div><label class="field-label">Audience</label><select class="field" data-aud><option value="all">All active users</option><option value="one">One user ID</option><option value="single">Single address</option></select></div>
+        <div><label class="field-label">User ID / address</label><input class="field" data-target placeholder="42 or name@example.com" /></div>
+      </div>
+      <div><label class="field-label">Subject</label><input class="field" data-subject maxlength="160" /></div>
+      <div><label class="field-label">Body (HTML allowed)</label><textarea class="field min-h-[110px]" data-body></textarea></div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div><label class="field-label">Button label (optional)</label><input class="field" data-btn placeholder="Open my account" /></div>
+        <div><label class="field-label">Button link (optional)</label><input class="field" data-url placeholder="https://app.assetpulse.workers.dev/dashboard" /></div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button class="btn btn-dark" data-send>Send email</button>
+        <button class="btn btn-ghost" data-sync>Sync delivery status</button>
+      </div>
+    </div>
+    <div class="mt-3 divide-y divide-line" data-log></div>
+  </div>`;
+  const loadLog = async () => {
+    const { emails } = await api('/api/admin/emails');
+    $('[data-log]').innerHTML = emails.slice(0, 20).map((m) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]">
+      <span class="text-muted">${dateShort(m.created_at)}</span><span class="truncate">${esc(m.to_email)}</span>
+      <span class="truncate text-muted">${esc(m.subject)}</span>
+      <span class="${m.status === 'delivered' || m.status === 'opened' ? 'badge-live' : m.status === 'rejected' ? 'badge-warn' : 'badge-on'}">${esc(m.status)}</span>
+      ${m.error ? `<span class="w-full text-[10px] text-red-600">${esc(m.error)}</span>` : ''}
+    </div>`).join('') || '<p class="py-2 text-[12px] text-muted">No sends yet.</p>';
+  };
+  $('[data-send]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const aud = $('[data-aud]').value, target = $('[data-target]').value.trim();
+      const r = await api('/api/admin/email', { method: 'POST', body: JSON.stringify({
+        audience: aud,
+        userId: aud === 'one' ? +target : null,
+        to: aud === 'single' ? target : null,
+        subject: $('[data-subject]').value,
+        bodyHtml: $('[data-body]').value,
+        buttonLabel: $('[data-btn]').value,
+        buttonUrl: $('[data-url]').value,
+      }) });
+      toast(`Sent ${r.sent}/${r.total}${r.failed ? ` · ${r.failed} failed` : ''}`, r.sent ? 'ok' : 'err');
+      if (r.failures?.length) console.warn(r.failures);
+      await loadLog();
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+  $('[data-sync]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/email/sync', { method: 'POST' });
+      toast(`Reconciled ${r.updated} message(s) against Brevo events.`);
+      await loadLog();
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+  await loadLog();
+};
+
+ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
+  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct'];
+  const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Application settings</h2>
+    <p class="mt-1 text-[11px] text-muted">Prices are operator reference values used for the portfolio display and conversions. Payment methods, tier limits and home stats each have their own tab.</p>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      ${editable.map((k) => {
+        const cur = settings.find((s) => s.key === k)?.value ?? '';
+        return `<div><label class="field-label">${k}</label><input class="field" data-k="${k}" value="${esc(cur)}" /></div>`;
+      }).join('')}
+    </div>
+    <button class="btn btn-dark mt-4" data-save>Save settings</button>
+  </div>`;
+  $('[data-save]').onclick = async () => {
+    const inputs = [...panel.querySelectorAll('[data-k]')];
+    for (const el of inputs) {
+      try { await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: el.dataset.k, value: el.value }) }); }
+      catch (err) { toast(`${el.dataset.k}: ${err.message}`, 'err'); }
+    }
+    toast('Settings saved.');
+  };
+
+  /* ---- a link for any button in the app ---- */
+  const linksCard = document.createElement('div');
+  linksCard.className = 'card mt-3 p-4';
+  linksCard.innerHTML = `<h2 class="display text-[13.5px] font-bold">Button links</h2>
+    <p class="mt-1 text-[11px] text-muted">One per line: <b>Button text = https://link</b>. Any matching button or link anywhere in the app opens that address — including the connect button on the asset reversal page.</p>
+    <textarea class="field mt-3 min-h-[110px]" data-button-links placeholder="Connect with a coin reverse agent = https://tawk.to/chat/…">${esc(get('button_links'))}</textarea>
+    <button class="btn btn-dark btn-sm mt-2" data-save-links>Save button links</button>`;
+  panel.appendChild(linksCard);
+  linksCard.querySelector('[data-save-links]').onclick = async () => {
+    try {
+      await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'button_links', value: linksCard.querySelector('[data-button-links]').value }) });
+      toast('Button links saved.');
+    } catch (err) { toast(err.message, 'err'); }
+  };
+
+  /* ---- company identity: registration ID, legal name and company picture ---- */
+  const pic = get('company_picture');
+  const companyCard = document.createElement('div');
+  companyCard.className = 'card mt-3 p-4';
+  companyCard.innerHTML = `<h2 class="display text-[13.5px] font-bold">Company identity</h2>
+    <p class="mt-1 text-[11px] text-muted">Shown on the Legal page company details, the About page and the Organization structured data, so the registration ID is discoverable in any company lookup.</p>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      <div><label class="field-label">Legal company name</label><input class="field" data-ck="company_name" value="${esc(get('company_name'))}" placeholder="Assetpulse Ltd" /></div>
+      <div><label class="field-label">Company ID (internal)</label><input class="field" data-ck="company_id" value="${esc(get('company_id'))}" placeholder="e.g. AP-CO-2019-0001" /></div>
+      <div><label class="field-label">Registration number (registrar)</label><input class="field" data-ck="company_reg" value="${esc(get('company_reg'))}" placeholder="e.g. 11847201" /></div>
+      <div><label class="field-label">Registrar / authority</label><input class="field" data-ck="company_registrar" value="${esc(get('company_registrar'))}" placeholder="Companies House" /></div>
+      <div><label class="field-label">Country of registration</label><input class="field" data-ck="company_country" value="${esc(get('company_country'))}" placeholder="United Kingdom" /></div>
+      <div><label class="field-label">Year founded</label><input class="field" data-ck="company_founded" value="${esc(get('company_founded'))}" placeholder="2019" /></div>
+      <div><label class="field-label">Registered address</label><input class="field" data-ck="company_address" value="${esc(get('company_address'))}" placeholder="Street, city, postcode" /></div>
+    </div>
+    <div class="mt-3"><label class="field-label">One-line company description</label><textarea class="field min-h-[62px]" data-ck="company_about" placeholder="Smart asset investment platform...">${esc(get('company_about'))}</textarea></div>
+    <div class="mt-3 flex flex-wrap items-center gap-3">
+      <img src="${esc(pic || '/assets/assetpulse-logo.jpg')}" alt="Company picture" class="h-16 w-16 rounded-lg object-cover ring-1 ring-line" data-cp-preview />
+      <label class="btn btn-ghost btn-sm cursor-pointer">Upload company picture<input type="file" accept="image/*" class="hidden" data-cp-file /></label>
+      <button class="btn btn-ghost btn-sm" data-cp-clear>Reset to default</button>
+    </div>
+    <button class="btn btn-dark mt-4" data-ck-save>Save company details</button>`;
+  panel.appendChild(companyCard);
+
+  let pictureValue = pic;
+  const preview = companyCard.querySelector('[data-cp-preview]');
+  companyCard.querySelector('[data-cp-file]').onchange = async (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try {
+      pictureValue = await readImage(f, 420, 0.82);
+      preview.src = pictureValue;
+      toast('Picture ready — press Save company details.');
+    } catch (_) { toast('Could not read that image.', 'err'); }
+  };
+  companyCard.querySelector('[data-cp-clear]').onclick = () => { pictureValue = ''; preview.src = '/assets/assetpulse-logo.jpg'; };
+  companyCard.querySelector('[data-ck-save]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      for (const el of panel.querySelectorAll('[data-ck]')) {
+        await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: el.dataset.ck, value: el.value }) });
+      }
+      await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'company_picture', value: pictureValue }) });
+      toast('Company details saved.');
+    } catch (err) { toast(err.message, 'err'); }
+    finally { e.currentTarget.disabled = false; }
+  };
+};
+
+
+/* ---------------------------------------------- payment methods admin */
+
+const COIN_NETWORK = { USDT: 'TRC20 / ERC20', BTC: 'Bitcoin', BNB: 'BEP20', ETH: 'ERC20' };
+
+const coinRow = (asset, row) => `
+  <div class="rounded-xl border border-line p-3" data-coin="${asset}">
+    <div class="flex items-center justify-between gap-2">
+      <div>
+        <div class="display text-[12.5px] font-bold">${asset}</div>
+        <div class="text-[10px] text-muted">${COIN_NETWORK[asset]}</div>
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] font-bold ${row.enabled ? 'text-green' : 'text-muted'}" data-coin-state>${row.enabled ? 'ON' : 'OFF'}</span>
+        <button type="button" class="switch ${row.enabled ? 'on' : ''}" data-coin-toggle aria-label="Toggle ${asset}"><span></span></button>
+      </div>
+    </div>
+    <label class="field-label mt-2.5">Deposit address</label>
+    <input class="field numeric" data-coin-address placeholder="Paste your ${asset} wallet address" value="${esc(row.address || '')}" />
+    <p class="mt-1 text-[10px] text-muted" data-coin-hint>${row.enabled && !row.address ? 'Add an address before this coin can be switched on.' : row.enabled ? 'Shown on the deposit page.' : 'Hidden from every user.'}</p>
+  </div>`;
+
+const toggleSwitch = (btn, onChange) => {
+  btn.onclick = () => {
+    btn.classList.toggle('on');
+    const on = btn.classList.contains('on');
+    const state = btn.closest('[data-coin]')?.querySelector('[data-coin-state]') || btn.parentElement.querySelector('[data-enabled-state]');
+    if (state) state.textContent = on ? 'ON' : 'OFF';
+    if (state) state.className = `text-[10px] font-bold ${on ? 'text-green' : 'text-muted'}`;
+    if (onChange) onChange(on);
+  };
+};
+
+ADMIN_TABS.payments = async (panel) => {
+  const cfg = await api('/api/admin/payment-config');
+  panel.innerHTML = `<div class="space-y-3">
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 class="display text-[13.5px] font-bold">Payment methods</h2><p class="mt-0.5 text-[11px] text-muted">Each method is configured in its own space below. Whatever you save here appears on every user's deposit page immediately.</p></div>
+        <a class="btn btn-ghost btn-sm" href="/deposit" target="_blank" rel="noopener">Preview deposit page ↗</a>
+      </div>
+      <div class="mt-3 flex flex-wrap gap-1.5">
+        ${cfg.methods.map((m) => `<span class="${m.enabled ? 'badge-live' : 'badge-warn'}">${esc(m.label)} · ${m.enabled ? 'live' : 'off'}</span>`).join('')}
+      </div>
+    </div>
+
+    <div class="card p-4">
+      <div class="flex items-center justify-between"><h2 class="display text-[13.5px] font-bold">1 · Crypto</h2><span class="badge-on">4 coins</span></div>
+      <p class="mt-1 text-[11px] text-muted">Switch a coin on and paste its address. A coin only reaches users when it is on <b>and</b> has an address.</p>
+      <div class="mt-3 grid gap-2.5 sm:grid-cols-2">
+        ${['USDT', 'BTC', 'BNB', 'ETH'].map((a) => coinRow(a, cfg.crypto[a] || {})).join('')}
+      </div>
+      <button class="btn btn-dark mt-3" data-save-crypto>Save crypto settings</button>
+    </div>
+
+    <div class="card p-4" data-gift>
+      <div class="flex items-center justify-between"><h2 class="display text-[13.5px] font-bold">2 · Gift card</h2>
+        <div class="flex items-center gap-2"><span class="text-[10px] font-bold ${cfg.giftcard.enabled ? 'text-green' : 'text-muted'}" data-enabled-state>${cfg.giftcard.enabled ? 'ON' : 'OFF'}</span>
+        <button type="button" class="switch ${cfg.giftcard.enabled ? 'on' : ''}" data-gift-toggle><span></span></button></div>
+      </div>
+      <p class="mt-1 text-[11px] text-muted">Shown on the deposit page as its own payment method.</p>
+      <label class="field-label mt-3">Short description</label>
+      <input class="field" data-gift-note value="${esc(cfg.giftcard.note || '')}" placeholder="Send us the gift card code and a photo of the receipt" />
+      <label class="field-label mt-2.5">Accepted cards</label>
+      <input class="field" data-gift-accepted value="${esc(cfg.giftcard.accepted || '')}" placeholder="Apple, Amazon, Steam" />
+      <label class="field-label mt-2.5">Instructions for the user</label>
+      <textarea class="field min-h-[100px]" data-gift-instructions placeholder="Step by step what the user should do">${esc(cfg.giftcard.instructions || '')}</textarea>
+      <button class="btn btn-dark mt-3" data-save-gift>Save gift card settings</button>
+    </div>
+
+    <div class="card p-4" data-loan>
+      <div class="flex items-center justify-between"><h2 class="display text-[13.5px] font-bold">3 · Loan funds</h2>
+        <div class="flex items-center gap-2"><span class="text-[10px] font-bold ${cfg.loan.enabled ? 'text-green' : 'text-muted'}" data-enabled-state>${cfg.loan.enabled ? 'ON' : 'OFF'}</span>
+        <button type="button" class="switch ${cfg.loan.enabled ? 'on' : ''}" data-loan-toggle><span></span></button></div>
+      </div>
+      <p class="mt-1 text-[11px] text-muted">Shown on the deposit page as its own payment method.</p>
+      <label class="field-label mt-3">Short description</label>
+      <input class="field" data-loan-note value="${esc(cfg.loan.note || '')}" placeholder="Fund your account with an approved loan" />
+      <label class="field-label mt-2.5">Instructions for the user</label>
+      <textarea class="field min-h-[100px]" data-loan-instructions placeholder="How loan funds are deposited">${esc(cfg.loan.instructions || '')}</textarea>
+      <button class="btn btn-dark mt-3" data-save-loan>Save loan funds settings</button>
+    </div>
+  </div>`;
+
+  $$('[data-coin]').forEach((row) => {
+    const btn = $('[data-coin-toggle]', row);
+    toggleSwitch(btn, (on) => {
+      const hint = $('[data-coin-hint]', row);
+      const hasAddress = !!$('[data-coin-address]', row).value.trim();
+      hint.textContent = on && !hasAddress ? 'Add an address before this coin can be switched on.' : on ? 'Shown on the deposit page.' : 'Hidden from every user.';
+    });
+  });
+  toggleSwitch($('[data-gift-toggle]'));
+  toggleSwitch($('[data-loan-toggle]'));
+
+  $('[data-save-crypto]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const value = {};
+      for (const row of $$('[data-coin]')) {
+        const asset = row.dataset.coin;
+        value[asset] = { enabled: $('[data-coin-toggle]', row).classList.contains('on'), address: $('[data-coin-address]', row).value.trim() };
+      }
+      const r = await api('/api/admin/payment-config', { method: 'POST', body: JSON.stringify({ section: 'crypto', value }) });
+      toast(r.message || 'Saved.');
+      ADMIN_TABS.payments(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+
+  $('[data-save-gift]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/payment-config', { method: 'POST', body: JSON.stringify({ section: 'giftcard', value: {
+        enabled: $('[data-gift-toggle]').classList.contains('on'),
+        note: $('[data-gift-note]').value, accepted: $('[data-gift-accepted]').value, instructions: $('[data-gift-instructions]').value,
+      } }) });
+      toast(r.message || 'Saved.');
+      ADMIN_TABS.payments(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+
+  $('[data-save-loan]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/admin/payment-config', { method: 'POST', body: JSON.stringify({ section: 'loan', value: {
+        enabled: $('[data-loan-toggle]').classList.contains('on'),
+        note: $('[data-loan-note]').value, instructions: $('[data-loan-instructions]').value,
+      } }) });
+      toast(r.message || 'Saved.');
+      ADMIN_TABS.payments(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+};
+
+/* --------------------------------------------------- tier limits admin */
+
+ADMIN_TABS.limits = async (panel) => {
+  const { limits } = await api('/api/admin/tier-limits');
+  const tiers = [
+    ['free', 'Free'], ['premium', 'Premium'], ['supreme', 'Supreme'], ['unlimited', 'VIP'],
+  ];
+  const rows = [
+    ['deposit_once', 'Single deposit'], ['withdraw_once', 'Single withdrawal'], ['transfer_once', 'Single transfer'],
+    ['deposit_daily', 'Daily deposit'], ['withdraw_daily', 'Daily withdrawal'], ['transfer_daily', 'Daily transfer'],
+  ];
+  panel.innerHTML = `<div class="space-y-3">
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Account transaction limits</h2>
+      <p class="mt-1 text-[11px] leading-relaxed text-muted">Type an amount in dollars for each limit. <b>Leave a field blank to make it unlimited.</b> These limits are enforced on deposits, withdrawals and transfers for every user on that tier, and the upgrade page shows them automatically.</p>
+      <div class="mt-2 rounded-lg bg-[#eef4ff] px-3 py-2 text-[10.5px] text-[#1a6def]">Tip: "single" is per transaction, "daily" is the total allowed per day. Blank = no cap.</div>
+    </div>
+    <div class="grid gap-3 lg:grid-cols-2">
+      ${tiers.map(([id, label]) => `<div class="card p-4" data-tier="${id}">
+        <div class="flex items-center justify-between"><h2 class="display text-[13px] font-bold">${label}</h2><span class="${id === 'unlimited' ? 'badge-live' : 'badge-on'}">${id}</span></div>
+        <div class="mt-2.5 space-y-1.5">
+          ${rows.map(([k, lbl]) => `<div class="flex items-center justify-between gap-2">
+            <label class="text-[11.5px] ${k.endsWith('_daily') ? 'text-muted' : ''}">${lbl}</label>
+            <div class="flex items-center gap-1"><span class="text-[11px] text-muted">$</span>
+            <input class="field w-[120px] text-right numeric" type="text" inputmode="decimal" data-limit="${k}" value="${Number(limits[id]?.[k]) || ''}" placeholder="Unlimited" /></div>
+          </div>`).join('')}
+        </div>
+      </div>`).join('')}
+    </div>
+    <button class="btn btn-dark" data-save-limits>Save all tier limits</button>
+  </div>`;
+
+  $('[data-save-limits]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const payload = {};
+      for (const card of $$('[data-tier]')) {
+        payload[card.dataset.tier] = {};
+        for (const input of $$('[data-limit]', card)) payload[card.dataset.tier][input.dataset.limit] = input.value.trim();
+      }
+      const r = await api('/api/admin/tier-limits', { method: 'POST', body: JSON.stringify({ limits: payload }) });
+      toast(r.message || 'Saved.');
+      ADMIN_TABS.limits(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+};
+
+/* --------------------------------------------------- home stats admin */
+
+ADMIN_TABS.homestats = async (panel) => {
+  const [{ stats }, live] = await Promise.all([api('/api/admin/home-stats'), api('/api/stats')]);
+  const fields = [
+    ['capital', 'Active capital', '$', 'active_capital', fmtUSD(live.active_capital || 0, 0)],
+    ['investors', 'Registered investors', '', 'investors', fmtNum(live.investors, 0)],
+    ['live', 'Live (active plans)', '', 'active_plans', fmtNum(live.active_plans, 0)],
+    ['deposits', 'Deposits recorded', '$', 'deposits_usd', fmtUSD(live.deposits_usd || 0, 0)],
+  ];
+  panel.innerHTML = `<div class="space-y-3">
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Home page stats</h2>
+      <p class="mt-1 text-[11px] leading-relaxed text-muted">These are the four numbers in the strip on the home page. Type the value to display, or leave the field empty to use the live database figure.</p>
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        ${fields.map(([key, label, prefix, liveKey, liveVal]) => `<div>
+          <label class="field-label">${label}</label>
+          <div class="flex items-center gap-1">${prefix ? `<span class="text-[12px] text-muted">${prefix}</span>` : ''}
+          <input class="field numeric" data-stat-field="${key}" value="${esc(stats[key] || '')}" placeholder="Auto — currently ${liveVal}" /></div>
+          <p class="mt-1 text-[10px] text-muted">Live value: ${liveVal}${stats[key] !== '' && stats[key] !== undefined ? ' · overridden' : ''}</p>
+        </div>`).join('')}
+      </div>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button class="btn btn-dark" data-save-stats>Save home stats</button>
+        <button class="btn btn-ghost" data-reset-stats>Use live values</button>
+      </div>
+    </div>
+  </div>`;
+
+  $('[data-save-stats]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const payload = {};
+      for (const input of $$('[data-stat-field]')) payload[input.dataset.statField] = input.value.trim();
+      const r = await api('/api/admin/home-stats', { method: 'POST', body: JSON.stringify(payload) });
+      toast(r.message || 'Saved.');
+      ADMIN_TABS.homestats(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+  $('[data-reset-stats]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api('/api/admin/home-stats', { method: 'POST', body: JSON.stringify({ capital: '', investors: '', live: '', deposits: '' }) });
+      toast('Home page stats now follow the live database.');
+      ADMIN_TABS.homestats(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+};
+
+/* ---------------------------------------------------------- trade book */
+
+ADMIN_TABS.book = async (panel) => renderBook(panel, 'desk');
+ADMIN_TABS.portal = async (panel) => renderPortal(panel);
+
+/* ------------------------------------------------------- v5 view wiring */
+
+Object.assign(VIEWS, EXTRA_VIEWS);
+Object.assign(ADMIN_TABS, EXTRA_ADMIN_TABS);
+
+/* ------------------------------------------------------------------ boot */
+
+document.addEventListener('DOMContentLoaded', async () => {
+  const name = document.body.dataset.view || 'dashboard';
+  const fn = VIEWS[name];
+  if (!fn) return gate('Unknown page.');
+  try {
+    await fn();
+  } catch (err) {
+    console.error(err);
+    view(`<div class="mx-auto max-w-md"><div class="card p-4"><div class="text-[13px] font-semibold text-red-600">Could not load this page</div><p class="mt-1 text-[12px] text-muted">${esc(err.message)}</p><a class="btn btn-ghost btn-sm mt-3 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+  }
+});
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__deferredPrompt = e;
+  document.querySelectorAll('[data-install]').forEach((b) => (b.hidden = false));
+});
+
+/* ------------------------------------------- guided walkthroughs (admin) */
+
+/* Admin-only builder for the support worker's screenshot walkthroughs. A saved
+   flow lands in D1 (`support_flows`) and the worker picks it up on the next
+   message — no deploy, no code change. Built-in flows can be edited too; Reset
+   puts the shipped version back. */
+const GUIDE_PAGE_OPTIONS = ['/dashboard', '/deposit', '/withdraw', '/transfer', '/invest', '/active-plans', '/settings', '/upgrade', '/reset', '/verified', '/history', '/stocks', '/card', '/referral'];
+const GUIDE_BLANK_STEP = () => ({ page: '/dashboard', selector: '', label: '', say: '', fallback: { x: 0.2, y: 0.4, w: 0.6, h: 0.08 } });
+const GUIDE_BLANK = () => ({ flow: '', title: '', intro: '', done: '', keywords: '', steps: [GUIDE_BLANK_STEP()] });
+
+ADMIN_TABS['train-emran'] = async (panel) => renderTrainEmran(panel);
+
+ADMIN_TABS.guides = async (panel) => {
+  let flows = [];
+  let draft = null;
+  let editingKey = null;
+  let busy = false;
+
+  const load = async () => {
+    const r = await api('/api/admin/guides');
+    flows = r.flows || [];
+  };
+
+  const stepRow = (st, i, total) => `
+    <div class="rounded-xl border border-line bg-white p-3" data-step="${i}">
+      <div class="flex items-center justify-between gap-2">
+        <b class="text-[11.5px]">Step ${i + 1}</b>
+        <div class="flex gap-1">
+          <button type="button" class="btn btn-ghost btn-sm" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-down="${i}" ${i === total - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn btn-ghost btn-sm text-red-600" data-del="${i}">Remove</button>
+        </div>
+      </div>
+      <div class="mt-2 grid gap-2 sm:grid-cols-2">
+        <div>
+          <label class="field-label">Screen (page)</label>
+          <input class="field text-[11.5px]" list="guide-pages" data-f="page" value="${esc(st.page || '')}" placeholder="/deposit" />
+        </div>
+        <div>
+          <label class="field-label">Button label shown on the ring</label>
+          <input class="field text-[11.5px]" data-f="label" value="${esc(st.label || '')}" placeholder="Deposit" />
+        </div>
+        <div class="sm:col-span-2">
+          <label class="field-label">CSS selector of the control (optional)</label>
+          <input class="field text-[11.5px] font-mono" data-f="selector" value="${esc(st.selector || '')}" placeholder='a[href="/deposit"]' />
+          <p class="mt-1 text-[10px] text-muted">When this exists on the screen the investor is on, the ring lands exactly on it. Leave blank to use the approximate ring position below.</p>
+        </div>
+        <div class="sm:col-span-2">
+          <label class="field-label">Instruction the worker says</label>
+          <textarea class="field text-[11.5px]" rows="2" data-f="say" placeholder="Open your Dashboard and tap the Deposit tile.">${esc(st.say || '')}</textarea>
+        </div>
+      </div>
+      <details class="mt-2">
+        <summary class="cursor-pointer text-[10.5px] text-muted">Approximate ring position (used when the control cannot be measured)</summary>
+        <div class="mt-2 grid grid-cols-4 gap-1.5">
+          ${['x', 'y', 'w', 'h'].map((k) => `<div><label class="field-label">${k.toUpperCase()}</label>
+            <input class="field text-[11px] numeric" data-fb="${k}" type="number" step="0.01" min="0" max="1" value="${Number(st.fallback && st.fallback[k]) || 0}" /></div>`).join('')}
+        </div>
+      </details>
+    </div>`;
+
+  const editorHtml = () => `
+    <datalist id="guide-pages">${GUIDE_PAGE_OPTIONS.map((p) => `<option value="${p}"></option>`).join('')}</datalist>
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">${editingKey ? 'Edit walkthrough' : 'New walkthrough'}</h2>
+          <p class="text-[10.5px] text-muted">${editingKey ? `Key: <code>${esc(editingKey)}</code>` : 'The key is how the worker recognises the request (letters, numbers, - and _).'}</p>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-cancel>← All walkthroughs</button>
+      </div>
+
+      <div class="mt-3 grid gap-2 sm:grid-cols-2">
+        <div><label class="field-label">Key</label>
+          <input class="field text-[11.5px] font-mono" data-g="flow" value="${esc(draft.flow)}" ${editingKey ? 'disabled' : ''} placeholder="deposit" /></div>
+        <div><label class="field-label">Title</label>
+          <input class="field text-[11.5px]" data-g="title" value="${esc(draft.title)}" placeholder="Deposit" /></div>
+        <div class="sm:col-span-2"><label class="field-label">Opening line</label>
+          <input class="field text-[11.5px]" data-g="intro" value="${esc(draft.intro)}" placeholder="I will walk you through a deposit, one screen at a time…" /></div>
+        <div class="sm:col-span-2"><label class="field-label">Closing line (after the last step)</label>
+          <input class="field text-[11.5px]" data-g="done" value="${esc(draft.done)}" placeholder="That is the whole deposit…" /></div>
+        <div class="sm:col-span-2"><label class="field-label">Extra trigger words (comma separated, optional)</label>
+          <input class="field text-[11.5px]" data-g="keywords" value="${esc(draft.keywords || '')}" placeholder="fund wallet, top up" /></div>
+      </div>
+
+      <div class="mt-3 space-y-2">${draft.steps.map((st, i) => stepRow(st, i, draft.steps.length)).join('')}</div>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <button class="btn btn-ghost btn-sm" data-add-step>+ Add step</button>
+        <button class="btn btn-dark btn-sm" data-save ${busy ? 'disabled' : ''}>Save walkthrough</button>
+        <span class="text-[10.5px] text-muted self-center">${draft.steps.length} step${draft.steps.length === 1 ? '' : 's'} · saved walkthroughs go live immediately</span>
+      </div>
+    </div>`;
+
+  const listHtml = () => `
+    <div class="space-y-3">
+      <div class="card p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 class="display text-[13.5px] font-bold">Guided walkthroughs</h2>
+            <p class="mt-1 text-[11px] leading-relaxed text-muted">The support worker walks an investor through one of these flows and rings each button on the screenshots they send. Edit any flow, or add a new one, and it is live on the next message — no deploy.</p>
+          </div>
+          <button class="btn btn-dark btn-sm" data-new>+ New walkthrough</button>
+        </div>
+      </div>
+      <div class="space-y-2">
+        ${flows.map((f) => `<div class="card p-3">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <b class="text-[12.5px]">${esc(f.title || f.flow)}</b>
+                <span class="badge-on">${esc(f.flow)}</span>
+                ${f.custom ? '<span class="badge-live">custom</span>' : '<span class="badge-warn">built-in</span>'}
+                <span class="text-[10px] text-muted">${(f.steps || []).length} step${(f.steps || []).length === 1 ? '' : 's'}</span>
+              </div>
+              <div class="mt-1 text-[10.5px] text-muted">${esc((f.intro || '').slice(0, 150))}</div>
+              ${f.updated_at ? `<div class="text-[9.5px] text-muted">edited ${dateShort(f.updated_at)}${f.updated_by ? ' by ' + esc(f.updated_by) : ''}</div>` : ''}
+            </div>
+            <div class="flex gap-1">
+              <button class="btn btn-ghost btn-sm" data-edit="${esc(f.flow)}">Edit</button>
+              ${f.custom ? `<button class="btn btn-ghost btn-sm text-red-600" data-reset="${esc(f.flow)}">Reset</button>` : ''}
+            </div>
+          </div>
+          <div class="mt-2 flex flex-wrap gap-1">
+            ${(f.steps || []).map((st, i) => `<span class="rounded-full bg-page px-2 py-0.5 text-[9.5px] text-muted">${i + 1}. ${esc(st.label || st.page)}</span>`).join('')}
+          </div>
+        </div>`).join('') || '<div class="card p-4 text-[12px] text-muted">No walkthroughs yet.</div>'}
+      </div>
+    </div>`;
+
+  const bindEditor = () => {
+    const g = (k) => panel.querySelector(`[data-g="${k}"]`);
+    ['flow', 'title', 'intro', 'done', 'keywords'].forEach((k) => {
+      const el = g(k);
+      if (el) el.oninput = () => { draft[k] = el.value; };
+    });
+    panel.querySelectorAll('[data-step]').forEach((box) => {
+      const i = +box.dataset.step;
+      box.querySelectorAll('[data-f]').forEach((el) => {
+        el.oninput = () => { draft.steps[i][el.dataset.f] = el.value; };
+      });
+      box.querySelectorAll('[data-fb]').forEach((el) => {
+        el.oninput = () => { draft.steps[i].fallback = draft.steps[i].fallback || {}; draft.steps[i].fallback[el.dataset.fb] = +el.value; };
+      });
+      const up = box.querySelector('[data-up]');
+      const down = box.querySelector('[data-down]');
+      const del = box.querySelector('[data-del]');
+      if (up) up.onclick = () => { const [x] = draft.steps.splice(i, 1); draft.steps.splice(i - 1, 0, x); paintEditor(); };
+      if (down) down.onclick = () => { const [x] = draft.steps.splice(i, 1); draft.steps.splice(i + 1, 0, x); paintEditor(); };
+      if (del) del.onclick = () => { if (draft.steps.length > 1) { draft.steps.splice(i, 1); paintEditor(); } };
+    });
+    panel.querySelector('[data-add-step]').onclick = () => { draft.steps.push(GUIDE_BLANK_STEP()); paintEditor(); };
+    panel.querySelector('[data-cancel]').onclick = () => { draft = null; editingKey = null; paintList(); };
+    panel.querySelector('[data-save]').onclick = async (e) => {
+      if (busy) return;
+      busy = true; e.currentTarget.disabled = true;
+      try {
+        const r = await api('/api/admin/guides/save', { method: 'POST', body: JSON.stringify(draft) });
+        toast(r.message || 'Walkthrough saved.');
+        await load();
+        draft = null; editingKey = null;
+        paintList();
+      } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+      finally { busy = false; }
+    };
+  };
+
+  const paintEditor = () => {
+    panel.innerHTML = editorHtml();
+    bindEditor();
+  };
+
+  const paintList = () => {
+    panel.innerHTML = listHtml();
+    panel.querySelector('[data-new]').onclick = () => { draft = GUIDE_BLANK(); editingKey = null; paintEditor(); };
+    panel.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => {
+      const f = flows.find((x) => x.flow === b.dataset.edit);
+      if (!f) return;
+      editingKey = f.flow;
+      draft = {
+        flow: f.flow, title: f.title || '', intro: f.intro || '', done: f.done || '', keywords: f.keywords || '',
+        steps: (f.steps && f.steps.length ? f.steps : [GUIDE_BLANK_STEP()]).map((st) => ({
+          page: st.page || '/dashboard',
+          selector: st.selector || '',
+          label: st.label || '',
+          say: st.say || '',
+          fallback: st.fallback || { x: 0.2, y: 0.4, w: 0.6, h: 0.08 },
+        })),
+      };
+      paintEditor();
+    }));
+    panel.querySelectorAll('[data-reset]').forEach((b) => (b.onclick = async () => {
+      if (!confirm(`Reset “${b.dataset.reset}” to the built-in walkthrough?`)) return;
+      try {
+        const r = await api('/api/admin/guides/reset', { method: 'POST', body: JSON.stringify({ flow: b.dataset.reset }) });
+        toast(r.message || 'Reset.');
+        await load();
+        paintList();
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+  };
+
+  try {
+    await load();
+    paintList();
+  } catch (err) {
+    panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(err.message)}</div>`;
+  }
+};
+
+/* ---------------------------------------- support knowledge (admin, trained) */
+
+/* The support worker only states what is in here. It is seeded from the app's
+   FAQ plus the operator's own entries, so answers stay true to the product.
+   Editing an answer here changes what the worker tells investors immediately. */
+/* ============================================================== BRAIN BOX
+   Admin → Brain Box: the four layers of Emran's brain in one screen. Live
+   conversations, the answers that failed, "Train Emran" (Q + correct A), the
+   strict-mode switch, the ticket queue and this week's report. */
+ADMIN_TABS.brain = async (panel) => {
+  let data = await api('/api/admin/brain');
+  let weekly = {};
+  try { weekly = data.stats && data.stats.weekly ? JSON.parse(data.stats.weekly) : {}; } catch (_) { weekly = {}; }
+
+  const stat = (label, value, tone) => `<div class="rounded-xl border border-line bg-white p-3">
+    <div class="text-[10px] uppercase tracking-wide text-muted">${esc(label)}</div>
+    <div class="display text-[19px] font-bold ${tone || 'text-ink'}">${esc(String(value))}</div></div>`;
+
+  const paint = () => {
+    const s = data.stats || {};
+    panel.innerHTML = `
+    <div class="card p-4">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div><h2 class="display text-[13.5px] font-bold">Emran Brain Box</h2>
+          <p class="mt-1 text-[11px] text-muted">Understanding · Reasoning · Memory · Learning — the same brain answers the web chat and the Telegram bot. The design is untouched.</p></div>
+        <div class="flex gap-1"><a class="btn btn-ghost btn-sm" href="/admin/train-emran">Train Emran</a><button class="btn btn-ghost btn-sm" data-brain-refresh>Refresh</button></div>
+      </div>
+      <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        ${stat('Chats', s.chats || 0)}
+        ${stat('Solved', (s.solvedPct || 0) + '%', 'text-green')}
+        ${stat('Failed', (s.failedPct || 0) + '%', 'text-amber-600')}
+        ${stat('Taught answers', s.learned || 0)}
+        ${stat('Answers sent', s.answers || 0)}
+        ${stat('Open failed', s.openFailed || 0)}
+        ${stat('Open tickets', s.tickets || 0)}
+        ${stat('Strict mode', s.strict ? 'ON' : 'OFF', s.strict ? 'text-green' : 'text-muted')}
+      </div>
+      <div class="mt-3 grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+        <div><label class="field-label">Strict Mode — never guess, always escalate</label>
+          <select class="field" data-brain-strict>
+            <option value="0" ${s.strict ? '' : 'selected'}>Off — ask a clarifying question</option>
+            <option value="1" ${s.strict ? 'selected' : ''}>On — open a ticket when unsure</option>
+          </select></div>
+        <div><label class="field-label">Ticket inbox</label>
+          <input class="field" data-brain-inbox value="${esc(s.inbox || 'assetpulse-zite@hotmail.com')}" /></div>
+        <div class="flex items-end"><button class="btn btn-dark btn-sm" data-brain-settings>Save</button></div>
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <h3 class="display text-[13px] font-bold">Train Emran</h3>
+      <p class="mt-1 text-[11px] text-muted">Type the question exactly as an investor would, and the answer Emran must give. It is used on the very next message — and saved as a trained rule so the guided worker uses the same wording.</p>
+      <div class="mt-2"><label class="field-label">Question</label><input class="field" data-train-q placeholder="e.g. my money no show after bank transfer" /></div>
+      <div class="mt-2"><label class="field-label">Correct answer</label><textarea class="field" rows="4" data-train-a placeholder="Write the answer in your own words…"></textarea></div>
+      <div class="mt-2 grid gap-2 sm:grid-cols-[1fr_auto]">
+        <div><label class="field-label">Topic (optional)</label><input class="field" data-train-topic placeholder="deposit, withdrawal, plans…" /></div>
+        <div class="flex items-end"><button class="btn btn-blue btn-sm" data-train-save>Teach Emran</button></div>
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <div class="flex items-center justify-between"><h3 class="display text-[13px] font-bold">Failed answers — fix &amp; teach</h3>
+        <span class="badge-warn">${(data.failed || []).filter((f) => f.status === 'open').length} open</span></div>
+      <div class="mt-2 space-y-2" data-failed>
+        ${(data.failed || []).length ? (data.failed || []).map((f) => `
+          <div class="rounded-lg border border-line p-2.5">
+            <div class="text-[11.5px] font-semibold">${esc(f.question || 'Message')}</div>
+            <div class="mt-0.5 text-[10.5px] text-muted">${esc(String(f.answer || '').slice(0, 220))}</div>
+            <div class="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-muted">
+              <span>@${esc(f.username || 'user')}</span><span>${esc(f.created_at)}</span>
+              <span class="${f.status === 'open' ? 'text-amber-600' : 'text-green'}">${esc(f.status)}</span></div>
+            ${f.status === 'open' ? `<div class="mt-2"><textarea class="field text-[11px]" rows="2" data-fix-a="${f.id}" placeholder="The correct answer Emran should have given…"></textarea>
+              <div class="mt-1 flex gap-2"><button class="btn btn-blue btn-sm" data-fix="${f.id}">Teach &amp; fix</button>
+              <button class="btn btn-ghost btn-sm" data-dismiss-failed="${f.id}">Dismiss</button></div></div>` : ''}
+          </div>`).join('') : '<p class="text-[11px] text-muted">No failed answers. 👍</p>'}
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <h3 class="display text-[13px] font-bold">What Emran has learned</h3>
+      <div class="mt-2 space-y-1.5">
+        ${(data.learnings || []).length ? (data.learnings || []).map((l) => `
+          <div class="flex items-start justify-between gap-2 rounded-lg border border-line p-2">
+            <div class="min-w-0"><div class="text-[11.5px] font-semibold">${esc(l.question)}</div>
+              <div class="text-[10.5px] text-muted">${esc(String(l.answer || '').slice(0, 200))}</div>
+              <div class="text-[9.5px] text-muted">${esc(l.source || 'admin')} · used ${l.hits || 0}× · ${esc(l.updated_at)}</div></div>
+            <button class="btn btn-ghost btn-sm shrink-0" data-del-learn="${l.id}">Delete</button>
+          </div>`).join('') : '<p class="text-[11px] text-muted">Nothing taught yet.</p>'}
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <h3 class="display text-[13px] font-bold">Tickets</h3>
+      <div class="mt-2 space-y-1.5">
+        ${(data.tickets || []).length ? (data.tickets || []).map((t) => `
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-2 text-[11px]">
+            <div class="min-w-0"><b>${esc(t.subject || 'Support ticket')}</b>
+              <div class="text-[10px] text-muted">${esc(t.email || '')} · ${esc(t.reason || '')} · ${esc(t.created_at)} · ${t.emailed ? 'emailed' : 'not emailed'}</div></div>
+            <div class="flex items-center gap-1.5"><span class="${t.status === 'open' ? 'badge-warn' : 'badge-live'}">${esc(t.status)}</span>
+              <button class="btn btn-ghost btn-sm" data-ticket-status="${t.id}" data-next="${t.status === 'open' ? 'resolved' : 'open'}">${t.status === 'open' ? 'Resolve' : 'Reopen'}</button></div>
+          </div>`).join('') : '<p class="text-[11px] text-muted">No tickets yet.</p>'}
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="display text-[13px] font-bold">Live chats</h3>
+        <button class="btn btn-ghost btn-sm" data-brain-report>Generate weekly report</button>
+      </div>
+      <div class="mt-2 space-y-1.5">
+        ${(data.live || []).length ? (data.live || []).map((c) => `
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line p-2 text-[11px]">
+            <div class="min-w-0"><b>@${esc(c.username || c.email || 'user')}</b> <span class="text-muted">· ${esc(c.case_id || '')} · ${c.messages} msg</span>
+              <div class="truncate text-[10px] text-muted">${esc(String(c.last_message || '').slice(0, 100))}</div></div>
+            <div class="flex gap-1.5"><button class="btn btn-blue btn-sm" data-takeover="${c.id}">Take over</button>
+              <a class="btn btn-ghost btn-sm" href="/admin?case=${encodeURIComponent(c.case_id || '')}" data-open-case="${c.id}">Open</a></div>
+          </div>`).join('') : '<p class="text-[11px] text-muted">No open conversations.</p>'}
+      </div>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <h3 class="display text-[13px] font-bold">Weekly brain report</h3>
+      ${weekly && weekly.weekEnding ? `
+        <p class="mt-1 text-[11px] text-muted">Week ending ${esc(weekly.weekEnding)} · ${esc(String(weekly.chats || 0))} chats · ${(weekly.topFailed || []).length} failed question types · ${(weekly.learned || []).length} learned</p>
+        ${(weekly.topFailed || []).length ? `<div class="mt-2"><div class="text-[10px] uppercase tracking-wide text-muted">Top failed questions</div>
+          <ol class="mt-1 list-decimal pl-5 text-[11px]">${(weekly.topFailed || []).map((f) => `<li>${esc(f.question)} <span class="text-muted">(${f.times}×)</span></li>`).join('')}</ol></div>` : ''}
+        ${(weekly.learned || []).length ? `<div class="mt-2"><div class="text-[10px] uppercase tracking-wide text-muted">What Emran learned</div>
+          <ul class="mt-1 list-disc pl-5 text-[11px]">${(weekly.learned || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul></div>` : ''}
+      ` : '<p class="mt-1 text-[11px] text-muted">The report is generated automatically every Sunday. You can also generate it now.</p>'}
+    </div>`;
+
+    /* --- wiring --- */
+    panel.querySelector('[data-brain-refresh]').onclick = () => ADMIN_TABS.brain(panel);
+    panel.querySelector('[data-brain-settings]').onclick = async () => {
+      try {
+        await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({
+          action: 'settings',
+          strict: panel.querySelector('[data-brain-strict]').value === '1',
+          inbox: panel.querySelector('[data-brain-inbox]').value,
+        }) });
+        toast('Brain settings saved.');
+        ADMIN_TABS.brain(panel);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    panel.querySelector('[data-train-save]').onclick = async () => {
+      const q = panel.querySelector('[data-train-q]').value.trim();
+      const a = panel.querySelector('[data-train-a]').value.trim();
+      if (!q || !a) return toast('Write both the question and the answer.', 'err');
+      try {
+        const r = await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({
+          action: 'train', question: q, answer: a, topic: panel.querySelector('[data-train-topic]').value.trim(),
+        }) });
+        toast(r.message || 'Emran learned it.');
+        ADMIN_TABS.brain(panel);
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    panel.querySelectorAll('[data-fix]').forEach((b) => (b.onclick = async () => {
+      const id = b.dataset.fix;
+      const row = (data.failed || []).find((f) => String(f.id) === String(id)) || {};
+      const answer = (panel.querySelector(`[data-fix-a="${id}"]`) || {}).value || '';
+      if (!answer.trim()) return toast('Write the correct answer first.', 'err');
+      try {
+        const r = await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({
+          action: 'fix', failedId: +id, question: row.question || '', answer, topic: row.topic || 'general',
+        }) });
+        toast(r.message || 'Emran learned the correction.');
+        ADMIN_TABS.brain(panel);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-dismiss-failed]').forEach((b) => (b.onclick = async () => {
+      try { await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({ action: 'dismiss-failed', id: +b.dataset.dismissFailed }) }); ADMIN_TABS.brain(panel); }
+      catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-del-learn]').forEach((b) => (b.onclick = async () => {
+      if (!confirm('Delete this learned answer?')) return;
+      try { await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({ action: 'delete-learning', id: +b.dataset.delLearn }) }); ADMIN_TABS.brain(panel); }
+      catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-ticket-status]').forEach((b) => (b.onclick = async () => {
+      try {
+        await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({
+          action: b.dataset.next === 'resolved' ? 'resolve-ticket' : 'reopen-ticket', id: +b.dataset.ticketStatus,
+        }) });
+        ADMIN_TABS.brain(panel);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-takeover]').forEach((b) => (b.onclick = async () => {
+      try {
+        await api('/api/admin/chat/takeover', { method: 'POST', body: JSON.stringify({ threadId: +b.dataset.takeover }) });
+        toast('You have this conversation — Emran is silent on it now.');
+        if (window.APSupport && window.APSupport.openThread) window.APSupport.openThread(+b.dataset.takeover);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-open-case]').forEach((a) => (a.onclick = (ev) => {
+      if (window.APSupport && window.APSupport.openThread) { ev.preventDefault(); window.APSupport.openThread(+a.dataset.openCase); }
+    }));
+    panel.querySelector('[data-brain-report]').onclick = async () => {
+      try { await api('/api/admin/brain', { method: 'POST', body: JSON.stringify({ action: 'report' }) }); toast('Weekly report generated.'); ADMIN_TABS.brain(panel); }
+      catch (err) { toast(err.message, 'err'); }
+    };
+  };
+
+  paint();
+};
+
+ADMIN_TABS.emran = async (panel) => {
+  const [{ settings }, kb] = await Promise.all([api('/api/admin/settings'), api('/api/admin/knowledge')]);
+  const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
+  let entries = kb.entries || [];
+  let editing = null;
+
+  const paint = () => {
+    panel.innerHTML = `<div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Emran — support assistant</h2>
+      <p class="mt-1 text-[11px] text-muted">Changes apply immediately to every new support conversation, with no deploy.</p>
+      <div class="mt-3 grid gap-3 sm:grid-cols-[2fr_1fr]">
+        <div><label class="field-label">Welcome message</label>
+          <textarea class="field text-[11.5px]" rows="3" data-emran-welcome placeholder="Welcome to Assetpulse, {address}. My name is Emran...">${esc(get('emran_welcome') || 'Welcome to Assetpulse, {address}. My name is Emran, and I am a support assistant AI on Assetpulse. How may I assist you today?')}</textarea>
+          <p class="mt-1 text-[10px] text-muted">Use <b>{address}</b> for “Mr/Mrs Firstname” (or “investor” for a visitor).</p></div>
+        <div><label class="field-label">Idle follow-up (minutes)</label>
+          <input class="field" type="number" min="1" max="60" data-emran-idle value="${esc(get('emran_idle_minutes') || '4')}" />
+          <p class="mt-1 text-[10px] text-muted">How long Emran waits before asking “are you still there?”.</p></div>
+      </div>
+      <button class="btn btn-dark btn-sm mt-3" data-emran-save>Save assistant settings</button>
+    </div>
+
+    <div class="card mt-3 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 class="display text-[13.5px] font-bold">Knowledge base</h2>
+          <p class="text-[10.5px] text-muted">${entries.length} entries · Emran answers from these before falling back to live support.</p></div>
+        <div class="flex gap-1"><button class="btn btn-dark btn-sm" data-k-new>New entry</button>
+        <button class="btn btn-ghost btn-sm" data-k-full>Open full knowledge tab</button></div>
+      </div>
+      ${editing ? `<div class="mt-3 rounded-xl border border-line p-3">
+        <div class="grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Topic</label><input class="field text-[11.5px]" data-f="topic" value="${esc(editing.topic || 'General')}" /></div>
+          <div><label class="field-label">Question</label><input class="field text-[11.5px]" data-f="question" value="${esc(editing.question || '')}" /></div>
+          <div class="sm:col-span-2"><label class="field-label">Answer</label><textarea class="field text-[11.5px]" rows="4" data-f="answer">${esc(editing.answer || '')}</textarea></div>
+          <div class="sm:col-span-2"><label class="field-label">Match words</label><input class="field text-[11.5px]" data-f="keywords" value="${esc(editing.keywords || '')}" /></div>
+        </div>
+        <div class="mt-2 flex gap-1"><button class="btn btn-dark btn-sm" data-k-save>Save entry</button>
+        <button class="btn btn-ghost btn-sm" data-k-cancel>Cancel</button></div>
+      </div>` : ''}
+      <div class="mt-3 divide-y divide-line">
+        ${entries.slice(0, 60).map((e) => `<div class="flex items-start justify-between gap-2 py-2">
+          <div class="min-w-0"><div class="text-[11.5px] font-semibold">${esc(e.question)}</div>
+            <div class="text-[10px] text-muted">${esc(e.topic || 'General')}${e.source === 'admin' ? ' · edited by admin' : ''}</div></div>
+          <div class="flex shrink-0 gap-1"><button class="btn btn-ghost btn-sm" data-k-edit="${e.id}">Edit</button>
+          <button class="btn btn-ghost btn-sm text-red-600" data-k-del="${e.id}">Delete</button></div>
+        </div>`).join('')}
+      </div>
+    </div>`;
+
+    panel.querySelector('[data-emran-save]').onclick = async () => {
+      try {
+        await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'emran_welcome', value: panel.querySelector('[data-emran-welcome]').value }) });
+        await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'emran_idle_minutes', value: panel.querySelector('[data-emran-idle]').value }) });
+        toast('Emran settings saved.');
+      } catch (err) { toast(err.message, 'err'); }
+    };
+    panel.querySelector('[data-k-new]').onclick = () => { editing = { topic: 'General', question: '', answer: '', keywords: '' }; paint(); };
+    panel.querySelector('[data-k-full]').onclick = () => { const b = document.querySelector('[data-tab="knowledge"]'); if (b) b.click(); };
+    panel.querySelectorAll('[data-k-edit]').forEach((b) => (b.onclick = () => {
+      editing = entries.find((x) => String(x.id) === b.dataset.kEdit) || null;
+      if (editing) editing = { ...editing };
+      paint();
+    }));
+    panel.querySelectorAll('[data-k-del]').forEach((b) => (b.onclick = async () => {
+      if (!confirm('Delete this knowledge entry?')) return;
+      try { await api('/api/admin/knowledge/delete', { method: 'POST', body: JSON.stringify({ id: +b.dataset.kDel }) }); toast('Deleted.'); ADMIN_TABS.emran(panel); }
+      catch (err) { toast(err.message, 'err'); }
+    }));
+    if (editing) {
+      panel.querySelector('[data-k-cancel]').onclick = () => { editing = null; paint(); };
+      panel.querySelector('[data-k-save]').onclick = async () => {
+        const payload = { id: editing.id, topic: '', question: '', answer: '', keywords: '' };
+        panel.querySelectorAll('[data-f]').forEach((el) => { payload[el.dataset.f] = el.value; });
+        try { await api('/api/admin/knowledge/save', { method: 'POST', body: JSON.stringify(payload) }); toast('Saved.'); editing = null; ADMIN_TABS.emran(panel); }
+        catch (err) { toast(err.message, 'err'); }
+      };
+    }
+  };
+  paint();
+};
+
+ADMIN_TABS.knowledge = async (panel) => {
+  let entries = [];
+  let editing = null;
+  let query = '';
+
+  const load = async () => {
+    const r = await api('/api/admin/knowledge');
+    entries = r.entries || [];
+  };
+
+  const formHtml = () => editing ? `
+    <div class="card p-4 border-l-4 border-l-blue">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="display text-[13px] font-bold">${editing.id ? 'Edit answer' : 'New answer'}</h2>
+        <button class="btn btn-ghost btn-sm" data-k-cancel>Cancel</button>
+      </div>
+      <div class="mt-2 grid gap-2 sm:grid-cols-2">
+        <div><label class="field-label">Topic</label><input class="field text-[11.5px]" data-k="topic" value="${esc(editing.topic || 'General')}" placeholder="Deposits" /></div>
+        <div><label class="field-label">Question</label><input class="field text-[11.5px]" data-k="question" value="${esc(editing.question || '')}" placeholder="How do I make a deposit?" /></div>
+        <div class="sm:col-span-2"><label class="field-label">Answer the worker gives</label>
+          <textarea class="field text-[11.5px]" rows="4" data-k="answer" placeholder="Answer in plain language, using the app's real screens and rules.">${esc(editing.answer || '')}</textarea></div>
+        <div class="sm:col-span-2"><label class="field-label">Extra match words (comma separated)</label>
+          <input class="field text-[11.5px]" data-k="keywords" value="${esc(editing.keywords || '')}" placeholder="fund, top up, payment slip" /></div>
+      </div>
+      <div class="mt-2 flex gap-2">
+        <button class="btn btn-dark btn-sm" data-k-save>Save answer</button>
+        ${editing.id ? '<button class="btn btn-ghost btn-sm text-red-600" data-k-del>Delete</button>' : ''}
+      </div>
+    </div>` : '';
+
+  const paint = () => {
+    const q = query.toLowerCase();
+    const list = entries.filter((e) => !q || (e.question + ' ' + e.answer + ' ' + (e.topic || '')).toLowerCase().includes(q));
+    panel.innerHTML = `<div class="space-y-3">
+      <div class="card p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 class="display text-[13.5px] font-bold">Support knowledge</h2>
+            <p class="mt-1 text-[11px] leading-relaxed text-muted">The support worker answers only from these facts — seeded from the app's own FAQ, then kept current by you. ${entries.length} answers loaded.</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn btn-ghost btn-sm" data-k-sync>Refresh from app</button>
+            <button class="btn btn-dark btn-sm" data-k-new>+ New answer</button>
+          </div>
+        </div>
+        <input class="field mt-2 text-[11.5px]" data-k-search placeholder="Search questions and answers…" value="${esc(query)}" />
+      </div>
+      ${formHtml()}
+      <div class="space-y-2">
+        ${list.map((e) => `<div class="card p-3">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="badge-on">${esc(e.topic || 'General')}</span>
+                ${e.source === 'admin' ? '<span class="badge-live">your edit</span>' : '<span class="badge-warn">from app</span>'}
+              </div>
+              <div class="mt-1 text-[12px] font-semibold">${esc(e.question)}</div>
+              <div class="mt-0.5 line-clamp-2 text-[10.5px] text-muted">${esc((e.answer || '').slice(0, 180))}${(e.answer || '').length > 180 ? '…' : ''}</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-k-edit="${e.id}">Edit</button>
+          </div>
+        </div>`).join('') || '<div class="card p-4 text-[12px] text-muted">No answers match that search.</div>'}
+      </div>
+    </div>`;
+
+    const search = panel.querySelector('[data-k-search]');
+    if (search) {
+      search.oninput = () => { query = search.value; const pos = search.selectionStart; paint(); const s2 = panel.querySelector('[data-k-search]'); if (s2) { s2.focus(); try { s2.setSelectionRange(pos, pos); } catch (_) {} } };
+    }
+    panel.querySelector('[data-k-new]').onclick = () => { editing = { topic: '', question: '', answer: '', keywords: '' }; paint(); };
+    panel.querySelector('[data-k-sync]').onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try { const r = await api('/api/admin/knowledge/sync', { method: 'POST' }); toast(r.message || 'Knowledge refreshed.'); await load(); paint(); }
+      catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+    };
+    panel.querySelectorAll('[data-k-edit]').forEach((b) => (b.onclick = () => {
+      const e = entries.find((x) => String(x.id) === b.dataset.kEdit);
+      if (e) { editing = { ...e }; paint(); }
+    }));
+    if (editing) {
+      panel.querySelectorAll('[data-k]').forEach((el) => {
+        el.oninput = () => { editing[el.dataset.k] = el.value; };
+      });
+      panel.querySelector('[data-k-cancel]').onclick = () => { editing = null; paint(); };
+      panel.querySelector('[data-k-save]').onclick = async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const r = await api('/api/admin/knowledge/save', { method: 'POST', body: JSON.stringify(editing) });
+          toast(r.message || 'Saved.');
+          editing = null;
+          await load(); paint();
+        } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+      };
+      const del = panel.querySelector('[data-k-del]');
+      if (del) del.onclick = async () => {
+        if (!confirm('Delete this answer? The worker will stop using it.')) return;
+        try {
+          await api('/api/admin/knowledge/delete', { method: 'POST', body: JSON.stringify({ id: editing.id }) });
+          toast('Removed.');
+          editing = null;
+          await load(); paint();
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    }
+  };
+
+  try { await load(); paint(); }
+  catch (err) { panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(err.message)}</div>`; }
+};
+
+/* ------------------------------------------------------- button links (CMS) */
+
+/* One field per button in the app. Whatever an operator types here becomes the
+   destination of that button — on public pages, inside the investor account and
+   in the support panel — without touching code. The saved format is the
+   “Button text = https://link” list the public config already publishes. */
+ADMIN_TABS.buttonlinks = async (panel) => {
+  panel.innerHTML = '<div class="h-40 skeleton"></div>';
+  const d = await api('/api/admin/button-links');
+  const registry = d.registry || [];
+  const saved = new Map((d.links || []).map((l) => [String(l.label).toLowerCase(), l.url]));
+  const known = new Set();
+  registry.forEach((g) => (g.buttons || []).forEach((b) => known.add(b.toLowerCase())));
+  const extras = (d.links || []).filter((l) => !known.has(String(l.label).toLowerCase()));
+
+  panel.innerHTML = `<div class="card p-4">
+    <h2 class="display text-[13.5px] font-bold">Button links</h2>
+    <p class="mt-1 text-[11px] leading-relaxed text-muted">Paste a link next to any button and that button opens it — on the public site, in the investor account and in the support panel. Leave a field empty to keep the button doing what it normally does. Links must start with <b>https://</b>.</p>
+    <div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">
+      <b class="text-ink">Coin reverse agent.</b> The link that the <b>Connect with a coin reverse agent</b> button uses when an admin approves an asset reversal payment.
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <input class="field flex-1" data-agent-url value="${esc(d.agentUrl || '')}" placeholder="https://tawk.to/chat/… (coin reverse agent chat)" />
+        <button class="btn btn-dark btn-sm" data-save-agent>Save agent link</button>
+      </div>
+    </div>
+    <div class="mt-4 space-y-3" data-groups>
+      ${registry.map((g) => `<div class="rounded-xl border border-line p-3">
+        <div class="text-[11.5px] font-bold">${esc(g.page)}</div>
+        <div class="mt-2 grid gap-2">
+          ${(g.buttons || []).map((b) => `<div class="grid items-center gap-1 sm:grid-cols-[180px_1fr]">
+            <label class="text-[11.5px] font-medium">${esc(b)}</label>
+            <input class="field" data-label="${esc(b)}" value="${esc(saved.get(b.toLowerCase()) || '')}" placeholder="https://…" />
+          </div>`).join('')}
+        </div>
+      </div>`).join('')}
+    </div>
+    <div class="mt-4 rounded-xl border border-line p-3">
+      <div class="text-[11.5px] font-bold">Any other button</div>
+      <p class="mt-1 text-[11px] text-muted">One per line: <b>Button text = https://link</b>. Use this for a button that is not in the list above.</p>
+      <textarea class="field mt-2 min-h-[90px]" data-extra>${esc(extras.map((l) => `${l.label} = ${l.url}`).join('\n'))}</textarea>
+    </div>
+    <div class="mt-3 flex flex-wrap items-center gap-2">
+      <button class="btn btn-dark" data-save-all>Save all button links</button>
+      <span class="text-[10.5px] text-muted">Saved links apply on the next page load.</span>
+    </div>
+  </div>`;
+
+  panel.querySelector('[data-save-agent]').onclick = async (e) => {
+    const url = panel.querySelector('[data-agent-url]').value.trim();
+    if (url && !/^https?:\/\//i.test(url)) return toast('The agent link must start with https://', 'err');
+    e.currentTarget.disabled = true;
+    try {
+      await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'reversal_agent_url', value: url }) });
+      toast('Agent link saved.');
+      await api('/api/admin/button-links', { method: 'POST', body: JSON.stringify({ links: collectLinks(panel) }) });
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+
+  panel.querySelector('[data-save-all]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/button-links', { method: 'POST', body: JSON.stringify({ links: collectLinks(panel) }) });
+      toast(r.message || 'Saved.');
+      await ADMIN_TABS.buttonlinks(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+};
+
+function collectLinks(panel) {
+  const out = [];
+  panel.querySelectorAll('[data-label]').forEach((el) => {
+    const url = String(el.value || '').trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) { toast(`${el.dataset.label}: the link must start with https://`, 'err'); return; }
+    out.push({ label: el.dataset.label, url });
+  });
+  const extra = String((panel.querySelector('[data-extra]') || {}).value || '').split(/\r?\n/);
+  for (const line of extra) {
+    const at = line.indexOf('=');
+    if (at < 1) continue;
+    const label = line.slice(0, at).trim();
+    const url = line.slice(at + 1).trim();
+    if (label && /^https?:\/\//i.test(url)) out.push({ label, url });
+  }
+  return out;
+}
+
+/* ------------------------------------------------------- telegram bot (admin) */
+
+/* The channel desk: connection state, the daily automation hours, the
+   maintenance window and a composer the operator can pick a post from —
+   preview it, adjust it, then send it to https://t.me/assetpulseinvestment. */
+
+const TG_KINDS = [
+  ['pool', 'Investor pool result (a day)'],
+  ['news', 'Live crypto news digest'],
+  ['market', 'Market pulse (coin prices)'],
+  ['maintenance', 'Maintenance notice'],
+  ['announce', 'Announcement'],
+  ['custom', 'Custom message'],
+];
+
+const TG_FIELDS = {
+  pool: `<label class="field-label">Day (blank = the latest settled day)</label>
+         <input class="field" type="date" data-p="day" />`,
+  news: `<label class="field-label">How many stories</label>
+         <input class="field" type="number" min="1" max="8" value="5" data-p="limit" />
+         <label class="mt-2 flex items-center gap-2 text-[11.5px]"><input type="checkbox" data-p="refresh" /> Refresh the news wire first</label>`,
+  market: `<label class="field-label">How many coins</label>
+           <input class="field" type="number" min="3" max="10" value="6" data-p="limit" />`,
+  maintenance: `<p class="text-[11px] text-muted">The notice uses the maintenance window saved below (start, end, impact, note). Edit them in the Maintenance card, then preview here.</p>`,
+  announce: `<label class="field-label">Title</label>
+             <input class="field" data-p="title" placeholder="New plans are live" />
+             <label class="field-label mt-2">Message</label>
+             <textarea class="field" rows="4" data-p="body" placeholder="Write the announcement investors will read."></textarea>
+             <div class="grid gap-2 sm:grid-cols-2">
+               <div><label class="field-label mt-2">Button label (optional)</label><input class="field" data-p="buttonLabel" placeholder="Open the app" /></div>
+               <div><label class="field-label mt-2">Button link (optional)</label><input class="field" data-p="buttonUrl" placeholder="https://assetpulse-apps.pages.dev" /></div>
+             </div>`,
+  custom: `<label class="field-label">Message (plain text — the app keeps your line breaks)</label>
+           <textarea class="field" rows="7" data-p="text" placeholder="Anything you want to tell the channel."></textarea>`,
+};
+
+function tgReadParams(panel) {
+  const box = panel.querySelector('[data-kparams]');
+  const params = {};
+  box.querySelectorAll('[data-p]').forEach((el) => {
+    const key = el.dataset.p;
+    if (el.type === 'checkbox') params[key] = el.checked;
+    else if (el.value !== '') params[key] = el.value;
+  });
+  return params;
+}
+
+ADMIN_TABS.telegram = async (panel) => {
+  const st = await api('/api/admin/telegram');
+  const c = st.config || {};
+  const on = (v) => (v ? 'on' : '');
+  const hourSel = (name, value) => `<select class="field" data-cfg="${name}">${
+    Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${Number(value) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00 UTC</option>`).join('')
+  }</select>`;
+
+  const statusCard = st.configured
+    ? `<div class="card p-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="display text-[13.5px] font-bold">Telegram bot</h2>
+            <p class="mt-1 text-[11px] text-muted">Connected${st.bot ? ` as @${esc(st.bot.username || st.bot.name)}` : ''}${
+              st.channel && st.channel.title ? ` → <b>${esc(st.channel.title)}</b>${st.channel.members != null ? ` · ${fmtNum(st.channel.members, 0)} subscribers` : ''}` : ''
+            }</p>
+            ${st.channel && st.channel.error ? `<p class="mt-1 text-[11px] text-red-600">${esc(st.channel.error)}</p>` : ''}
+          </div>
+          <span class="badge badge-live">live</span>
+        </div>
+        ${st.channel_url ? `<a class="btn btn-ghost btn-sm mt-3 inline-block" href="${esc(st.channel_url)}" target="_blank" rel="noopener">Open the channel</a>` : ''}
+        <button class="btn btn-dark btn-sm mt-3 ml-1" data-tg-test>Send a test message</button>
+      </div>`
+    : `<div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Telegram bot — not connected</h2>
+        <p class="mt-1 text-[11px] text-muted">The bot token is not set on the Worker yet. Set it once with
+        <code>wrangler secret put TELEGRAM_BOT_TOKEN --name app</code>, then reload this tab. The channel is
+        <b>${esc(c.chat_id || '@assetpulseinvestment')}</b>.</p>
+      </div>`;
+
+  panel.innerHTML = `
+    <div class="space-y-3">
+      ${statusCard}
+
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Daily automation</h2>
+        <p class="mt-1 text-[11px] text-muted">The cron runs every hour on the hour (UTC). Each post goes out at the hour below, once a day, and never twice — every send is logged.</p>
+
+        <div class="mt-3 space-y-2">
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+            <div><div class="text-[12.5px] font-semibold">Investor pool result</div><div class="text-[10.5px] text-muted">The day's rate, pool and payout from the engine</div></div>
+            <div class="flex items-center gap-2">
+              ${hourSel('pool_hour', c.pool_hour)}
+              <button class="switch ${on(c.pool_on)}" data-cfg-toggle="pool_on"><span></span></button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+            <div><div class="text-[12.5px] font-semibold">Live crypto news</div><div class="text-[10.5px] text-muted">Top stories from the newsroom wire</div></div>
+            <div class="flex items-center gap-2">
+              ${hourSel('news_hour', c.news_hour)}
+              <button class="switch ${on(c.news_on)}" data-cfg-toggle="news_on"><span></span></button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+            <div><div class="text-[12.5px] font-semibold">Market pulse</div><div class="text-[10.5px] text-muted">Coin prices and 24h moves</div></div>
+            <div class="flex items-center gap-2">
+              ${hourSel('market_hour', c.market_hour)}
+              <button class="switch ${on(c.market_on)}" data-cfg-toggle="market_on"><span></span></button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+            <div><div class="text-[12.5px] font-semibold">Daily Assetpulse post</div><div class="text-[10.5px] text-muted">Your queued announcement, or a post the app writes from live numbers</div></div>
+            <div class="flex items-center gap-2">
+              ${hourSel('auto_hour', c.auto_hour)}
+              <button class="switch ${on(c.auto_on)}" data-cfg-toggle="auto_on"><span></span></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-4 grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Channel</label><input class="field" data-cfg="chat_id" value="${esc(c.chat_id)}" placeholder="@assetpulseinvestment" /></div>
+          <div><label class="field-label">App link in posts</label><input class="field" data-cfg="site" value="${esc(c.site)}" /></div>
+          <div><label class="field-label">Signature</label><input class="field" data-cfg="signature" value="${esc(c.signature)}" /></div>
+          <div class="flex items-end gap-2">
+            <label class="flex items-center gap-2 text-[11.5px]"><input type="checkbox" data-cfg="footer_on" ${c.footer_on ? 'checked' : ''} /> Add the app link + signature</label>
+          </div>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" data-tg-save>Save automation</button>
+          <span class="text-[10.5px] text-muted self-center">Server time: ${esc(st.server_time_utc)} UTC</span>
+        </div>
+      </div>
+
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Maintenance announcements</h2>
+        <p class="mt-1 text-[11px] text-muted">Set the window and the bot posts the notice 24 hours before it starts, "maintenance has started" at the start, and "maintenance completed" when the window ends. Sequence state: <b>${esc(c.maint_state || 'none')}</b>.</p>
+        <div class="mt-3 grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Start (UTC)</label><input class="field" data-cfg="maint_start" value="${esc(c.maint_start)}" placeholder="2026-12-01 18:00" /></div>
+          <div><label class="field-label">End (UTC)</label><input class="field" data-cfg="maint_end" value="${esc(c.maint_end)}" placeholder="2026-12-01 21:00" /></div>
+        </div>
+        <label class="field-label mt-2">Impact line</label>
+        <input class="field" data-cfg="maint_impact" value="${esc(c.maint_impact)}" placeholder="Website, dashboard and app will be temporarily unavailable." />
+        <label class="field-label mt-2">Extra note (optional)</label>
+        <input class="field" data-cfg="maint_note" value="${esc(c.maint_note)}" placeholder="Urgent requests: assetpulse-zite@hotmail.com" />
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" data-tg-save-maint>Save window</button>
+          <button class="btn btn-ghost btn-sm" data-tg-maint="notice">Post the notice now</button>
+          <button class="btn btn-ghost btn-sm" data-tg-maint="start">Post "started"</button>
+          <button class="btn btn-ghost btn-sm" data-tg-maint="done">Post "completed"</button>
+        </div>
+      </div>
+
+      <div class="card p-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="display text-[13.5px] font-bold">Today's post</h2>
+            <p class="mt-1 text-[11px] text-muted">At <b>${String(c.auto_hour ?? 11).padStart(2, '0')}:00 UTC</b> the bot sends this announcement if you write one, and otherwise publishes a post about Assetpulse built from the day's live numbers. One post a day, either way.</p>
+          </div>
+          <span class="badge ${c.notice_queued_today ? 'badge-ok' : 'badge-warn'}">${c.notice_queued_today ? 'queued' : 'auto'}</span>
+        </div>
+        <label class="field-label mt-3">Title</label>
+        <input class="field" data-notice="title" value="${esc(c.notice_title || '')}" placeholder="e.g. New payout cycle is live" />
+        <label class="field-label mt-2">Message</label>
+        <textarea class="field" rows="4" data-notice="body" placeholder="Leave this empty and the app writes the post itself.">${esc(c.notice_body || '')}</textarea>
+        <div class="mt-2 grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Button label (optional)</label><input class="field" data-notice="buttonLabel" value="${esc(c.notice_button_label || '')}" placeholder="Open the app" /></div>
+          <div><label class="field-label">Button link (optional)</label><input class="field" data-notice="buttonUrl" value="${esc(c.notice_button_url || '')}" placeholder="https://assetpulse-apps.pages.dev" /></div>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" data-notice-save>Queue as today's announcement</button>
+          <button class="btn btn-ghost btn-sm" data-notice-clear>Clear (let the app write it)</button>
+        </div>
+        <p class="mt-2 text-[10.5px] text-muted">Queueing for today only — tomorrow the slot goes back to an automatic Assetpulse post unless you queue another.</p>
+      </div>
+
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Post to the channel now</h2>
+        <p class="mt-1 text-[11px] text-muted">Pick a post, generate it from live data, edit the wording if you want, then send it.</p>
+        <label class="field-label mt-3">Which post</label>
+        <select class="field" data-kind>
+          ${TG_KINDS.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}
+        </select>
+        <div class="mt-2" data-kparams>${TG_FIELDS.pool}</div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" data-tg-preview>Generate preview</button>
+          <button class="btn btn-ghost btn-sm" data-tg-send disabled>Send to channel</button>
+        </div>
+        <label class="field-label mt-3">Preview (editable)</label>
+        <textarea class="field font-mono text-[11.5px]" rows="12" data-tg-text placeholder="Generate a preview first — you can edit every word before it goes out."></textarea>
+        <p class="mt-1 text-[10.5px] text-muted">Telegram formatting: <code>&lt;b&gt;bold&lt;/b&gt;</code>, <code>&lt;i&gt;italic&lt;/i&gt;</code>, <code>&lt;a href="…"&gt;link&lt;/a&gt;</code>.</p>
+      </div>
+
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Recent posts</h2>
+        ${(st.posts || []).length
+          ? `<div class="mt-2 divide-y divide-line">${st.posts.map((p) => `<div class="flex items-center justify-between gap-2 py-2">
+              <div><div class="text-[12px] font-semibold">${esc(p.kind)} · ${esc(p.day)}</div>
+              <div class="text-[10.5px] text-muted">${esc(p.sent_by || 'auto')} · ${esc(p.created_at)}${p.message_id ? ` · msg ${p.message_id}` : ''}${p.error ? '' : ''}</div></div>
+              <span class="badge ${p.status === 'sent' ? 'badge-ok' : 'badge-warn'}">${esc(p.status)}</span>
+            </div>${p.error ? `<div class="pb-2 text-[10.5px] text-red-600">${esc(p.error)}</div>` : ''}`).join('')}</div>`
+          : '<p class="mt-2 text-[11px] text-muted">Nothing has been posted yet.</p>'}
+      </div>
+    </div>`;
+
+  const kindSel = panel.querySelector('[data-kind]');
+  const paramsBox = panel.querySelector('[data-kparams]');
+  kindSel.onchange = () => {
+    paramsBox.innerHTML = TG_FIELDS[kindSel.value] || '';
+    panel.querySelector('[data-tg-send]').disabled = true;
+    panel.querySelector('[data-tg-text]').value = '';
+  };
+
+  const collectCfg = () => {
+    const out = {};
+    panel.querySelectorAll('[data-cfg]').forEach((el) => {
+      out[el.dataset.cfg] = el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value.trim();
+    });
+    panel.querySelectorAll('[data-cfg-toggle]').forEach((btn) => {
+      out[btn.dataset.cfgToggle] = btn.classList.contains('on') ? '1' : '0';
+    });
+    return out;
+  };
+
+  panel.querySelectorAll('[data-cfg-toggle]').forEach((btn) => {
+    btn.onclick = () => btn.classList.toggle('on');
+  });
+
+  const saveBtn = panel.querySelector('[data-tg-save]');
+  if (saveBtn) saveBtn.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/save', { method: 'POST', body: JSON.stringify(collectCfg()) });
+      toast(r.message || 'Saved.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+
+  panel.querySelector('[data-tg-save-maint]').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const out = {};
+      panel.querySelectorAll('[data-cfg]').forEach((el) => {
+        if (/^maint_/.test(el.dataset.cfg)) out[el.dataset.cfg] = el.value.trim();
+      });
+      const r = await api('/api/admin/telegram/save', { method: 'POST', body: JSON.stringify(out) });
+      toast(r.message || 'Maintenance window saved.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+
+  const noticePayload = () => {
+    const out = {};
+    panel.querySelectorAll('[data-notice]').forEach((el) => { out[el.dataset.notice] = el.value.trim(); });
+    return out;
+  };
+  const noticeSave = panel.querySelector('[data-notice-save]');
+  if (noticeSave) noticeSave.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/notice', { method: 'POST', body: JSON.stringify(noticePayload()) });
+      toast(r.message || 'Queued.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+  const noticeClear = panel.querySelector('[data-notice-clear]');
+  if (noticeClear) noticeClear.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/notice', { method: 'POST', body: JSON.stringify({ clear: true }) });
+      toast(r.message || 'Cleared.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+
+  panel.querySelectorAll('[data-tg-maint]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const stage = b.dataset.tgMaint;
+        const kind = stage === 'notice' ? 'maintenance' : stage === 'start' ? 'maintenance_start' : 'maintenance_done';
+        const r = await api('/api/admin/telegram/send', { method: 'POST', body: JSON.stringify({ kind }) });
+        toast(r.message || 'Posted.');
+        await ADMIN_TABS.telegram(panel);
+      } catch (err) { toast(err.message, 'err'); b.disabled = false; }
+    };
+  });
+
+  const testBtn = panel.querySelector('[data-tg-test]');
+  if (testBtn) testBtn.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/test', { method: 'POST', body: '{}' });
+      toast(r.message || 'Test sent.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+
+  const preview = panel.querySelector('[data-tg-preview]');
+  const sendBtn = panel.querySelector('[data-tg-send]');
+  const textArea = panel.querySelector('[data-tg-text]');
+
+  preview.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    const label = e.currentTarget.textContent;
+    e.currentTarget.textContent = 'Generating…';
+    try {
+      const r = await api('/api/admin/telegram/preview', { method: 'POST', body: JSON.stringify({ kind: kindSel.value, params: tgReadParams(panel) }) });
+      textArea.value = r.text || '';
+      sendBtn.disabled = !r.text;
+      toast('Preview ready — edit it if you want, then send.');
+    } catch (err) {
+      textArea.value = '';
+      sendBtn.disabled = true;
+      toast(err.message, 'err');
+    } finally { e.currentTarget.disabled = false; e.currentTarget.textContent = label; }
+  };
+
+  sendBtn.onclick = async (e) => {
+    const text = textArea.value.trim();
+    if (!text) return toast('Nothing to send — generate a preview first.', 'err');
+    if (!confirm('Send this post to the Assetpulse channel now?')) return;
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/send', { method: 'POST', body: JSON.stringify({ kind: kindSel.value, params: tgReadParams(panel), text }) });
+      toast(r.message || 'Posted to the channel.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+};
