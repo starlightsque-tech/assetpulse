@@ -51,28 +51,6 @@
       .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
       .replace(/\n/g, '<br>');
   };
-  /* the dock lives outside app.js, so it carries its own toast — same look as
-     the rest of the app, and every guide/chat action reports what happened */
-  var toast = function (message, kind) {
-    var text = String(message == null ? '' : message);
-    if (!text) return;
-    var stack = document.getElementById('toast-stack');
-    if (!stack) {
-      stack = document.createElement('div');
-      stack.id = 'toast-stack';
-      document.body.appendChild(stack);
-    }
-    var el = document.createElement('div');
-    el.className = 'toast ' + (kind === 'err' ? 'err' : 'ok');
-    el.textContent = text;
-    stack.appendChild(el);
-    setTimeout(function () {
-      el.style.transition = 'all .28s';
-      el.style.opacity = '0';
-      el.style.transform = 'translateY(6px)';
-      setTimeout(function () { el.remove(); }, 300);
-    }, 4200);
-  };
   var path = function () { return location.pathname.replace(/\/+$/, '') || '/'; };
   var store = {
     get: function (k, d) { try { var v = sessionStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
@@ -342,10 +320,6 @@
       '.apc-typing-label{margin-top:5px;font-size:10.5px;color:#7f8ea3;letter-spacing:.01em}',
       '@keyframes apcDot{0%,60%,100%{opacity:.35;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}',
       '.apc-target{outline:3px solid rgba(239,68,68,.9)!important;outline-offset:4px!important;border-radius:10px!important;animation:apcPulse 1.5s ease-in-out infinite}',
-      '.apc-cycle{outline:3px solid rgba(239,68,68,.95)!important;outline-offset:4px!important;border-radius:12px!important;animation:apcPulse 1.1s ease-in-out infinite;background:rgba(239,68,68,.05)!important}',
-      '.apc-gbar .apc-gask{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}',
-      '.apc-gbar .apc-gask button{background:rgba(255,255,255,.14);color:#fff}',
-      '.apc-gbar .apc-gask button.primary{background:#1a6def}',
       '.apc-gbar{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:10px;right:10px;z-index:2147483550;margin:0 auto;max-width:440px;background:#0b1b33;color:#fff;border-radius:14px;padding:11px 13px;box-shadow:0 18px 44px rgba(2,8,23,.45);font:400 11.5px/1.45 Inter,system-ui,sans-serif;border:1px solid rgba(255,255,255,.12)}',
       '.apc-gbar b{font-size:12px;display:block;margin-bottom:2px}',
       '.apc-gbar .apc-gstep{display:inline-block;font:700 9.5px Inter,sans-serif;color:#9ec2ff;background:rgba(26,109,239,.22);border-radius:99px;padding:2px 7px;margin-bottom:4px}',
@@ -534,7 +508,7 @@
     var gskip = ev.target.closest && ev.target.closest('[data-apc-gskip]');
     if (gskip) { var g = state.guide; if (g && g.openPage) location.href = g.openPage; return; }
     var gstop = ev.target.closest && ev.target.closest('[data-apc-gstop]');
-    if (gstop) { askStopGuide(); return; }
+    if (gstop) { stopGuideLocal(); return; }
     var tab = ev.target.closest && ev.target.closest('[data-apc-tab]');
     if (tab) { state.tab = tab.dataset.apcTab; store.set(TAB_KEY, state.tab); paint(); load(); return; }
     var th = ev.target.closest && ev.target.closest('[data-apc-thread]');
@@ -550,27 +524,9 @@
     if (offer) { answerOffer(offer.dataset.apcOffer === 'yes'); return; }
     var live = ev.target.closest && ev.target.closest('[data-apc-livechat]');
     if (live) { openLiveChat(); return; }
-    var gstop = ev.target.closest && ev.target.closest('[data-apc-gstop]');
-    if (gstop) { askStopGuide(); return; }
-    var gask = ev.target.closest && ev.target.closest('[data-apc-gask]');
-    if (gask) {
-      var what = gask.dataset.apcGask;
-      if (what === 'continue') { paintGuide(); return; }
-      if (what === 'end') { stopGuideLocal(); endChat(); return; }
-      if (what === 'human') { stopGuideLocal(); openLiveChat(); return; }
-      stopGuideLocal();
-      return;
-    }
     var spot = ev.target.closest && ev.target.closest('[data-apc-spot]');
     if (spot) { ev.preventDefault(); spotlight(spot.dataset.apcSpot); }
   });
-
-  /* once the investor picks a method or coin the rotating ring stops and the
-     real action's milestone drives the next step */
-  document.addEventListener('click', function (ev) {
-    if (!state.guide) return;
-    if (ev.target.closest && (ev.target.closest('[data-method]') || ev.target.closest('[data-coin]'))) clearCycle();
-  }, true);
 
   function spotlight(selector) {
     /* get the panel out of the way first — the point is to see the app */
@@ -597,47 +553,8 @@
      walkthrough on, so the investor never takes a screenshot or leaves the page
      to continue with support. */
   var guideAdvancing = false;
-  var cycleTimer = null;
-  var depositDone = false;
-
-  function clearCycle() {
-    if (cycleTimer) { clearInterval(cycleTimer); cycleTimer = null; }
-    [].forEach.call(document.querySelectorAll('.apc-cycle'), function (el) { el.classList.remove('apc-cycle'); });
-  }
-
-  /* On the deposit page Emran points at every available choice in turn — each
-     payment method, then each coin — so the investor can see the whole list
-     before tapping one. The ring follows the step, and the milestone the app
-     reports is what actually moves the walkthrough on. */
-  function cycleSelectorFor(g) {
-    if (guidePageOf(g) !== '/deposit') return null;
-    var words = String((g.label || '') + ' ' + (g.instruction || '')).toLowerCase();
-    if (/method|how you want|payment/.test(words)) return '[data-method]';
-    if (/coin|crypto|usdt|btc/.test(words)) return '[data-coin]';
-    if (!g.selector) return '[data-method]';
-    return null;
-  }
-
-  function startCycling(g) {
-    clearCycle();
-    var sel = cycleSelectorFor(g);
-    if (!sel) return;
-    var i = 0;
-    var tick = function () {
-      var nodes = [].filter.call(document.querySelectorAll(sel), function (n) { return n.offsetParent !== null; });
-      if (!nodes.length) return;
-      nodes.forEach(function (n) { n.classList.remove('apc-cycle'); });
-      var node = nodes[i % nodes.length];
-      node.classList.add('apc-cycle');
-      if (i === 0) { try { node.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }
-      i += 1;
-    };
-    tick();
-    cycleTimer = setInterval(tick, 1800);
-  }
 
   function clearGuideVisual() {
-    clearCycle();
     document.querySelectorAll('.apc-target').forEach(function (el) { el.classList.remove('apc-target'); });
     var bar = document.getElementById('apc-gbar');
     if (bar) bar.remove();
@@ -660,32 +577,10 @@
         ? '<span class="apc-gwait"><i></i>Waiting for you to do this…</span>'
         : here
           ? '<button type="button" data-apc-gnext>Done — next step</button>'
-          : '<button type="button" data-apc-gskip>Open ' + esc(g.openLabel ? g.openLabel.replace(/^Open (the )?/, '') : (guidePageOf(g) === '/deposit' ? 'Dashboard' : 'the page')) + '</button>') +
+          : '<button type="button" data-apc-gskip>Open ' + esc(g.openLabel ? g.openLabel.replace(/^Open (the )?/, '') : 'the page') + '</button>') +
       '<button type="button" data-apc-gstop aria-label="Stop the walkthrough">Stop</button></div>';
     document.body.appendChild(bar);
     if (here) highlightGuideTarget(g);
-    startCycling(g);
-  }
-
-  /* Stopping a deposit walkthrough must never leave the investor wondering.
-     They are told the deposit is not complete yet and offered the two real
-     ways out: a human, or ending the chat. */
-  function askStopGuide() {
-    var g = state.guide;
-    if (!g) { stopGuideLocal(); return; }
-    if (depositDone) { stopGuideLocal(); return; }
-    var bar = document.getElementById('apc-gbar');
-    if (!bar) { stopGuideLocal(); return; }
-    clearCycle();
-    bar.innerHTML =
-      '<span class="apc-gstep">Step ' + (g.step || 1) + ' of ' + (g.total || '?') + ' · ' + esc(g.flowTitle || 'Guide') + '</span>' +
-      '<b>Your deposit is not completed yet</b>' +
-      '<div>If you stop now the deposit will stay unfinished. Do you still need assistance, or would you like to talk to a human support agent?</div>' +
-      '<div class="apc-gask">' +
-        '<button type="button" class="primary" data-apc-gask="continue">Keep going</button>' +
-        '<button type="button" data-apc-gask="human">Talk to a human</button>' +
-        '<button type="button" data-apc-gask="end">End chat</button>' +
-      '</div>';
   }
 
   function highlightGuideTarget(g) {
@@ -924,14 +819,8 @@
       ? '<div class="apc-follow"><button type="button" class="apc-mini" data-apc-q="Check my withdrawal status">Check withdrawal status</button>' +
         '<button type="button" class="apc-mini" data-apc-q="I want to talk to a human">Talk to a human</button></div>'
       : '';
-    /* Follow the conversation only while the reader is already at the bottom:
-       scrolling up in the dock is never interrupted by a new message. */
-    var nearBottom = el.body.scrollHeight - el.body.scrollTop - el.body.clientHeight < 56;
-    var firstPaint = !el.body.dataset.painted;
     el.body.innerHTML = head + (rows || '<p style="font-size:11.5px;color:#94a3b8;padding:8px 4px">Send a message and the support worker will answer here — with screenshots and circled buttons when you need them.</p>') + live + follow;
-    if (state.forceBottom || firstPaint || nearBottom) el.body.scrollTop = el.body.scrollHeight;
-    state.forceBottom = false;
-    el.body.dataset.painted = '1';
+    el.body.scrollTop = el.body.scrollHeight;
     var busy = state.sending || !!state.phase;
     el.send.disabled = busy;
     el.text.disabled = busy || (operator && !state.thread);
@@ -1126,7 +1015,6 @@
     if (!file && !text) return;
 
     state.sending = true;
-    state.forceBottom = true;
     el.send.disabled = true;
 
     var step = Promise.resolve({ page: path(), anchor: null, found: false });
@@ -1288,7 +1176,6 @@
        approved reversal, which no longer needs to be circled) */
     stop: function () { stopGuideLocal(); },
     milestone: function (key, data) {
-      if (key === 'deposit:submit') depositDone = true;
       return api('/api/chat/guide/milestone', { method: 'POST', body: { key: key, data: data || {} } })
         .then(function (r) {
           if (r && r.guide) { state.guide = r.guide; paintGuide(); }
