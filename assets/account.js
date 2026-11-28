@@ -4,10 +4,9 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent } from './app.js?v=37';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=29';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=35';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=34';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
-import { renderTrainEmran } from './train-emran.js?v=2';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1950,23 +1949,6 @@ VIEWS.faq = async () => {
 
 /* ---------------------------------------------------------------- admin */
 
-/* Admin → Train Emran, its own address (/admin/train-emran) as well as a tab
-   in the console. Same page, one renderer. */
-VIEWS['train-emran'] = async () => {
-  loading();
-  const d = await loadMe();
-  if (!d.user) return gate('Admin sign-in required.');
-  if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
-  view(`<div class="mx-auto max-w-[1050px] space-y-3">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div><h1 class="display text-[18px] font-bold">Train Emran</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side</p></div>
-      <div class="flex gap-1"><a class="btn btn-ghost btn-sm" href="/admin">All admin tools</a><a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a></div>
-    </div>
-    <div data-panel><div class="h-40 skeleton"></div></div>
-  </div>`);
-  await ADMIN_TABS['train-emran']($('[data-panel]'));
-};
-
 VIEWS.admin = async () => {
   loading();
   const d = await loadMe();
@@ -1976,9 +1958,9 @@ VIEWS.admin = async () => {
   const tabs = [
     ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['cards', 'Cards'],
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
-    ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['train-emran', 'Train Emran'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
+    ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
-    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
+    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
     ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
   ];
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
@@ -1999,8 +1981,7 @@ VIEWS.admin = async () => {
   const readTab = () => {
     try {
       const q = new URLSearchParams(location.search).get('tab');
-      const clean = /\/admin\/train-emran\/?$/.test(location.pathname) ? 'train-emran'
-        : /\/admin\/emran-brain\/?$/.test(location.pathname) ? 'brain' : '';
+      const clean = /\/admin\/emran-brain\/?$/.test(location.pathname) ? 'brain' : '';
       if (q && tabs.some(([id]) => id === q)) return q;
       if (clean) return clean;
       return sessionStorage.getItem(TAB_KEY) || 'overview';
@@ -2593,8 +2574,9 @@ ADMIN_TABS.engine = async (panel) => {
     const desk = h.desk || {};
     const pool = h.pool || {};
     const cap = Number(h.cap || 0);
+    const uncapped = !(cap > 0);
     const rate = Number(pool.rate || 0);
-    const fill = cap > 0 ? Math.min(100, (rate / cap) * 100) : 0;
+    const fill = uncapped ? 100 : Math.min(100, (rate / cap) * 100);
     const jobs = Object.values(h.jobs || {});
     const last = desk.last_cycle || null;
 
@@ -2636,14 +2618,14 @@ ADMIN_TABS.engine = async (panel) => {
       <div class="card p-4">
         <div class="flex items-start justify-between gap-2">
           <div><div class="label-xs text-blue">Cron · daily</div><h3 class="display mt-1 text-[14px] font-bold">Today's pool rate vs cap</h3></div>
-          <span class="${rate >= cap - 1e-9 && cap > 0 ? 'badge-warn' : 'badge-live'}">${pool.at_cap ? 'at cap' : 'inside cap'}</span>
+          <span class="${uncapped ? 'badge-live' : rate >= cap - 1e-9 ? 'badge-warn' : 'badge-live'}">${uncapped ? 'uncapped · paid in full' : pool.at_cap ? 'at cap' : 'inside cap'}</span>
         </div>
         <div class="mt-2 flex items-end justify-between">
           <div><div class="display text-[24px] font-bold numeric">${pct(rate * 100, 3)}</div><div class="text-[10.5px] text-muted">effective rate paid</div></div>
           <div class="text-right"><div class="display text-[16px] font-bold numeric text-muted">70 / 20 / 10</div><div class="text-[10.5px] text-muted">investors / reserve / ops</div></div>
         </div>
         <div class="mt-2 h-2 w-full overflow-hidden rounded-full bg-line"><div class="h-2 rounded-full" style="width:${fill}%;background:${fill > 99 ? '#f0b429' : '#10b981'}"></div></div>
-        <div class="mt-2 text-[11px] text-muted">${pool.headroom_pct === null ? '' : `${pool.headroom_pct}% headroom`} · raw ${pct(Number(pool.raw_rate || 0) * 100, 2)} · day ${esc(pool.day || '—')}</div>
+        <div class="mt-2 text-[11px] text-muted">${uncapped ? 'No daily cap — the full investor pool is distributed.' : `${pool.headroom_pct}% headroom`} · raw ${pct(Number(pool.raw_rate || 0) * 100, 2)} · day ${esc(pool.day || '—')}</div>
         <div class="mt-2 grid grid-cols-2 gap-2 text-[11px]">
           <div class="rounded-lg bg-page px-2.5 py-1.5">paid <b class="numeric">${fmtUSD(pool.paid)}</b></div>
           <div class="rounded-lg bg-page px-2.5 py-1.5">carried <b class="numeric">${fmtUSD(pool.remainder)}</b></div>
@@ -3445,8 +3427,6 @@ const GUIDE_PAGE_OPTIONS = ['/dashboard', '/deposit', '/withdraw', '/transfer', 
 const GUIDE_BLANK_STEP = () => ({ page: '/dashboard', selector: '', label: '', say: '', fallback: { x: 0.2, y: 0.4, w: 0.6, h: 0.08 } });
 const GUIDE_BLANK = () => ({ flow: '', title: '', intro: '', done: '', keywords: '', steps: [GUIDE_BLANK_STEP()] });
 
-ADMIN_TABS['train-emran'] = async (panel) => renderTrainEmran(panel);
-
 ADMIN_TABS.guides = async (panel) => {
   let flows = [];
   let draft = null;
@@ -3669,7 +3649,7 @@ ADMIN_TABS.brain = async (panel) => {
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div><h2 class="display text-[13.5px] font-bold">Emran Brain Box</h2>
           <p class="mt-1 text-[11px] text-muted">Understanding · Reasoning · Memory · Learning — the same brain answers the web chat and the Telegram bot. The design is untouched.</p></div>
-        <div class="flex gap-1"><a class="btn btn-ghost btn-sm" href="/admin/train-emran">Train Emran</a><button class="btn btn-ghost btn-sm" data-brain-refresh>Refresh</button></div>
+        <button class="btn btn-ghost btn-sm" data-brain-refresh>Refresh</button>
       </div>
       <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         ${stat('Chats', s.chats || 0)}
@@ -4156,7 +4136,7 @@ const TG_FIELDS = {
              <textarea class="field" rows="4" data-p="body" placeholder="Write the announcement investors will read."></textarea>
              <div class="grid gap-2 sm:grid-cols-2">
                <div><label class="field-label mt-2">Button label (optional)</label><input class="field" data-p="buttonLabel" placeholder="Open the app" /></div>
-               <div><label class="field-label mt-2">Button link (optional)</label><input class="field" data-p="buttonUrl" placeholder="https://assetpulse-app.pages.dev" /></div>
+               <div><label class="field-label mt-2">Button link (optional)</label><input class="field" data-p="buttonUrl" placeholder="https://assetpulse-apps.pages.dev" /></div>
              </div>`,
   custom: `<label class="field-label">Message (plain text — the app keeps your line breaks)</label>
            <textarea class="field" rows="7" data-p="text" placeholder="Anything you want to tell the channel."></textarea>`,
@@ -4289,7 +4269,7 @@ ADMIN_TABS.telegram = async (panel) => {
         <textarea class="field" rows="4" data-notice="body" placeholder="Leave this empty and the app writes the post itself.">${esc(c.notice_body || '')}</textarea>
         <div class="mt-2 grid gap-2 sm:grid-cols-2">
           <div><label class="field-label">Button label (optional)</label><input class="field" data-notice="buttonLabel" value="${esc(c.notice_button_label || '')}" placeholder="Open the app" /></div>
-          <div><label class="field-label">Button link (optional)</label><input class="field" data-notice="buttonUrl" value="${esc(c.notice_button_url || '')}" placeholder="https://assetpulse-app.pages.dev" /></div>
+          <div><label class="field-label">Button link (optional)</label><input class="field" data-notice="buttonUrl" value="${esc(c.notice_button_url || '')}" placeholder="https://assetpulse-apps.pages.dev" /></div>
         </div>
         <div class="mt-3 flex flex-wrap gap-2">
           <button class="btn btn-dark btn-sm" data-notice-save>Queue as today's announcement</button>
