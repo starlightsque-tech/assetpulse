@@ -111,17 +111,25 @@ const isQueueable = (path, method) =>
   method !== 'GET' && method !== 'HEAD' && QUEUEABLE.some((re) => re.test(path));
 
 function isQuotaFailure(status, text) {
-  if (status === 429 || status === 502 || status === 503 || status === 504 || status >= 500) return true;
-  const t = (text || '').toLowerCase();
-  return (
-    t.includes('d1_') ||
-    t.includes('exceeded') ||
-    t.includes('quota') ||
-    t.includes('too many requests') ||
-    t.includes('database is locked') ||
-    t.includes('error code: 1015') ||
-    t.includes('worker exceeded resource limits')
-  );
+  /* A successful response is usable whatever its payload mentions: cron health,
+     for example, quotes past D1 errors in its detail strings. */
+  if (status >= 200 && status < 400) return false;
+  const t = String(text || '');
+  const re = /exceeded d1'?s free tier|daily row (read|write) limit|d1_error|too many (rows|requests)|database is locked/i;
+  if (status === 429) return true;
+  if (status >= 500) {
+    /* If the origin answered with JSON it is the app talking (e.g. cron health
+       returns 503 when a job is stale) — only its own error field can mean D1.
+       A non-JSON 5xx is an edge/origin failure page: fall back. */
+    try {
+      const j = JSON.parse(t);
+      const msg = String((j && (j.error || j.message)) || '');
+      return re.test(msg);
+    } catch (_) {
+      return true;
+    }
+  }
+  return re.test(t);
 }
 
 async function sha256(str) {

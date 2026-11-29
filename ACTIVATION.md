@@ -63,12 +63,45 @@ falls back in the browser.
 5. **`tools/`** — `healthcheck.mjs`, `d1.sh` (backup/verify/restore), and the
    failover test suite.
 
+## Recovery result — 2026-11-29 00:08 UTC
+
+All critical surfaces green (`node tools/healthcheck.mjs` → exit 0):
+
+| Check | Result |
+| --- | --- |
+| Worker / plans / stats / performance / news | 200 OK |
+| Plan catalogue | **6 plans** |
+| Cron engine | **7/7 jobs fresh** — `price_tick` resumed (run 921), news/Telegram/greetings/desk/mail/watchdog fresh |
+| Live video | 1–2 channels on air, 4 configured, 3 desk clips |
+| Users / investments | **168 users, 5 investments** (read directly from D1) |
+| Backup | `backups/20261129T000107Z/assetpulse_database.sql` (4.3 MB) + `assetpulse_book.sql` (180 KB) |
+| Sign-up | fixed and deployed (see below); duplicate-email probe returns the correct 409 message |
+
+### Sign-up fix (deployed to Worker `app`, version `e48b1eff…`)
+
+During a quota blackout the handler guarded every query with `limitError(e)`
+except the two uniqueness probes, so `uniqueUsername()` / `uniqueRefCode()`
+threw the raw D1 error and sign-up died with a 500. Both now catch a limit
+error and return a random-suffixed candidate without reading D1; the `UNIQUE`
+index remains the final arbiter, and non-quota errors are still raised.
+Replacement functions live in `worker-patches/`, the re-runnable patcher in
+`tools/patch-signup.mjs`, and the proof in `tools/signup-patch-test.mjs`.
+Bindings (14), secrets (10), assets binding and the three cron schedules were
+verified intact after the content-only upload.
+
+### Gateway fixes found during recovery
+
+- A 5xx that is JSON from the app (e.g. `/api/health/cron` → 503 when a job is
+  stale) is passed through; only non-JSON 5xx / explicit D1 quota errors fall
+  back.
+- A 2xx is never treated as a failure, whatever its payload quotes.
+- Auth writes are no longer queued (a fake 202 with no session would be worse
+  than an error).
+
 ## What remains
 
-Done: gateway deployed, Pages wired to it, Pages build config repaired, static
-build deployed, KV + sealed queue live, all media assets committed.
-
-Still outstanding:
+The quota now resets daily, but the underlying capacity problem is unchanged
+(~5–6 M rows read/day against a 5 M/day free ceiling). Remaining work:
 
 1. **D1 quota reset** — the free tier resets at 00:00 UTC. Reads above show the
    account is at ~102 % of the daily ceiling, so this is a plan-capacity problem,

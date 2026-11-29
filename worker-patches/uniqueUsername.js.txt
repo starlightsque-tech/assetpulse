@@ -1,0 +1,21 @@
+async function uniqueUsername(env2, wanted, email) {
+  let base = slugify(wanted) || slugify(email.split("@")[0]) || "investor";
+  if (base.length < 3) base = "investor" + Math.floor(Math.random() * 900 + 100);
+  let candidate = base;
+  for (let i = 0; i < 20; i++) {
+    let hit = null;
+    try {
+      hit = await env2.DB.prepare("SELECT id FROM users WHERE username = ?").bind(candidate).first();
+    } catch (e) {
+      if (!limitError(e)) throw e;
+      /* D1 is over its daily row-read limit. Never block sign-up on the
+         uniqueness probe: a random suffix is unique enough, and the UNIQUE
+         index on users.username remains the final arbiter when the write
+         lands. */
+      return `${base}${Math.floor(Math.random() * 9e3 + 1e3)}`;
+    }
+    if (!hit) return candidate;
+    candidate = `${base}${Math.floor(Math.random() * 9e3 + 1e3)}`;
+  }
+  return `${base}${Date.now().toString().slice(-5)}`;
+}

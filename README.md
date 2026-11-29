@@ -32,6 +32,15 @@ calls need the deployed backend.
 
 ## Deploy notes
 
-Pages serves the static app and proxies `/api/*` to the Worker. Set
-`FAILOVER_UPSTREAM` in the Pages project to route `/api/*` through the failover
-gateway; unset, the proxy behaves exactly as before.
+Pages serves the static app and proxies `/api/*` through the failover gateway
+(`FAILOVER_UPSTREAM`), then to the Worker. Unset, the proxy behaves as before.
+
+Pages' GitHub auto-build currently fails at `clone_repo`, so releases are
+published by direct upload:
+
+```bash
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... tools/deploy-pages.sh
+```
+
+The backend Worker source is not in this repository; patches applied to it are
+documented in `worker-patches/` and applied with `tools/patch-signup.mjs`.

@@ -1,0 +1,19 @@
+async function uniqueRefCode(env2, username) {
+  let code = (username || "ap").toUpperCase().slice(0, 10).replace(/[^A-Z0-9]/g, "") || "AP";
+  let candidate = code;
+  for (let i = 0; i < 20; i++) {
+    let hit = null;
+    try {
+      hit = await env2.DB.prepare("SELECT id FROM users WHERE referral_code = ?").bind(candidate).first();
+    } catch (e) {
+      if (!limitError(e)) throw e;
+      /* Same reason as uniqueUsername: a referral code collision is recoverable
+         (the column is unique but the random suffix keeps it practically
+         impossible), a failed sign-up is not. */
+      return `${code}${Math.floor(Math.random() * 900 + 100)}`;
+    }
+    if (!hit) return candidate;
+    candidate = `${code}${Math.floor(Math.random() * 900 + 100)}`;
+  }
+  return `${code}${Date.now().toString().slice(-4)}`;
+}
