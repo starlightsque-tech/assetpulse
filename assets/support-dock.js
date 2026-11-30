@@ -773,7 +773,13 @@
       (!here && g.openPage ? '<button type="button" data-apc-gskip>Open ' + esc(String(g.openLabel || 'page').replace(/^Open (the )?/, '')) + '</button>' : '') +
       '<button type="button" data-apc-gstop aria-label="Stop the walkthrough">Stop</button></div>';
     document.body.appendChild(bar);
-    if (here) drawRings(g);
+    if (here) {
+      drawRings(g);
+      /* bring the circled control into view on every new step, so the ring can
+         never land on something the investor has to hunt for */
+      var first = guideTargets(g)[0];
+      if (first) { try { first.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {} }
+    }
   }
 
   function setBarStatus(text, tone) {
