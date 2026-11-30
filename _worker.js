@@ -341,7 +341,7 @@ async function pkRoutes(request, env, url) {
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
       timeout: 60000,
       attestation: 'none',
-      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
       excludeCredentials: (existing || []).map((c) => ({ type: 'public-key', id: c.credential_id, transports: ['internal'] })),
     });
   }

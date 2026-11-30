@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent } from './app.js?v=46';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=46';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1011,6 +1011,17 @@ export async function settings() {
     </div>
 
     <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">Fingerprint / passkey sign-in</h2>
+          <p class="mt-0.5 text-[10.5px] text-muted">Sign in with your fingerprint, face or device PIN — no password to type.</p>
+        </div>
+        <button class="btn btn-dark btn-sm" data-passkey-add>Add this device</button>
+      </div>
+      <div class="mt-2 space-y-1.5" data-passkey-list><p class="text-[11px] text-muted">Checking this account…</p></div>
+    </div>
+
+    <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Danger zone</h2>
       <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-page p-3">
         <div><div class="text-[11.5px] font-semibold">Deactivate account</div><div class="text-[10.5px] text-muted">Freeze your account. Signing in again reactivates it.</div></div>
@@ -1088,6 +1099,85 @@ export async function settings() {
       settings();
     } catch (err) { toast(err.message, 'err'); }
   };
+
+  /* ---------------------------------------------- fingerprint / passkey ---
+     Registering this device stores a credential the login page can use with
+     the ordinary session cookie. The list below shows what is registered. */
+  const pkList = $('[data-passkey-list]');
+  const paint = async () => {
+    if (!pkList) return;
+    let supported = true;
+    try {
+      if (window.PublicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable) {
+        supported = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+      } else supported = false;
+    } catch (_) { supported = false; }
+    try {
+      const r = await api('/api/passkey/list');
+      const rows = r.passkeys || [];
+      pkList.innerHTML = (rows.length
+        ? rows.map((k) => `<div class="flex items-center justify-between gap-2 rounded-lg bg-page px-3 py-2">
+            <div><div class="text-[11.5px] font-semibold">${esc(k.label || 'Passkey')}</div>
+            <div class="text-[10px] text-muted">added ${dateShort(k.created_at)}${k.last_used_at ? ' · last used ' + dateShort(k.last_used_at) : ''}</div></div>
+            <button class="btn btn-ghost btn-sm" data-passkey-remove="${k.id}">Remove</button></div>`).join('')
+        : '<p class="text-[11px] text-muted">No fingerprint on this account yet. Tap “Add this device”.</p>')
+        + (supported ? '' : '<p class="mt-1 text-[10.5px] text-[#b26a00]">This browser did not report a built-in fingerprint reader. On a phone, open Assetpulse in Chrome/Safari; on a laptop with Windows Hello or Touch ID it works directly.</p>');
+    } catch (err) {
+      pkList.innerHTML = `<p class="text-[11px] text-[#b91c1c]">Could not read this account’s passkeys — ${esc(err.message || 'try again')}.</p>`;
+    }
+  };
+  paint();
+
+  const addBtn = $('[data-passkey-add]');
+  if (addBtn) addBtn.onclick = async () => {
+    const label0 = addBtn.textContent;
+    if (!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create)) {
+      return toast('This browser cannot create a passkey. Use Chrome on Android or Safari on iPhone.', 'err');
+    }
+    addBtn.disabled = true;
+    addBtn.textContent = 'Waiting for your fingerprint…';
+    try {
+      const o = await api('/api/passkey/register/options');
+      const cred = await navigator.credentials.create({ publicKey: {
+        challenge: b64uDec(o.challenge),
+        rp: o.rp,
+        user: { id: b64uDec(o.user.id), name: o.user.name, displayName: o.user.displayName },
+        pubKeyCredParams: o.pubKeyCredParams,
+        timeout: o.timeout || 60000,
+        attestation: o.attestation || 'none',
+        authenticatorSelection: o.authenticatorSelection,
+        excludeCredentials: (o.excludeCredentials || []).map((c) => ({ type: 'public-key', id: b64uDec(c.id), transports: c.transports })),
+      } });
+      if (!cred) throw new Error('No passkey was created.');
+      const device = /Android/i.test(navigator.userAgent) ? 'Android phone'
+        : /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone / iPad'
+        : /Macintosh/i.test(navigator.userAgent) ? 'This Mac' : 'This device';
+      await api('/api/passkey/register', { method: 'POST', body: JSON.stringify({ credential: {
+        id: cred.id, rawId: b64uEnc(cred.rawId), type: cred.type, label: device,
+        response: { clientDataJSON: b64uEnc(cred.response.clientDataJSON), attestationObject: b64uEnc(cred.response.attestationObject) },
+      } }) });
+      toast('Fingerprint added — sign in with it from now on.');
+      paint();
+    } catch (err) {
+      const name = (err && err.name) || '';
+      const msg = name === 'NotAllowedError' ? 'Fingerprint setup was cancelled or timed out. Try again and approve the prompt.'
+        : name === 'InvalidStateError' ? 'This device is already registered on your account.'
+        : name === 'SecurityError' ? 'The browser blocked the fingerprint prompt on this address.'
+        : (err && err.message) || 'Could not add a fingerprint.';
+      toast(msg, 'err');
+    } finally {
+      addBtn.disabled = false;
+      addBtn.textContent = label0;
+    }
+  };
+
+  if (pkList) pkList.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-passkey-remove]');
+    if (!b) return;
+    b.disabled = true;
+    try { await api('/api/passkey/remove', { method: 'POST', body: JSON.stringify({ id: +b.dataset.passkeyRemove }) }); toast('Fingerprint removed.'); paint(); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; }
+  });
 }
 
 /* ============================================================== STOCKS */
