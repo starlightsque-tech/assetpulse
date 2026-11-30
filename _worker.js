@@ -26,6 +26,72 @@ const UPSTREAM = 'https://app.assetpulse.workers.dev';
 const CYCLE_KEEPER = 'https://ap-cycle.assetpulse.workers.dev/run';
 let lastCyclePing = 0;
 
+/* Crypto wire — newsdata.io, read at the edge with a ten-minute memory cache so
+   the free tier (200 credits/day) is never touched by page refreshes. This sits
+   behind the Worker's own cached wire: if the Worker's key is exhausted or its
+   cache is cold, the newsroom still has live crypto headlines. */
+const NEWS_TTL = 10 * 60 * 1000;
+let newsCache = { at: 0, data: null };
+
+function newsJson(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=60' },
+  });
+}
+
+async function cryptoWire(env) {
+  if (newsCache.data && Date.now() - newsCache.at < NEWS_TTL) return newsJson(newsCache.data);
+  const key = (env && env.NEWSDATA) || '';
+  if (!key) return newsJson({ ok: false, error: 'newsdata_not_configured' }, 503);
+  const u = new URL('https://newsdata.io/api/1/crypto');
+  u.searchParams.set('apikey', key);
+  u.searchParams.set('q', 'crypto');
+  u.searchParams.set('language', 'en');
+  let j = null;
+  try {
+    const r = await fetch(u.toString(), { headers: { accept: 'application/json' } });
+    j = await r.json();
+  } catch (_) {
+    return newsJson({ ok: false, error: 'wire_unreachable', articles: [] }, 502);
+  }
+  if (!j || j.status !== 'success' || !Array.isArray(j.results)) {
+    return newsJson({ ok: false, error: (j && (j.message || j.status)) || 'wire_empty', articles: [] }, 200);
+  }
+  const articles = j.results.slice(0, 24).map((a) => {
+    const ms = Date.parse(String(a.pubDate || '').replace(' ', 'T') + 'Z') || Date.now();
+    return {
+      id: a.article_id || a.link,
+      title: a.title || '',
+      description: a.description || '',
+      link: a.link || '',
+      image: a.image_url || null,
+      source: a.source_name || a.source_id || 'newsdata.io',
+      published_at: String(a.pubDate || '').replace('T', ' ').slice(0, 19),
+      published_ms: ms,
+      sentiment: a.sentiment || null,
+    };
+  }).filter((a) => a.title && a.link);
+  const pos = articles.filter((a) => a.sentiment === 'positive').length;
+  const neg = articles.filter((a) => a.sentiment === 'negative').length;
+  const neu = articles.length - pos - neg;
+  const pct = (n) => (articles.length ? Math.round((n / articles.length) * 100) : 0);
+  const data = {
+    ok: true,
+    updated_at: new Date().toISOString(),
+    source: 'newsdata.io',
+    articles,
+    insights: {
+      total: articles.length,
+      tone: pos > neg ? 'constructive' : neg > pos ? 'cautious' : 'mixed',
+      positive: pct(pos), neutral: pct(neu), negative: pct(neg),
+      top_coins: [],
+    },
+  };
+  newsCache = { at: Date.now(), data };
+  return newsJson(data);
+}
+
 /* Profile pictures live in D1, but a signed-in session carries a snapshot of
    the account taken at sign-in, so a picture uploaded afterwards never appeared
    in the app. /api/me is answered from that snapshot; this puts the CURRENT
@@ -51,6 +117,401 @@ async function withLiveAvatar(request, response, env) {
   }
   if (!hit.v || data.user.avatar === hit.v) return response;
   data.user.avatar = hit.v;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.set('content-type', 'application/json; charset=utf-8');
+  return new Response(JSON.stringify(data), { status: response.status, headers });
+}
+
+/* ---------------------------------------------------------------------------
+   Passkeys (WebAuthn) — register in Settings, sign in with a fingerprint /
+   face / device PIN from the login page. The session it creates is the same
+   `ap_session` cookie the app already uses, so nothing else changes.
+   Only ES256 (P-256) authenticators are accepted, which is what Windows Hello,
+   Touch ID, Android and iCloud Keychain all provide.
+--------------------------------------------------------------------------- */
+
+const PK_RP_NAME = 'Assetpulse';
+const PK_CHALLENGE_TTL = 5 * 60;           /* seconds */
+const te = new TextEncoder();
+
+const b64u = {
+  enc(buf) {
+    const b = new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < b.length; i += 1) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  },
+  dec(str) {
+    let s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+    return out;
+  },
+};
+
+function pkJson(obj, status = 200, extra = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra },
+  });
+}
+
+async function sha256(buf) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+}
+
+function sameBytes(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+/* Minimal CBOR reader — enough for an attestation object and a COSE key. */
+function cborDecode(buf, offset = 0) {
+  const b = new Uint8Array(buf);
+  const readLen = (info, pos) => {
+    if (info < 24) return [info, pos];
+    if (info === 24) return [b[pos], pos + 1];
+    if (info === 25) return [(b[pos] << 8) | b[pos + 1], pos + 2];
+    if (info === 26) return [((b[pos] << 24) >>> 0) + (b[pos + 1] << 16) + (b[pos + 2] << 8) + b[pos + 3], pos + 4];
+    if (info === 27) return [Number((BigInt(b[pos]) << 56n) | (BigInt(b[pos + 1]) << 48n) | (BigInt(b[pos + 2]) << 40n) | (BigInt(b[pos + 3]) << 32n) | BigInt((b[pos + 4] << 24) >>> 0) + BigInt((b[pos + 5] << 16) | (b[pos + 6] << 8) | b[pos + 7])), pos + 8];
+    return [0, pos];
+  };
+  const major = b[offset] >> 5;
+  const info = b[offset] & 31;
+  let [len, pos] = readLen(info, offset + 1);
+  if (major === 0) return [len, pos];
+  if (major === 1) return [-1 - len, pos];
+  if (major === 2) return [b.slice(pos, pos + len), pos + len];
+  if (major === 3) return [new TextDecoder().decode(b.slice(pos, pos + len)), pos + len];
+  if (major === 4) {
+    const arr = [];
+    for (let i = 0; i < len; i += 1) { const [v, p] = cborDecode(b, pos); arr.push(v); pos = p; }
+    return [arr, pos];
+  }
+  if (major === 5) {
+    const map = {};
+    for (let i = 0; i < len; i += 1) {
+      const [k, p1] = cborDecode(b, pos);
+      const [v, p2] = cborDecode(b, p1);
+      map[String(k)] = v;
+      pos = p2;
+    }
+    return [map, pos];
+  }
+  if (major === 6) { const [, p] = cborDecode(b, pos); return cborDecode(b, p); }
+  if (major === 7) return [null, pos];
+  throw new Error('cbor');
+}
+
+function parseAuthData(buf) {
+  const b = new Uint8Array(buf);
+  const rpIdHash = b.slice(0, 32);
+  const flags = b[32];
+  const signCount = (b[33] << 24) | (b[34] << 16) | (b[35] << 8) | b[36];
+  let credentialId = null;
+  let cose = null;
+  if (flags & 0x40) {
+    const credIdLen = (b[53] << 8) | b[54];
+    credentialId = b.slice(55, 55 + credIdLen);
+    const coseStart = 55 + credIdLen;
+    cose = cborDecode(b, coseStart)[0];
+  }
+  return { rpIdHash, flags, signCount, credentialId, cose };
+}
+
+function coseToJwk(cose) {
+  const kty = Number(cose['1']);
+  const crv = Number(cose['-1']);
+  const alg = Number(cose['3']);
+  if (kty !== 2 || crv !== 1 || alg !== -7) return null;
+  const x = cose['-2'], y = cose['-3'];
+  if (!x || !y) return null;
+  return { kty: 'EC', crv: 'P-256', x: b64u.enc(x), y: b64u.enc(y), ext: true };
+}
+
+function derToRaw(der) {
+  const b = new Uint8Array(der);
+  let i = 0;
+  if (b[i++] !== 0x30) throw new Error('sig');
+  let len = b[i++];
+  if (len & 0x80) { const n = len & 0x7f; len = 0; for (let k = 0; k < n; k += 1) len = (len << 8) | b[i++]; }
+  if (b[i++] !== 0x02) throw new Error('sig');
+  const rlen = b[i++];
+  const r = b.slice(i, i + rlen); i += rlen;
+  if (b[i++] !== 0x02) throw new Error('sig');
+  const slen = b[i++];
+  const s = b.slice(i, i + slen);
+  const pad = (v) => {
+    let out = v;
+    while (out.length > 32 && out[0] === 0) out = out.slice(1);
+    if (out.length === 32) return out;
+    const p = new Uint8Array(32);
+    p.set(out, 32 - out.length);
+    return p;
+  };
+  const raw = new Uint8Array(64);
+  raw.set(pad(r), 0);
+  raw.set(pad(s), 32);
+  return raw;
+}
+
+async function pkEnsure(env) {
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkeys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      credential_id TEXT NOT NULL UNIQUE,
+      public_key TEXT NOT NULL,
+      counter INTEGER NOT NULL DEFAULT 0,
+      transports TEXT,
+      label TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_used_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_challenges (
+      challenge TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      user_id INTEGER,
+      expires_at TEXT NOT NULL
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(user_id)'),
+  ]);
+}
+
+async function pkStoreChallenge(env, kind, userId) {
+  const ch = b64u.enc(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.prepare(
+    `INSERT INTO passkey_challenges (challenge, kind, user_id, expires_at)
+     VALUES (?, ?, ?, datetime('now', '+${PK_CHALLENGE_TTL} seconds'))`,
+  ).bind(ch, kind, userId || null).run();
+  try { await env.DB.prepare(`DELETE FROM passkey_challenges WHERE expires_at < datetime('now')`).run(); } catch (_) {}
+  return ch;
+}
+
+async function pkTakeChallenge(env, challenge, kind, userId) {
+  const row = await env.DB.prepare(
+    `SELECT challenge, kind, user_id FROM passkey_challenges
+      WHERE challenge = ? AND kind = ? AND expires_at > datetime('now')`,
+  ).bind(String(challenge || ''), kind).first();
+  if (!row) return false;
+  if (kind === 'register' && Number(row.user_id) !== Number(userId)) return false;
+  await env.DB.prepare('DELETE FROM passkey_challenges WHERE challenge = ?').bind(row.challenge).run();
+  return true;
+}
+
+async function pkUserFromCookie(request, env) {
+  try {
+    const res = await fetch(UPSTREAM + '/api/me', { headers: { cookie: request.headers.get('cookie') || '' } });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j && j.user && j.user.id ? j.user : null;
+  } catch (_) { return null; }
+}
+
+async function pkSession(env, userId, user) {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const token = b64u.enc(bytes);
+  await env.DB.prepare(
+    `INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+14 days'))`,
+  ).bind(token, userId).run();
+  const cookie = `ap_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${14 * 86400}`;
+  return { token, cookie };
+}
+
+async function pkRoutes(request, env, url) {
+  const origin = url.origin;
+  const host = url.hostname;
+
+  if (url.pathname === '/api/passkey/register/options' && request.method === 'GET') {
+    const user = await pkUserFromCookie(request, env);
+    if (!user) return pkJson({ ok: false, error: 'Please sign in again.' }, 401);
+    await pkEnsure(env);
+    const { results: existing } = await env.DB.prepare('SELECT credential_id, label FROM passkeys WHERE user_id = ?').bind(user.id).all();
+    const challenge = await pkStoreChallenge(env, 'register', user.id);
+    return pkJson({
+      ok: true,
+      challenge,
+      rp: { id: host, name: PK_RP_NAME },
+      user: { id: b64u.enc(te.encode(String(user.id))), name: user.email || user.username || String(user.id), displayName: user.fullName || user.username || 'Assetpulse investor' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      timeout: 60000,
+      attestation: 'none',
+      authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      excludeCredentials: (existing || []).map((c) => ({ type: 'public-key', id: c.credential_id, transports: ['internal'] })),
+    });
+  }
+
+  if (url.pathname === '/api/passkey/register' && request.method === 'POST') {
+    const user = await pkUserFromCookie(request, env);
+    if (!user) return pkJson({ ok: false, error: 'Please sign in again.' }, 401);
+    await pkEnsure(env);
+    let body;
+    try { body = await request.json(); } catch (_) { return pkJson({ ok: false, error: 'Bad request.' }, 400); }
+    const cred = body && body.credential;
+    if (!cred || !cred.response) return pkJson({ ok: false, error: 'No passkey was returned.' }, 400);
+    let clientData;
+    try { clientData = JSON.parse(new TextDecoder().decode(b64u.dec(cred.response.clientDataJSON))); }
+    catch (_) { return pkJson({ ok: false, error: 'Could not read the passkey response.' }, 400); }
+    if (clientData.type !== 'webauthn.create') return pkJson({ ok: false, error: 'Wrong passkey ceremony.' }, 400);
+    if (clientData.origin !== origin) return pkJson({ ok: false, error: 'Passkey origin mismatch.' }, 400);
+    if (!(await pkTakeChallenge(env, clientData.challenge, 'register', user.id))) {
+      return pkJson({ ok: false, error: 'This passkey request expired — try again.' }, 400);
+    }
+    let att;
+    try { att = cborDecode(b64u.dec(cred.response.attestationObject))[0]; }
+    catch (_) { return pkJson({ ok: false, error: 'Could not read the attestation.' }, 400); }
+    const auth = parseAuthData(att.authData);
+    if (!auth.credentialId || !auth.cose) return pkJson({ ok: false, error: 'That authenticator did not send a credential.' }, 400);
+    const rpHash = await sha256(te.encode(host));
+    if (!sameBytes(auth.rpIdHash, rpHash)) return pkJson({ ok: false, error: 'This passkey belongs to another site.' }, 400);
+    const jwk = coseToJwk(auth.cose);
+    if (!jwk) return pkJson({ ok: false, error: 'Only fingerprint / face / device-PIN passkeys are supported.' }, 400);
+    const credId = b64u.enc(auth.credentialId);
+    try {
+      await env.DB.prepare(
+        `INSERT INTO passkeys (user_id, credential_id, public_key, counter, label)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(credential_id) DO UPDATE SET user_id = excluded.user_id, public_key = excluded.public_key`,
+      ).bind(user.id, credId, JSON.stringify(jwk), auth.signCount || 0, String(cred.label || 'This device').slice(0, 60)).run();
+    } catch (e) {
+      return pkJson({ ok: false, error: 'Could not save that passkey.' }, 500);
+    }
+    return pkJson({ ok: true, message: 'Passkey added — you can sign in with your fingerprint from now on.' });
+  }
+
+  if (url.pathname === '/api/passkey/login/options' && request.method === 'GET') {
+    await pkEnsure(env);
+    const challenge = await pkStoreChallenge(env, 'login', null);
+    return pkJson({
+      ok: true,
+      challenge,
+      rpId: host,
+      timeout: 60000,
+      userVerification: 'required',
+      allowCredentials: [],
+    });
+  }
+
+  if (url.pathname === '/api/passkey/login' && request.method === 'POST') {
+    await pkEnsure(env);
+    let body;
+    try { body = await request.json(); } catch (_) { return pkJson({ ok: false, error: 'Bad request.' }, 400); }
+    const cred = body && body.credential;
+    if (!cred || !cred.rawId) return pkJson({ ok: false, error: 'No passkey was returned.' }, 400);
+    const credId = String(cred.rawId);
+    const row = await env.DB.prepare('SELECT * FROM passkeys WHERE credential_id = ?').bind(credId).first();
+    if (!row) return pkJson({ ok: false, error: 'This device is not registered. Add a passkey in Settings first.' }, 404);
+    let clientData;
+    try { clientData = JSON.parse(new TextDecoder().decode(b64u.dec(cred.response.clientDataJSON))); }
+    catch (_) { return pkJson({ ok: false, error: 'Could not read the passkey response.' }, 400); }
+    if (clientData.type !== 'webauthn.get') return pkJson({ ok: false, error: 'Wrong passkey ceremony.' }, 400);
+    if (clientData.origin !== origin) return pkJson({ ok: false, error: 'Passkey origin mismatch.' }, 400);
+    if (!(await pkTakeChallenge(env, clientData.challenge, 'login', null))) {
+      return pkJson({ ok: false, error: 'This sign-in request expired — try again.' }, 400);
+    }
+    const authBuf = b64u.dec(cred.response.authenticatorData);
+    const auth = parseAuthData(authBuf);
+    const rpHash = await sha256(te.encode(host));
+    if (!sameBytes(auth.rpIdHash, rpHash)) return pkJson({ ok: false, error: 'This passkey belongs to another site.' }, 400);
+    const signed = new Uint8Array(authBuf.length + 32);
+    signed.set(new Uint8Array(authBuf), 0);
+    signed.set(await sha256(b64u.dec(cred.response.clientDataJSON)), authBuf.length);
+    let ok = false;
+    try {
+      const jwk = JSON.parse(row.public_key);
+      const key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      ok = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(b64u.dec(cred.response.signature)), signed);
+    } catch (_) { ok = false; }
+    if (!ok) return pkJson({ ok: false, error: 'That passkey did not verify. Try again or use your password.' }, 401);
+
+    const user = await env.DB.prepare('SELECT id, email, username, full_name, status FROM users WHERE id = ?').bind(row.user_id).first();
+    if (!user) return pkJson({ ok: false, error: 'Account not found.' }, 404);
+    if (user.status === 'disabled') return pkJson({ ok: false, error: 'This account is disabled. Contact support.' }, 403);
+
+    const { cookie } = await pkSession(env, user.id, user);
+    try {
+      await env.DB.prepare(
+        `UPDATE passkeys SET counter = ?, last_used_at = datetime('now') WHERE id = ?`,
+      ).bind(Math.max(Number(row.counter) || 0, auth.signCount || 0), row.id).run();
+    } catch (_) {}
+
+    return pkJson({ ok: true, redirect: '/dashboard', user: { id: user.id, username: user.username } }, 200, { 'set-cookie': cookie });
+  }
+
+  if (url.pathname === '/api/passkey/list' && request.method === 'GET') {
+    const user = await pkUserFromCookie(request, env);
+    if (!user) return pkJson({ ok: false, error: 'Please sign in again.' }, 401);
+    await pkEnsure(env);
+    const { results } = await env.DB.prepare(
+      'SELECT id, label, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY id DESC',
+    ).bind(user.id).all();
+    return pkJson({ ok: true, passkeys: results || [] });
+  }
+
+  if (url.pathname === '/api/passkey/remove' && request.method === 'POST') {
+    const user = await pkUserFromCookie(request, env);
+    if (!user) return pkJson({ ok: false, error: 'Please sign in again.' }, 401);
+    let body;
+    try { body = await request.json(); } catch (_) { return pkJson({ ok: false, error: 'Bad request.' }, 400); }
+    await pkEnsure(env);
+    await env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(Number(body.id) || 0, user.id).run();
+    return pkJson({ ok: true, message: 'Passkey removed.' });
+  }
+
+  return null;
+}
+
+/* Profile pictures on the lists that name people — the support inbox, the
+   referral network and the admin console. One indexed lookup per list, cached
+   for a minute, so a list of 200 users costs a single read. */
+const avatarListCache = new Map();
+const AVATAR_LISTS = {
+  '/api/referrals': ['referrals', 'user_id'],
+  '/api/admin/users': ['users', 'id'],
+  '/api/admin/chat': ['threads', 'user_id'],
+};
+
+async function avatarsFor(env, ids) {
+  const now = Date.now();
+  const out = {};
+  const need = [];
+  ids.forEach((raw) => {
+    const id = Number(raw) || 0;
+    if (!id) return;
+    const hit = avatarListCache.get(id);
+    if (hit && now - hit.at < 60000) { if (hit.v) out[id] = hit.v; }
+    else need.push(id);
+  });
+  if (need.length && env && env.DB) {
+    const uniq = [...new Set(need)].slice(0, 300);
+    try {
+      const q = uniq.map(() => '?').join(',');
+      const { results } = await env.DB.prepare(`SELECT id, avatar FROM users WHERE id IN (${q})`).bind(...uniq).all();
+      const found = {};
+      (results || []).forEach((r) => { found[r.id] = r.avatar || null; });
+      uniq.forEach((id) => {
+        avatarListCache.set(id, { v: found[id] || null, at: now });
+        if (found[id]) out[id] = found[id];
+      });
+    } catch (_) {}
+  }
+  return out;
+}
+
+async function withUserAvatars(response, env, listKey, idField) {
+  if (!response || response.status !== 200) return response;
+  let data;
+  try { data = await response.clone().json(); } catch (_) { return response; }
+  const list = data && data[listKey];
+  if (!Array.isArray(list) || !list.length) return response;
+  const map = await avatarsFor(env, list.map((x) => x && x[idField]));
+  if (!Object.keys(map).length) return response;
+  list.forEach((x) => { const a = x && map[Number(x[idField])]; if (a) x.avatar = a; });
   const headers = new Headers(response.headers);
   headers.delete('content-length');
   headers.set('content-type', 'application/json; charset=utf-8');
@@ -106,10 +567,19 @@ export default {
       pokeCycleKeeper(env, ctx);
       return withLiveAvatar(request, await proxy(request, url, env), env);
     }
+    if (url.pathname === '/api/news/crypto' && request.method === 'GET') return cryptoWire(env);
+    if (url.pathname.startsWith('/api/passkey/')) {
+      const r = await pkRoutes(request, env, url);
+      if (r) return r;
+    }
     if (url.pathname === '/api/profile' && request.method === 'POST') {
       const res = await proxy(request, url, env);
       if (res.ok) avatarCache.clear();
       return res;
+    }
+    const avatarList = AVATAR_LISTS[url.pathname];
+    if (avatarList && request.method === 'GET') {
+      return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
     }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     if (url.pathname === '/tawk.js') return proxy(request, url, env);

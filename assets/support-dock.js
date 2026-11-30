@@ -51,6 +51,18 @@
       .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
       .replace(/\n/g, '<br>');
   };
+  /* a small picture for anyone the console lists — the photo they uploaded, or
+     their initials when they have not added one */
+  var avatarChip = function (u, px) {
+    var size = px || 30;
+    var name = String((u && (u.full_name || u.username || u.email)) || 'A').trim();
+    var initials = name.slice(0, 2).toUpperCase();
+    var style = 'width:' + size + 'px;height:' + size + 'px;min-width:' + size + 'px';
+    if (u && u.avatar) {
+      return '<img src="' + esc(u.avatar) + '" alt="" loading="lazy" class="apc-avatar" style="' + style + '" />';
+    }
+    return '<span class="apc-avatar apc-avatar-txt" style="' + style + ';font-size:' + Math.max(9, Math.round(size / 2.6)) + 'px">' + esc(initials) + '</span>';
+  };
   var path = function () { return location.pathname.replace(/\/+$/, '') || '/'; };
   var store = {
     get: function (k, d) { try { var v = sessionStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
@@ -202,6 +214,10 @@
     var shot = shotHtml(meta);
     var label = m.role === 'support' ? 'Emran · Assetpulse support' : m.role === 'admin' ? 'Support team' : '';
     var head = label ? '<div class="apc-who">' + label + '</div>' : '';
+    /* the person on the other side of a live case: their photo, when we have it */
+    if (m.role === 'support' && state.thread && state.thread.avatar && state.thread.user_id) {
+      head = '<div class="apc-who apc-who-user">' + avatarChip(state.thread, 22) + '<span>' + esc(state.thread.full_name || state.thread.username || 'Investor') + '</span></div>';
+    }
     var stepChip = meta.flow && meta.step
       ? '<div class="apc-step">' + esc(meta.flowTitle || meta.flow) + ' · step ' + meta.step + (meta.total ? ' of ' + meta.total : '') + '</div>'
       : '';
@@ -308,6 +324,11 @@
       '.apc-mini{display:inline-block;border:1px solid #cfd8e6;background:#fff;color:#1a6def;border-radius:8px;padding:4px 9px;font:600 10.5px Inter,sans-serif;text-decoration:none;cursor:pointer}',
       '.apc-mini:hover{background:#f2f7ff}',
       '.apc-guide-card{font-size:11.5px}',
+      '.apc-avatar{border-radius:99px;object-fit:cover;background:#eef2f8;display:block}',
+      '.apc-avatar-txt{display:grid;place-items:center;color:#41556f;font-weight:700}',
+      '.apc-thread-top{display:flex;align-items:center;gap:7px}',
+      '.apc-thread-main{min-width:0;flex:1}',
+      '.apc-who-user{display:flex;align-items:center;gap:5px}',
       '.apc-threads{display:flex;flex-direction:column;gap:6px}',
       '.apc-thread{display:block;width:100%;text-align:left;border:1px solid var(--apc-line);background:#fff;border-radius:11px;padding:8px 9px;cursor:pointer}',
       '.apc-thread b{font-size:11.5px;display:block}',
@@ -1288,6 +1309,7 @@
     var head = '';
     if (admin && state.tab === 'thread') {
       head = '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><button type="button" class="apc-mini" data-apc-back>← Inbox</button>' +
+        avatarChip(state.thread || {}, 26) +
         '<span style="font-size:10.5px;color:#64748b">' + esc(state.thread ? (state.thread.full_name || state.thread.email || '') : '') + '</span></div>';
     }
     var operator = admin && state.tab === 'thread';
@@ -1335,8 +1357,9 @@
     return '<div class="apc-threads">' + list.map(function (t) {
       var fresh = Math.max(0, (t.user_msgs || 0) - sawCount(t.id));
       return '<button type="button" class="apc-thread" data-apc-thread="' + t.id + '">' +
+        '<span class="apc-thread-top">' + avatarChip(t, 32) + '<span class="apc-thread-main">' +
         '<b>' + esc(t.case_name || 'Case') + (fresh ? ' <span style="display:inline-block;min-width:16px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font:700 9px/16px Inter,sans-serif;text-align:center">' + (fresh > 9 ? '9+' : fresh) + '</span>' : '') + '</b>' +
-        '<span>' + esc(t.case_id) + ' · @' + esc(t.username || '—') + ' · ' + t.messages + ' msg · ' + esc(t.status) + '</span>' +
+        '<span>' + esc(t.case_id) + ' · @' + esc(t.username || '—') + ' · ' + t.messages + ' msg · ' + esc(t.status) + '</span></span></span>' +
         '<div class="apc-last">' + esc((t.last_message || '').slice(0, 90)) + '</div></button>';
     }).join('') + '</div>';
   }

@@ -1,12 +1,23 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent } from './app.js?v=43';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec } from './app.js?v=44';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=34';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
+
+/* a person's picture wherever a list names them: their own upload, or initials */
+const avatarHtml = (u, px = 28) => {
+  const size = Number(px) || 28;
+  const initials = String((u && (u.full_name || u.username || u.email)) || 'A').trim().slice(0, 2).toUpperCase();
+  const style = `width:${size}px;height:${size}px;min-width:${size}px`;
+  if (u && u.avatar) {
+    return `<img src="${esc(u.avatar)}" alt="" loading="lazy" class="rounded-full object-cover bg-page" style="${style}" />`;
+  }
+  return `<span class="grid place-items-center rounded-full bg-[#eef2f8] text-[${Math.max(9, Math.round(size / 2.6))}px] font-bold text-[#41556f]" style="${style}">${esc(initials)}</span>`;
+};
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1605,9 +1616,13 @@ VIEWS.referrals = async () => {
       ${r.referrals.length ? r.referrals.map((x) => `
         <div class="border-b border-line/70 py-2.5 last:border-0" data-ref-card="${x.id || x.user_id}">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div class="text-[12.5px] font-semibold">@${esc(x.username || '—')} <span class="font-normal text-muted">· ${esc(x.country || '—')}</span></div>
-              <div class="text-[10.5px] text-muted">joined ${dateShort(x.created_at)} · first deposit ${x.first_deposit_at ? dateShort(x.first_deposit_at) : 'pending'}</div>
+            <div class="flex items-center gap-2.5">
+              ${avatarHtml(x, 34)}
+              <div>
+                <div class="text-[12.5px] font-semibold">@${esc(x.username || '—')} <span class="font-normal text-muted">· ${esc(x.country || '—')}</span></div>
+                <div class="text-[10.5px] text-muted">joined ${dateShort(x.created_at)} · first deposit ${x.first_deposit_at ? dateShort(x.first_deposit_at) : 'pending'}</div>
+              </div>
+            </div>
             <\/div>
             <span class="${x.active ? 'badge-live' : 'badge-warn'}">${x.active ? 'Active' : 'Inactive'}</span>
           <\/div>
@@ -1764,6 +1779,19 @@ VIEWS.settings = async () => {
     </div>
 
     <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">Fingerprint / passkey sign-in</h2>
+          <div class="text-[10.5px] text-muted">Sign in with your fingerprint, face or device PIN — no password to type.</div>
+        </div>
+        <button class="btn btn-dark btn-sm" data-passkey-add>Add this device</button>
+      </div>
+      <div class="mt-2 space-y-1.5" data-passkey-list>
+        <p class="text-[11px] text-muted">Checking this account…</p>
+      </div>
+    </div>
+
+    <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Security</h2>
       <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -1850,6 +1878,73 @@ VIEWS.settings = async () => {
       VIEWS.settings();
     } catch (err) { toast(err.message, 'err'); }
   };
+
+  /* ---- passkeys: register this device, list the registered ones, remove ---- */
+  const pkList = $('[data-passkey-list]');
+  const paintPasskeys = async () => {
+    if (!pkList) return;
+    try {
+      const r = await api('/api/passkey/list');
+      const rows = r.passkeys || [];
+      pkList.innerHTML = rows.length
+        ? rows.map((k) => `<div class="flex items-center justify-between gap-2 rounded-lg bg-page px-3 py-2">
+            <div><div class="text-[11.5px] font-semibold">${esc(k.label || 'Passkey')}</div>
+            <div class="text-[10px] text-muted">added ${dateShort(k.created_at)}${k.last_used_at ? ' · last used ' + dateShort(k.last_used_at) : ''}</div></div>
+            <button class="btn btn-ghost btn-sm" data-passkey-remove="${k.id}">Remove</button></div>`).join('')
+        : '<p class="text-[11px] text-muted">No passkey on this account yet. Add this device to sign in with your fingerprint.</p>';
+    } catch (_) {
+      pkList.innerHTML = '<p class="text-[11px] text-muted">Passkeys are not available right now.</p>';
+    }
+  };
+  paintPasskeys();
+
+  const pkBtn = $('[data-passkey-add]');
+  if (pkBtn) pkBtn.onclick = async () => {
+    if (!(window.PublicKeyCredential && navigator.credentials)) return toast('This browser cannot use passkeys.', 'err');
+    pkBtn.disabled = true;
+    const lbl = pkBtn.textContent;
+    pkBtn.textContent = 'Waiting for your fingerprint…';
+    try {
+      const o = await api('/api/passkey/register/options');
+      const cred = await navigator.credentials.create({ publicKey: {
+        challenge: b64uDec(o.challenge),
+        rp: o.rp,
+        user: { id: b64uDec(o.user.id), name: o.user.name, displayName: o.user.displayName },
+        pubKeyCredParams: o.pubKeyCredParams,
+        timeout: o.timeout || 60000,
+        attestation: o.attestation || 'none',
+        authenticatorSelection: o.authenticatorSelection,
+        excludeCredentials: (o.excludeCredentials || []).map((c) => ({ type: 'public-key', id: b64uDec(c.id), transports: c.transports })),
+      } });
+      if (!cred) throw new Error('No passkey was created.');
+      const device = /Android/i.test(navigator.userAgent) ? 'Android phone'
+        : /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone / iPad'
+        : /Macintosh/i.test(navigator.userAgent) ? 'This Mac' : 'This device';
+      await api('/api/passkey/register', { method: 'POST', body: JSON.stringify({ credential: {
+        id: cred.id, rawId: b64uEnc(cred.rawId), type: cred.type, label: device,
+        response: {
+          clientDataJSON: b64uEnc(cred.response.clientDataJSON),
+          attestationObject: b64uEnc(cred.response.attestationObject),
+        },
+      } }) });
+      toast('Passkey added — sign in with your fingerprint from now on.');
+      paintPasskeys();
+    } catch (err) {
+      const msg = err && err.name === 'NotAllowedError' ? 'Passkey setup was cancelled.' : (err.message || 'Could not add a passkey.');
+      toast(msg, 'err');
+    } finally {
+      pkBtn.disabled = false;
+      pkBtn.textContent = lbl;
+    }
+  };
+
+  if (pkList) pkList.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-passkey-remove]');
+    if (!b) return;
+    b.disabled = true;
+    try { await api('/api/passkey/remove', { method: 'POST', body: JSON.stringify({ id: +b.dataset.passkeyRemove }) }); toast('Passkey removed.'); paintPasskeys(); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; }
+  });
 };
 
 /* ------------------------------------------------------------------ faq */
@@ -2752,7 +2847,8 @@ ADMIN_TABS.users = async (panel) => {
   const load = async (q = '') => {
     const { users } = await api(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`);
     $('[data-rows]').innerHTML = users.map((u) => `<tr>
-      <td><div class="font-medium">${esc(u.full_name)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></td>
+      <td><div class="flex items-center gap-2">${avatarHtml(u, 30)}
+        <div><div class="font-medium">${esc(u.full_name)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></div></div></td>
       <td class="text-muted">${esc(u.country || '—')}</td>
       <td>${esc(u.tier)}${u.role === 'admin' ? ' <span class="badge-on">admin</span>' : ''}</td>
       <td class="numeric">${fmtUSD(u.capital)}</td>

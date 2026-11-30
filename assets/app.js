@@ -571,7 +571,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=43), which creates two instances and therefore two copies of the
+     app.js?v=44), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -998,7 +998,11 @@ async function renderLiveNews() {
   const stamp = document.querySelector('[data-live-stamp]');
   const insights = document.querySelector('[data-live-insights]');
   try {
-    const d = await api('/api/news/live');
+    /* the desk's cached wire first; the edge's own newsdata.io read if that is
+       cold or out of credits (same shape, so the renderer does not care) */
+    let d;
+    try { d = await api('/api/news/live'); }
+    catch (_) { d = await api('/api/news/crypto'); }
     if (stamp) {
       stamp.textContent = d.stale
         ? `last good batch · ${relTime(Date.parse(d.updated_at) || d.fetched_at)}`
@@ -1465,8 +1469,64 @@ PAGES.reset = async () => {
   };
 };
 
+/* ------------------------------------------------------------- passkeys
+   The browser side of WebAuthn: base64url helpers and the two ceremonies.
+   The server half lives in the Pages worker; the session it returns is the
+   ordinary ap_session cookie, so every other screen is untouched. */
+export function b64uEnc(buf) {
+  const b = new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < b.length; i += 1) s += String.fromCharCode(b[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+export function b64uDec(str) {
+  let s = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+export async function passkeySignIn(btn) {
+  if (!(window.PublicKeyCredential && navigator.credentials)) {
+    toast('This browser cannot use passkeys — sign in with your password.', 'err');
+    return;
+  }
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Waiting for your fingerprint…'; }
+  try {
+    const o = await api('/api/passkey/login/options');
+    const cred = await navigator.credentials.get({ publicKey: {
+      challenge: b64uDec(o.challenge),
+      rpId: o.rpId,
+      timeout: o.timeout || 60000,
+      userVerification: o.userVerification || 'required',
+      allowCredentials: o.allowCredentials || [],
+    } });
+    if (!cred) throw new Error('No passkey was chosen.');
+    const r = await api('/api/passkey/login', { method: 'POST', body: JSON.stringify({ credential: {
+      rawId: b64uEnc(cred.rawId),
+      response: {
+        clientDataJSON: b64uEnc(cred.response.clientDataJSON),
+        authenticatorData: b64uEnc(cred.response.authenticatorData),
+        signature: b64uEnc(cred.response.signature),
+      },
+    } }) });
+    toast('Signed in.');
+    location.href = r.redirect || '/dashboard';
+  } catch (err) {
+    const msg = err && err.name === 'NotAllowedError' ? 'Passkey sign-in was cancelled.'
+      : err && err.name === 'SecurityError' ? 'Passkey sign-in is blocked in this browser context.'
+      : (err && err.message) || 'Passkey sign-in failed.';
+    toast(msg, 'err');
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
 PAGES.login = async () => {
   const f = document.querySelector('[data-login-form]');
+  document.querySelector('[data-passkey-login]')?.addEventListener('click', (e) => passkeySignIn(e.currentTarget));
   f.onsubmit = async (e) => {
     e.preventDefault();
     const btn = f.querySelector('button[type="submit"]');
