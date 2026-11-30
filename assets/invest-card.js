@@ -7,7 +7,7 @@
      · a portfolio performance chart (cumulative ROI of active plans)
    The counter refreshes itself without ever rebuilding the form.
    ========================================================================= */
-import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=42';
+import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=43';
 
 const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
 
@@ -30,20 +30,22 @@ export function poolHistoryHtml(history, today) {
   return `
     <div class="ap-pool-head">
       <span>Investor pool results by day</span>
-      <span class="ap-pool-today">${hasToday ? `today ${esc(todayStr)}` : `latest cycle ${esc(String(rows[0].day || '').slice(5))}`}</span>
+      <span class="ap-pool-today">${hasToday ? `today ${esc(todayStr)}` : `latest closed cycle ${esc(String(rows[0].day || '').slice(5))}`}</span>
     </div>
     <div class="ap-pool-list">
       ${rows.map((r) => {
         const isToday = String(r.day) === String(todayStr);
+        const live = isToday && Number(r.distributed) === 0;
         return `<div class="ap-pool-row${isToday ? ' is-today' : ''}">
-          <span class="ap-pool-day">${esc(String(r.day || '').slice(5))}${isToday ? ' · today' : ''}</span>
+          <span class="ap-pool-day">${esc(String(r.day || '').slice(5))}${live ? ' · live' : isToday ? ' · today' : ''}</span>
           <span class="ap-pool-amt numeric">${money(r.investor_pool)}</span>
           <span class="ap-pool-pnl numeric ${pnlClass(r.net_pnl)}">${pnlText(r.net_pnl)}</span>
           <span class="ap-pool-rate numeric">${pct((r.pool_rate || 0) * 100, 3)}</span>
         </div>`;
       }).join('')}
     </div>
-    <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>daily P&amp;L</span><span>rate</span></div>`;
+    <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>daily P&amp;L</span><span>rate</span></div>
+    ${hasToday ? '' : `<div class="ap-pool-open">Today ${esc(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
 }
 
 /** The four tiles above the plan picker, rebuilt on refresh so the date, the
@@ -52,6 +54,8 @@ export function tilesHtml(state) {
   const pool = (state && state.pool) || {};
   const live = (state && state.live) || {};
   const day = pool.day || (state && state.today) || null;
+  const todayStr = (state && state.today) || new Date().toISOString().slice(0, 10);
+  const isToday = String(day || '') === String(todayStr);
   return `
       <div class="ap-live-tile">
         <div class="lbl">Live earnings</div>
@@ -59,14 +63,14 @@ export function tilesHtml(state) {
         <div class="hint">counting now across ${live.active_plans || 0} active plan${(live.active_plans || 0) === 1 ? '' : 's'}</div>
       </div>
       <div class="ap-live-tile">
-        <div class="lbl">Today's daily P&amp;L</div>
+        <div class="lbl">${isToday ? "Today's daily P&amp;L" : 'Latest daily P&amp;L'}</div>
         <div class="val numeric ${pnlClass(pool.net_pnl)}" data-live-pnl>${pnlText(pool.net_pnl)}</div>
-        <div class="hint">verified net result · ${esc(day || 'awaiting close')}</div>
+        <div class="hint">${isToday ? 'live result · ' : 'verified net result · '}${esc(day || 'awaiting close')}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">Investor pool</div>
         <div class="val numeric" data-live-pool>${money(pool.investor_pool || 0)}</div>
-        <div class="hint">pool for ${esc(day || 'today')} · rate ${pct((pool.pool_rate || 0) * 100, 3)}</div>
+        <div class="hint">pool for ${esc(day || 'today')} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? ' · live' : ''}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">Active plans</div>
@@ -364,6 +368,7 @@ export function injectStyles() {
   .ap-pool-amt{text-align:right;font-weight:700;color:#0f172a}
   .ap-pool-pnl{text-align:right;font-weight:700}
   .ap-pool-rate{text-align:right;color:#6b7280}
+  .ap-pool-open{margin-top:6px;font-size:9.5px;line-height:1.45;color:#6b7280;background:#f7faff;border:1px dashed #cfe0ff;border-radius:7px;padding:5px 7px}
   .ap-pool-legend{display:grid;grid-template-columns:1.1fr 1fr .9fr .7fr;gap:6px;padding-top:4px;font-size:8.5px;letter-spacing:.05em;text-transform:uppercase;color:#9aa1ad}
   .ap-pool-legend span:nth-child(n+2){text-align:right}
   .ap-pool-empty{border:1px dashed #dbe1ea;border-radius:10px;padding:10px 12px;font-size:11px;color:#6b7280;background:#fbfcfe}

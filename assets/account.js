@@ -1,8 +1,8 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent } from './app.js?v=42';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=29';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent } from './app.js?v=43';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=34';
 import { renderBook } from './book.js?v=28';
@@ -1579,12 +1579,25 @@ VIEWS.referrals = async () => {
     </div>
 
     <div class="card p-4">
-      <div class="display text-[13px] font-semibold">Your referral link</div>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="display text-[13px] font-semibold">Share your referral link or code</div>
+        <span class="badge-on">${r.pct}% of the first approved deposit</span>
+      </div>
+      <div class="mt-2 flex items-center gap-2 rounded-xl border border-line bg-page px-3 py-2">
+        <span class="text-[10px] font-bold uppercase tracking-wide text-muted">Your code</span>
+        <span class="display numeric text-[16px] font-bold tracking-[0.14em] text-blue" data-ref-code>${esc(r.code)}</span>
+        <button class="btn btn-ghost btn-sm ml-auto" data-copy-code>Copy code</button>
+      </div>
       <div class="mt-2 flex gap-2">
         <input class="field text-[11.5px]" readonly value="${esc(r.link)}" data-ref-input />
-        <button class="btn btn-dark btn-sm" data-copy>Copy</button>
+        <button class="btn btn-dark btn-sm" data-copy>Copy link</button>
       </div>
-      <p class="mt-2 text-[10.5px] text-muted">Code: <b>${esc(r.code)}</b> · commission rate: ${r.pct}% of the first deposit (one time).</p>
+      <div class="mt-2 flex flex-wrap gap-1.5">
+        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('Join me on Assetpulse — use my referral code ' + r.code + ': ' + r.link)}">Share on WhatsApp</a>
+        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://t.me/share/url?url=${encodeURIComponent(r.link)}&text=${encodeURIComponent('Join me on Assetpulse with my referral code ' + r.code)}">Share on Telegram</a>
+        <a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://x.com/intent/post?text=${encodeURIComponent('Investing on Assetpulse with code ' + r.code + ' ' + r.link)}">Share on X</a>
+      </div>
+      <p class="mt-2 text-[10.5px] text-muted">Your friend can open the link or type the code on the signup form. You earn ${r.pct}% of their <b>first approved deposit</b>, credited once to your Bonus balance.</p>
     </div>
 
     <div class="card p-4">
@@ -1619,7 +1632,12 @@ VIEWS.referrals = async () => {
   </div>`);
 
   $('[data-copy]').onclick = async () => {
-    try { await navigator.clipboard.writeText($('[data-ref-input]').value); toast('Link copied.'); }
+    try { await navigator.clipboard.writeText($('[data-ref-input]').value); toast('Referral link copied.'); }
+    catch { toast('Copy failed.', 'err'); }
+  };
+  const copyCodeBtn = $('[data-copy-code]');
+  if (copyCodeBtn) copyCodeBtn.onclick = async () => {
+    try { await navigator.clipboard.writeText($('[data-ref-code]').textContent.trim()); toast('Referral code copied.'); }
     catch { toast('Copy failed.', 'err'); }
   };
 

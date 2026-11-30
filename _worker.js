@@ -19,6 +19,25 @@
  * dead portal. Unset, behaviour is exactly as before. */
 const UPSTREAM = 'https://app.assetpulse.workers.dev';
 
+/* The live cycle keeper (worker `ap-cycle`). The account's free plan allows only
+   five cron triggers and all five belong to the trade desk, so the keeper is
+   woken from the edge instead: at most once an hour per isolate, fire-and-forget,
+   and it does nothing unless today's desk result actually changed. */
+const CYCLE_KEEPER = 'https://ap-cycle.assetpulse.workers.dev/run';
+let lastCyclePing = 0;
+
+function pokeCycleKeeper(env, ctx) {
+  if (Date.now() - lastCyclePing < 3600000) return;
+  lastCyclePing = Date.now();
+  try {
+    const p = fetch(CYCLE_KEEPER, {
+      method: 'POST',
+      headers: { 'x-cycle-token': String((env && env.CYCLE_TOKEN) || '') },
+    }).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+  } catch (_) {}
+}
+
 function upstreamFor(env) {
   return (env && env.FAILOVER_UPSTREAM) || UPSTREAM;
 }
@@ -50,8 +69,9 @@ async function proxy(request, url, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/me' && request.method === 'GET') pokeCycleKeeper(env, ctx);
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     if (url.pathname === '/tawk.js') return proxy(request, url, env);
     if (env && env.ASSETS) return env.ASSETS.fetch(request);

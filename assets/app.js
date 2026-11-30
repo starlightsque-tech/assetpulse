@@ -571,7 +571,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=42), which creates two instances and therefore two copies of the
+     app.js?v=43), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -1104,13 +1104,19 @@ async function renderLiveVideo() {
       : `no channel on air · checked ${relTime(Date.parse(d.updated_at) || Date.now())}`;
   }
   const feature = d.feature || channels[0];
+  /* The third-party live channels REFUSE to be embedded (Google answers the
+     iframe with "Service unavailable … not available for your account"), which
+     left investors staring at a Google error. The desk's own briefing always
+     plays in the app, and every live channel opens on its own site — nothing
+     is labelled LIVE unless the desk confirmed it. */
+  const studio = { src: '/assets/video/assetpulse-overview.mp4', poster: '/assets/video/assetpulse-overview.jpg' };
   const player = feature
     ? `<div class="card overflow-hidden">
          <div class="relative aspect-video bg-black">
-           <iframe data-video-frame src="${esc(feature.embed)}" title="${esc(feature.name)} live"
-                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
-                   allowfullscreen loading="lazy" referrerpolicy="strict-origin-when-cross-origin"
-                   style="position:absolute;inset:0;width:100%;height:100%;border:0"></iframe>
+           <video class="absolute inset-0 h-full w-full object-contain" controls autoplay muted loop playsinline preload="metadata"
+                  poster="${studio.poster}" data-loop-video>
+             <source src="${studio.src}" type="video/mp4" />
+           </video>
          </div>
          <div class="p-3.5">
            <div class="flex flex-wrap items-center gap-2">
@@ -1119,31 +1125,19 @@ async function renderLiveVideo() {
              <span class="label-xs">· ${esc(feature.topic)}</span>
            </div>
            <div class="mt-2 flex flex-wrap gap-1.5" data-video-channels>
-             ${channels.map((c, i) => `<button type="button" data-video-pick="${i}"
-                 class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm">${c.live ? '● ' : ''}${esc(c.name)}</button>`).join('')}
+             ${channels.map((c, i) => `<a data-video-pick="${i}" target="_blank" rel="noopener noreferrer nofollow"
+                 href="${esc(c.watch || feature.watch)}"
+                 class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm">${c.live ? '● ' : ''}${esc(c.name)} ↗</a>`).join('')}
            </div>
            <p class="mt-2 text-[11px] leading-relaxed text-muted">
-             ${feature.live
-               ? 'Streaming now. If the player stays blank, the channel may be between programmes — open it directly on YouTube.'
-               : 'This channel is between live programmes right now. The next bulletin usually starts within the hour.'}
-             <a class="font-semibold text-blue" href="${esc(feature.watch)}" target="_blank" rel="noopener noreferrer nofollow">Watch on YouTube ↗</a>
+             The desk briefing plays above. ${feature.live ? esc(feature.name) + ' is on air now' : esc(feature.name) + ' is between programmes'} —
+             open the channel to watch it live: <a class="font-semibold text-blue" href="${esc(feature.watch)}" target="_blank" rel="noopener noreferrer nofollow">watch on YouTube ↗</a>.
            </p>
          </div>
        </div>`
     : '<div class="card p-4 text-[12.5px] text-muted">The live desk list is empty right now.</div>';
   stage.innerHTML = player;
-  stage.querySelector('[data-video-channels]')?.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-video-pick]');
-    if (!b) return;
-    const c = channels[Number(b.dataset.videoPick)];
-    if (!c) return;
-    const frame = stage.querySelector('[data-video-frame]');
-    if (frame) frame.src = c.embed;
-    stage.querySelectorAll('[data-video-pick]').forEach((x) => (x.className = 'btn btn-ghost btn-sm'));
-    b.className = 'btn btn-dark btn-sm';
-    const badge = stage.querySelector('.badge-live, .label-xs');
-    if (badge) badge.outerHTML = c.live ? '<span class="badge-live">LIVE</span>' : '<span class="label-xs">off air</span>';
-  });
+  /* channel buttons are plain links now — no embed to swap */
 
   const list = d.clips || [];
   clips.innerHTML = list.map((c) => `<div class="card overflow-hidden">
@@ -1527,11 +1521,18 @@ function hydrateCountrySelects() {
 
 PAGES.signup = async () => {
   hydrateCountrySelects();
-  const ref = new URLSearchParams(location.search).get('ref');
+  let ref = (new URLSearchParams(location.search).get('ref') || '').trim();
   const refNote = document.querySelector('[data-ref-note]');
+  const refField = document.querySelector('[data-signup-form] [name="ref"]');
+  if (ref && refField) refField.value = ref;
   if (ref && refNote) {
     refNote.innerHTML = `You were invited with referral code <b>${esc(ref)}</b>.`;
     refNote.classList.remove('hidden');
+  }
+  /* a code typed by hand wins over the link, and is remembered if the form is
+     submitted after the field was edited */
+  if (refField) {
+    refField.oninput = () => { ref = refField.value.trim(); if (refNote) refNote.classList.toggle('hidden', !ref); };
   }
   /* Where the verification link goes. Telegram cannot be messaged by username,
      so choosing it hands back a deep link that opens the bot with Start. */
@@ -1549,7 +1550,7 @@ PAGES.signup = async () => {
     btn.disabled = true;
     try {
       const payload = Object.fromEntries(new FormData(f).entries());
-      payload.ref = ref || '';
+      payload.ref = String(payload.ref || ref || '').trim();
       const r = await api('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) });
       if (r.verificationUrl) {
         try { sessionStorage.setItem('ap_verify_url', r.verificationUrl); } catch (_) {}
