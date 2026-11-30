@@ -26,6 +26,37 @@ const UPSTREAM = 'https://app.assetpulse.workers.dev';
 const CYCLE_KEEPER = 'https://ap-cycle.assetpulse.workers.dev/run';
 let lastCyclePing = 0;
 
+/* Profile pictures live in D1, but a signed-in session carries a snapshot of
+   the account taken at sign-in, so a picture uploaded afterwards never appeared
+   in the app. /api/me is answered from that snapshot; this puts the CURRENT
+   avatar from D1 in front of it (one indexed read per user per 15 s, and the
+   cache is dropped the moment a profile is saved). */
+const AVATAR_TTL = 15000;
+const avatarCache = new Map();
+
+async function withLiveAvatar(request, response, env) {
+  if (!env || !env.DB || request.method !== 'GET' || response.status !== 200) return response;
+  let data;
+  try { data = await response.clone().json(); } catch (_) { return response; }
+  if (!data || !data.user || !data.user.id) return response;
+  const id = Number(data.user.id) || 0;
+  if (!id || id < 0) return response;
+  let hit = avatarCache.get(id);
+  if (!hit || Date.now() - hit.at > AVATAR_TTL) {
+    try {
+      const row = await env.DB.prepare('SELECT avatar FROM users WHERE id = ?').bind(id).first();
+      hit = { v: (row && row.avatar) || null, at: Date.now() };
+      avatarCache.set(id, hit);
+    } catch (_) { return response; }
+  }
+  if (!hit.v || data.user.avatar === hit.v) return response;
+  data.user.avatar = hit.v;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  headers.set('content-type', 'application/json; charset=utf-8');
+  return new Response(JSON.stringify(data), { status: response.status, headers });
+}
+
 function pokeCycleKeeper(env, ctx) {
   if (Date.now() - lastCyclePing < 3600000) return;
   lastCyclePing = Date.now();
@@ -71,7 +102,15 @@ async function proxy(request, url, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (url.pathname === '/api/me' && request.method === 'GET') pokeCycleKeeper(env, ctx);
+    if (url.pathname === '/api/me' && request.method === 'GET') {
+      pokeCycleKeeper(env, ctx);
+      return withLiveAvatar(request, await proxy(request, url, env), env);
+    }
+    if (url.pathname === '/api/profile' && request.method === 'POST') {
+      const res = await proxy(request, url, env);
+      if (res.ok) avatarCache.clear();
+      return res;
+    }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     if (url.pathname === '/tawk.js') return proxy(request, url, env);
     if (env && env.ASSETS) return env.ASSETS.fetch(request);
