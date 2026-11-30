@@ -1,5 +1,5 @@
 /* =========================================================================
-   Assetpulse — floating support dock (v1)
+   Assetpulse — floating support dock (v2)
    -------------------------------------------------------------------------
    One chat panel that follows the signed-in investor, and the signed-in
    operator, across every page of the app. It is a dock, not a page: the
@@ -339,6 +339,23 @@
       '.apc-gbar [data-apc-gstop]{background:transparent;color:#94a3b8;padding:7px 4px}',
       '.apc-gbar .apc-gwait{display:inline-flex;align-items:center;gap:6px;color:#9ec2ff;font:700 10.5px Inter,sans-serif;padding:7px 2px}',
       '.apc-gbar .apc-gwait i{width:6px;height:6px;border-radius:99px;background:#34d399;animation:apcPulse 1.6s infinite}',
+      '.apc-gtxt{max-height:74px;overflow:auto}',
+      '.apc-glayer{position:fixed;inset:0;pointer-events:none;z-index:2147483560}',
+      '.apc-ring2{position:absolute;border:3px solid #1a6def;border-radius:14px;box-shadow:0 0 0 3px rgba(26,109,239,.2),0 0 0 9999px rgba(8,15,30,.34);animation:apcRingPulse 1.6s ease-in-out infinite;pointer-events:none}',
+      '.apc-ring2-opt{border-style:dashed;border-color:#f97316;box-shadow:0 0 0 3px rgba(249,115,22,.14);animation:none}',
+      '.apc-ring-num{position:absolute;top:-14px;left:-14px;width:26px;height:26px;border-radius:99px;background:#f97316;color:#fff;display:grid;place-items:center;font:800 12px Inter,sans-serif;box-shadow:0 4px 10px rgba(249,115,22,.5)}',
+      '.apc-ring-tag{position:absolute;background:#1a6def;color:#fff;font:700 10.5px/1 Inter,sans-serif;padding:6px 9px;border-radius:8px;white-space:nowrap;box-shadow:0 6px 16px rgba(15,23,42,.35)}',
+      '@keyframes apcRingPulse{0%,100%{border-color:#1a6def}50%{border-color:#60a5fa}}',
+      '.apc-gwarn{position:fixed;left:10px;right:10px;bottom:calc(96px + env(safe-area-inset-bottom,0px));margin:0 auto;max-width:440px;z-index:2147483570;background:#7f1d1d;color:#fff;border-radius:13px;padding:10px 13px;font:400 11.5px/1.45 Inter,sans-serif;box-shadow:0 18px 40px rgba(127,29,29,.4);transform:translateY(18px);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s}',
+      '.apc-gwarn.on{opacity:1;transform:translateY(0)}',
+      '.apc-gwarn b{display:block;font-size:11.5px;margin-bottom:2px}',
+      '.apc-gwarn span{color:#fecaca}',
+      '.apc-shake{animation:apcShake .42s ease-in-out 2}',
+      '@keyframes apcShake{0%,100%{transform:translateX(0)}20%{transform:translateX(-5px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}',
+      '.apc-target-strong{outline:3px solid #f97316!important;outline-offset:5px!important;border-radius:12px!important;animation:apcPulse 1.2s ease-in-out infinite}',
+      '.apc-nope{outline:3px solid #ef4444!important;outline-offset:4px!important;border-radius:10px!important}',
+      '.apc-gbar-ok{border-color:rgba(52,211,153,.7)!important}',
+      '.apc-gbar-bad{border-color:rgba(248,113,113,.8)!important}',
       '.apc-think{display:inline-flex;align-items:center;gap:4px;padding:7px 11px;border-radius:12px;background:#eef4ff;font:600 11px Inter,sans-serif;color:#41556f}',
       '.apc-think i{width:4px;height:4px;border-radius:99px;background:#1a6def;animation:apcDot 1.2s infinite ease-in-out}',
       '.apc-think i:nth-child(2){animation-delay:.18s}.apc-think i:nth-child(3){animation-delay:.36s}',
@@ -557,81 +574,492 @@
 
   /* ------------------------------------------------------- live guide rail */
 
-  /* The worker's active step, shown on the real page: the control is ringed and
-     a small bar carries the instruction. Tapping the ringed control moves the
-     walkthrough on, so the investor never takes a screenshot or leaves the page
-     to continue with support. */
+  /* v2 — the worker watches the real screen.
+     Every step is circled on the page, and every action the investor takes is
+     read as it happens: a tap on a control, an amount typed, a network picked,
+     a file attached. The moment the step is satisfied the walkthrough moves on
+     by itself — no “Done” press, no screenshot, no waiting for the next poll.
+     A tap on the wrong control, or a value that cannot work, is corrected on
+     the spot: the wrong thing is marked, the right one is re-circled and the
+     instruction is repeated, and only then does the step move on. */
   var guideAdvancing = false;
+  var guideSig = '';
+  var guideLayer = null;
+  var guideTargetsCache = [];
+  var guideRelayout = 0;
+  var lastWarnAt = 0;
+  var warnStep = { sig: '', n: 0 };
+  var actionTimer = null;
+  var warnHide = null;
+  var routeSeen = path();
+  var GUIDE_MS_ACTIVE = 1200;
+  var GUIDE_MS_IDLE = 5000;
+  var guideTick = 0;
 
-  function clearGuideVisual() {
-    document.querySelectorAll('.apc-target').forEach(function (el) { el.classList.remove('apc-target'); });
-    var bar = document.getElementById('apc-gbar');
-    if (bar) bar.remove();
+  function guidePageOf(g) { return String((g && g.page) || '').split('?')[0]; }
+  function sigOf(g) {
+    return g ? [g.flow || '', g.step || 0, g.page || '', g.label || '', g.milestone || ''].join('|') : '';
+  }
+  function isPanelNode(el) {
+    return !!(el && el.closest && el.closest('#apc-panel,#apc-gbar,#apc-gwarn,#apc-glayer,.apc-launcher'));
   }
 
-  function paintGuide() {
-    clearGuideVisual();
+  /* ---- which controls the current step is about ------------------------- */
+
+  /* Steps that ask the investor to pick one of several options ship without a
+     selector, because any option is allowed. These are the groups the app
+     renders them in, so every option can be circled and numbered. */
+  var OPTION_GROUPS = [
+    [/payment method/i, '[data-method]'],
+    [/crypto coin|choose a crypto/i, '[data-coin]'],
+    [/company payment method/i, '[data-pay-method]'],
+    [/card type/i, '[data-apply]'],
+    [/choose a stock|tick the stock/i, '[data-dd-toggle]'],
+    [/network/i, '#wd-network'],
+    [/choose the withdrawal/i, '#rv-wd'],
+  ];
+
+  function groupSelector(g) {
+    var text = String(g && g.label || '') + ' ' + String(g && g.instruction || '');
+    for (var i = 0; i < OPTION_GROUPS.length; i += 1) {
+      if (OPTION_GROUPS[i][0].test(text)) return OPTION_GROUPS[i][1];
+    }
+    return '';
+  }
+
+  function visibleList(selector) {
+    var out = [];
+    try {
+      document.querySelectorAll(selector).forEach(function (el) {
+        var r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) out.push({ el: el, rect: r });
+      });
+    } catch (e) {}
+    return out;
+  }
+
+  function guideTargets(g) {
+    if (!g) return [];
+    if (g.selector) {
+      var hit = firstVisible(g.selector);
+      return hit ? [hit] : [];
+    }
+    var gs = groupSelector(g);
+    if (!gs) return [];
+    return visibleList(gs).slice(0, 8);
+  }
+
+  function isInteractive(el) {
+    return !!(el && el.closest && el.closest('button,a[href],input,select,textarea,[role="button"],[role="link"],[data-method],[data-coin],[data-pay-method],[data-apply],[data-dd-toggle],option'));
+  }
+
+  function wantsAmount(g) {
+    return /amount|how much/i.test(String(g && g.label || '') + ' ' + String(g && g.instruction || ''));
+  }
+
+  /* ---- drawing the circles --------------------------------------------- */
+
+  function ensureLayer() {
+    if (guideLayer && document.body.contains(guideLayer)) return guideLayer;
+    guideLayer = document.createElement('div');
+    guideLayer.id = 'apc-glayer';
+    guideLayer.className = 'apc-glayer';
+    document.body.appendChild(guideLayer);
+    return guideLayer;
+  }
+
+  function removeLayer() {
+    var old = document.getElementById('apc-glayer');
+    if (old) old.remove();
+    guideLayer = null;
+    guideTargetsCache = [];
+  }
+
+  function drawRings(g) {
+    if (!g || !state.me || state.me.role === 'admin') { removeLayer(); return; }
+    var layer = ensureLayer();
+    var targets = guideTargets(g);
+    guideTargetsCache = targets;
+    layer.innerHTML = '';
+    if (!targets.length) return;
+    var multi = targets.length > 1;
+    targets.forEach(function (t, i) {
+      var r = t.el.getBoundingClientRect();
+      var d = document.createElement('div');
+      d.className = 'apc-ring2' + (multi ? ' apc-ring2-opt' : '');
+      d.style.left = (r.left - 7) + 'px';
+      d.style.top = (r.top - 7) + 'px';
+      d.style.width = (r.width + 14) + 'px';
+      d.style.height = (r.height + 14) + 'px';
+      if (multi) {
+        var n = document.createElement('span');
+        n.className = 'apc-ring-num';
+        n.textContent = String(i + 1);
+        d.appendChild(n);
+      }
+      layer.appendChild(d);
+      if (!multi) {
+        var tag = document.createElement('span');
+        tag.className = 'apc-ring-tag';
+        tag.textContent = 'Step ' + (g.step || 1) + ' · ' + (g.label || 'Do this');
+        tag.style.left = Math.max(6, r.left - 7) + 'px';
+        tag.style.top = Math.max(4, r.top - 36) + 'px';
+        layer.appendChild(tag);
+      }
+    });
+    if (multi) {
+      var first = targets[0].rect;
+      var tag2 = document.createElement('span');
+      tag2.className = 'apc-ring-tag apc-ring-tag-multi';
+      tag2.textContent = 'Step ' + (g.step || 1) + ' · tap any one';
+      tag2.style.left = Math.max(6, first.left - 7) + 'px';
+      tag2.style.top = Math.max(4, first.top - 36) + 'px';
+      layer.appendChild(tag2);
+    }
+  }
+
+  /* Elements are re-rendered by the app (the deposit screen redraws on every
+     step), so the rings are re-measured on scroll, on resize and whenever the
+     page under them changes — the circle never drifts off its control. */
+  function scheduleRelayout() {
+    if (guideRelayout) return;
+    guideRelayout = setTimeout(function () {
+      guideRelayout = 0;
+      if (state.guide) drawRings(state.guide);
+    }, 90);
+  }
+
+  function clearGuideVisual() {
+    document.querySelectorAll('.apc-target,.apc-target-strong,.apc-nope').forEach(function (el) {
+      el.classList.remove('apc-target', 'apc-target-strong', 'apc-nope');
+    });
+    var bar = document.getElementById('apc-gbar');
+    if (bar) bar.remove();
+    var warn = document.getElementById('apc-gwarn');
+    if (warn) warn.classList.remove('on');
+    removeLayer();
+  }
+
+  function paintGuide(force) {
+    var sig = sigOf(state.guide);
+    if (!force && sig === guideSig && document.getElementById('apc-gbar')) {
+      drawRings(state.guide);
+      return;
+    }
+    guideSig = sig;
+    var bar = document.getElementById('apc-gbar');
+    if (bar) bar.remove();
     var g = state.guide;
-    if (!g || !state.me || state.me.role === 'admin') return;
+    if (!g || !state.me || state.me.role === 'admin') { removeLayer(); return; }
     var here = guidePageOf(g) === path();
-    var bar = document.createElement('div');
+    bar = document.createElement('div');
     bar.id = 'apc-gbar';
     bar.className = 'apc-gbar';
+    var maySkip = !g.milestone && here && !guideTargets(g).some(function (t) { return isInteractive(t.el); });
     bar.innerHTML =
       '<span class="apc-gstep">Step ' + (g.step || 1) + ' of ' + (g.total || '?') + ' · ' + esc(g.flowTitle || 'Guide') + '</span>' +
       '<b>' + esc(g.label || 'Next step') + '</b>' +
-      '<div>' + md(g.instruction || '') + '</div>' +
+      '<div class="apc-gtxt">' + md(g.instruction || '') + '</div>' +
       '<div class="apc-grow">' +
-      (g.milestone
-        ? '<span class="apc-gwait"><i></i>Waiting for you to do this…</span>'
-        : here
-          ? '<button type="button" data-apc-gnext>Done — next step</button>'
-          : '<button type="button" data-apc-gskip>Open ' + esc(g.openLabel ? g.openLabel.replace(/^Open (the )?/, '') : 'the page') + '</button>') +
+      (here
+        ? (g.milestone
+            ? '<span class="apc-gwait"><i></i><span data-apc-gstatus>Watching your screen — do it here and I move on</span></span>'
+            : (maySkip
+                ? '<span class="apc-gwait"><i></i><span data-apc-gstatus>Check this on the screen, then continue</span></span>'
+                : '<span class="apc-gwait"><i></i><span data-apc-gstatus>Waiting for your tap on the circled control…</span></span>'))
+        : '<span class="apc-gwait"><i></i><span data-apc-gstatus>Open ' + esc(String(g.openLabel || 'the page').replace(/^Open (the )?/, '')) + ' to continue</span></span>') +
+      ((g.step || 1) > 1 ? '<button type="button" data-apc-gback aria-label="Previous step">Back</button>' : '') +
+      (maySkip ? '<button type="button" data-apc-gnext>Done — next step</button>' : '') +
+      (!here && g.openPage ? '<button type="button" data-apc-gskip>Open ' + esc(String(g.openLabel || 'page').replace(/^Open (the )?/, '')) + '</button>' : '') +
       '<button type="button" data-apc-gstop aria-label="Stop the walkthrough">Stop</button></div>';
     document.body.appendChild(bar);
-    if (here) highlightGuideTarget(g);
+    if (here) drawRings(g);
   }
 
-  function highlightGuideTarget(g) {
-    if (!g || !g.selector) return;
-    var tries = 0;
-    (function find() {
-      var hit = firstVisible(g.selector);
-      if (!hit) { if (tries++ < 24) setTimeout(find, 250); return; }
-      try { hit.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
-      hit.el.classList.add('apc-target');
-    })();
+  function setBarStatus(text, tone) {
+    var elx = document.querySelector('[data-apc-gstatus]');
+    if (elx) elx.textContent = text;
+    var bar = document.getElementById('apc-gbar');
+    if (bar) {
+      bar.classList.toggle('apc-gbar-ok', tone === 'ok');
+      bar.classList.toggle('apc-gbar-bad', tone === 'bad');
+    }
   }
 
-  function guidePageOf(g) { return String((g && g.page) || '').split('?')[0]; }
+  function guideOk(msg) {
+    setBarStatus(msg || 'Detected ✓', 'ok');
+    toast(msg || 'Step detected ✓', 'ok');
+  }
 
+  function guideWarn(msg, force) {
+    var g = state.guide;
+    var sig = sigOf(g);
+    if (warnStep.sig !== sig) warnStep = { sig: sig, n: 0 };
+    var now = Date.now();
+    if (!force && now - lastWarnAt < 2200) return;
+    if (!force && warnStep.n >= 3) return;
+    lastWarnAt = now;
+    warnStep.n += 1;
+    var w = document.getElementById('apc-gwarn');
+    if (!w) {
+      w = document.createElement('div');
+      w.id = 'apc-gwarn';
+      w.className = 'apc-gwarn';
+      document.body.appendChild(w);
+    }
+    w.innerHTML = '<b>Not quite — that is not the step</b><span>' + esc(msg || '') + '</span>';
+    w.classList.add('on');
+    clearTimeout(warnHide);
+    warnHide = setTimeout(function () { w.classList.remove('on'); }, 5200);
+    var bar = document.getElementById('apc-gbar');
+    if (bar) {
+      bar.classList.remove('apc-shake');
+      void bar.offsetWidth;
+      bar.classList.add('apc-shake');
+      bar.classList.remove('apc-gbar-ok');
+      bar.classList.add('apc-gbar-bad');
+      var st = document.querySelector('[data-apc-gstatus]');
+      if (st) st.textContent = 'Do the circled step first — I will continue the moment you do';
+    }
+    nopeTone();
+    /* put the correct control back in front of them, circled */
+    var targets = guideTargets(g);
+    if (targets.length) {
+      try { targets[0].el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) {}
+      drawRings(g);
+      targets[0].el.classList.add('apc-target-strong');
+      setTimeout(function () { if (targets[0].el) targets[0].el.classList.remove('apc-target-strong'); }, 4200);
+    }
+    return w;
+  }
+
+  /* ---- reading the investor's actions ---------------------------------- */
+
+  function guidedField(g, el) {
+    if (!el) return false;
+    if (g.selector) {
+      try { if (el.matches(g.selector) || el.closest(g.selector)) return true; } catch (e) {}
+    }
+    if (wantsAmount(g) && /^(INPUT|TEXTAREA)$/.test(el.tagName)) {
+      if (/number/i.test(el.type || '')) return true;
+      if (el.matches('[data-usd],#wd-amount,#rv-amount,#stk-amount,#dep-amount,#tr-amount')) return true;
+    }
+    var gs = groupSelector(g);
+    if (gs) {
+      try { if (el.closest(gs)) return true; } catch (e) {}
+    }
+    return false;
+  }
+
+  function amountMinimum(g) {
+    var m = String(g && g.instruction || '').match(/(?:minimum|at least|min\.?)\D{0,6}(?:\$|USD)?\s?([\d,]+(?:\.\d+)?)/i);
+    return m ? +String(m[1]).replace(/,/g, '') : 0;
+  }
+
+  function valueIsDone(g, el) {
+    var v = String(el.value == null ? '' : el.value).trim();
+    if (!v) return false;
+    if (/^(INPUT)$/.test(el.tagName) && /number/i.test(el.type || '')) {
+      var n = +v;
+      if (!(n > 0)) return false;
+      var min = amountMinimum(g);
+      if (min && n < min) {
+        guideWarn('That amount is below the minimum for this step. Enter at least $' + min + ' and I will continue.');
+        return false;
+      }
+      return true;
+    }
+    if (el.tagName === 'SELECT') return v !== '';
+    return v.length >= 4;
+  }
+
+  function sendMilestone(key, data, sig) {
+    api('/api/chat/guide/milestone', { method: 'POST', body: { key: key, data: data || {} } })
+      .then(function (r) {
+        var cur = state.guide;
+        if (!cur || sigOf(cur) !== sig) return;
+        if (r && r.blocked) {
+          if (r.message) guideWarn(r.message, true);
+          drawRings(cur);
+          return;
+        }
+        if (r && r.clear) { state.guide = null; clearGuideVisual(); return; }
+        if (r && r.guide) { state.guide = r.guide; paintGuide(true); }
+        if (r && r.message) guideOk(r.message);
+      })
+      .catch(function () {});
+  }
+
+  /* The step is satisfied. If the page already reported its own milestone the
+     guide has moved on by now and nothing is sent twice; otherwise the dock
+     reports it here, so a step is never left waiting on an unwired control. */
+  function stepDone(g, kind, data) {
+    var sig = sigOf(g);
+    if (kind === 'amount') {
+      setBarStatus('Amount detected ✓ — checking it…', 'ok');
+    }
+    var delay = kind === 'amount' ? 1000 : 520;
+    clearTimeout(actionTimer);
+    actionTimer = setTimeout(function () {
+      var cur = state.guide;
+      if (!cur || sigOf(cur) !== sig) return;                 // already moved on
+      if (cur.milestone) {
+        if (state.lastMilestoneKey === cur.milestone && Date.now() - state.lastMilestoneAt < 2600) return;
+        /* amount milestones are reported by the screen itself with the balance
+           they were checked against, so the dock never guesses one */
+        if (/:amount$/.test(String(cur.milestone))) return;
+        sendMilestone(cur.milestone, data || {}, sig);
+      } else {
+        advanceGuide(true);
+      }
+    }, delay);
+  }
+
+  /* A click anywhere on the page, in the capture phase so nothing the app does
+     can swallow it before the guide has read it. */
   document.addEventListener('click', function (ev) {
     var g = state.guide;
-    if (!g || !g.selector || !state.me || state.me.role === 'admin') return;
-    /* steps that wait for a real action advance from that action's milestone,
-       never from a click on the ringed control */
-    if (g.milestone) return;
+    if (!g || !state.me || state.me.role === 'admin' || g.complete) return;
     if (guidePageOf(g) !== path()) return;
-    var t = ev.target && ev.target.closest ? ev.target.closest(g.selector) : null;
-    if (!t) return;
-    if (guideAdvancing) return;
-    guideAdvancing = true;
-    setTimeout(function () { advanceGuide(); }, 650);
+    var node = ev.target;
+    if (!node || isPanelNode(node)) return;
+
+    var gs = groupSelector(g);
+    var expected = null;
+    try {
+      if (g.selector) expected = node.closest(g.selector);
+      else if (gs) expected = node.closest(gs);
+    } catch (e) { expected = null; }
+
+    if (expected) {
+      if (!isInteractive(expected)) return;                   // a panel, not a control
+      stepDone(g, 'click', {});
+      return;
+    }
+
+    /* A different option inside the group the step points at: the investor
+       picked the wrong one, and is told so straight away. */
+    if (g.selector && /\[\s*data-[a-z-]+=["'][^"']+["']\s*\]/i.test(g.selector) && node.closest) {
+      var grp = g.selector.replace(/=["'][^"']+["']/, '');
+      var other = node.closest(grp);
+      if (other) {
+        guideWarn('You picked a different option. Choose “' + (g.label || 'the circled option') + '” instead — it is circled on your screen.');
+        return;
+      }
+    }
+
+    /* A primary button that is not the one being guided: say so immediately
+       instead of letting the investor submit the wrong form. */
+    var btn = node.closest && node.closest('button,[role="button"]');
+    if (btn && !node.closest('a[href]') && !btn.matches('[data-back]') && !btn.closest('header,footer,nav')) {
+      var text = String(g.instruction || '');
+      var expectsPrimary = /tap|click|press|submit|proceed|confirm|upload|select|choose/i.test(text);
+      var targets = guideTargets(g);
+      var targetIsButton = targets.length && targets.some(function (t) { return /^(BUTTON|A|INPUT)$/.test(t.el.tagName) || t.el.getAttribute('role') === 'button'; });
+      if (expectsPrimary && (!targetIsButton || !!g.milestone)) {
+        guideWarn('That is not what I am guiding you to do yet. First: ' + String(g.label || 'the circled step') + ' — it is circled on your screen.');
+      }
+    }
   }, true);
 
-  function advanceGuide() {
+  /* Selects, file pickers and committed field values move the step at once. */
+  document.addEventListener('change', function (ev) {
+    var g = state.guide;
+    if (!g || !state.me || state.me.role === 'admin' || guidePageOf(g) !== path()) return;
+    var el = ev.target;
+    if (!el || isPanelNode(el)) return;
+    if (el.type === 'file') {
+      if (el.files && el.files.length && guidedField(g, el)) stepDone(g, 'file', {});
+      return;
+    }
+    if (el.tagName === 'SELECT' && guidedField(g, el)) {
+      stepDone(g, 'select', { value: el.value });
+      return;
+    }
+    if (/^(INPUT|TEXTAREA)$/.test(el.tagName) && guidedField(g, el) && valueIsDone(g, el)) {
+      stepDone(g, 'amount', amountData(g, el));
+    }
+  }, true);
+
+  function amountData(g, el) {
+    var data = {};
+    var v = +(el.value || 0);
+    if (v > 0) data.amount = v;
+    var net = document.querySelector('select#wd-network');
+    if (net && net.value) data.network = net.value;
+    return data;
+  }
+
+  /* Typing: as soon as the investor pauses on a valid value the step is read,
+     without waiting for them to leave the field. */
+  document.addEventListener('input', function (ev) {
+    var g = state.guide;
+    if (!g || !state.me || state.me.role === 'admin' || guidePageOf(g) !== path()) return;
+    var el = ev.target;
+    if (!el || !/^(INPUT|TEXTAREA)$/.test(el.tagName) || el.type === 'file') return;
+    if (!guidedField(g, el)) return;
+    var sig = sigOf(g);
+    clearTimeout(state.fieldTimer);
+    state.fieldTimer = setTimeout(function () {
+      var cur = state.guide;
+      if (!cur || sigOf(cur) !== sig) return;
+      if (!valueIsDone(cur, el)) return;
+      stepDone(cur, 'amount', amountData(cur, el));
+    }, 1150);
+  }, true);
+
+  /* Leaving an amount field empty is a mistake worth naming on the spot. */
+  document.addEventListener('blur', function (ev) {
+    var g = state.guide;
+    if (!g || !state.me || state.me.role === 'admin' || guidePageOf(g) !== path()) return;
+    var el = ev.target;
+    if (!el || !/^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
+    if (!guidedField(g, el) || !wantsAmount(g)) return;
+    if (String(el.value == null ? '' : el.value).trim() === '') {
+      guideWarn('That field is still empty. Type the amount first and I will continue with you.');
+    }
+  }, true);
+
+  /* ---- moving on -------------------------------------------------------- */
+
+  function advanceGuide(instant) {
+    if (guideAdvancing) return;
+    guideAdvancing = true;
     var page = path();
-    api('/api/chat/guide/advance', { method: 'POST', body: { page: page } }).then(function (r) {
+    var body = JSON.stringify({ page: page });
+    var done = function (r) {
       guideAdvancing = false;
       if (!r || !r.guide) { state.guide = null; clearGuideVisual(); return; }
       state.guide = r.guide;
-      paintGuide();
+      paintGuide(true);
       load();
-      if (r.body) toast('Step ' + (state.guide.step || '') + ' — ' + (state.guide.label || 'next'), 'ok');
-    }).catch(function () { guideAdvancing = false; });
+      if (r.body) guideOk('Step ' + (state.guide.step || '') + ' — ' + (state.guide.label || 'next'));
+    };
+    if (instant && window.fetch) {
+      fetch('/api/chat/guide/advance', {
+        method: 'POST', credentials: 'same-origin', keepalive: true,
+        headers: { 'content-type': 'application/json' }, body: body,
+      }).then(function (res) { return res.json(); }).then(done).catch(function () { guideAdvancing = false; });
+      return;
+    }
+    api('/api/chat/guide/advance', { method: 'POST', body: { page: page } }).then(done).catch(function () { guideAdvancing = false; });
   }
 
-  function goNextGuide() { if (!guideAdvancing) { guideAdvancing = true; advanceGuide(); } }
+  function goNextGuide() { if (!guideAdvancing) advanceGuide(true); }
+
+  function backGuide() {
+    if (guideAdvancing) return;
+    guideAdvancing = true;
+    api('/api/chat/guide/advance', { method: 'POST', body: { page: path(), dir: 'prev' } })
+      .then(function (r) {
+        guideAdvancing = false;
+        if (!r || !r.guide) { state.guide = null; clearGuideVisual(); return; }
+        state.guide = r.guide;
+        paintGuide(true);
+        load();
+      })
+      .catch(function () { guideAdvancing = false; });
+  }
 
   function stopGuideLocal() {
     api('/api/chat/guide/stop', { method: 'POST', body: {} }).catch(function () {});
@@ -644,8 +1072,62 @@
     api('/api/chat/guide?page=' + encodeURIComponent(path())).then(function (r) {
       state.guide = (r && r.guide) || null;
       paintGuide();
+      scheduleRelayout();
     }).catch(function () {});
   }
+
+  /* A faster loop than the message poll, and only while a walkthrough is live:
+     the worker's own progress (for example a milestone the page reported) lands
+     on the screen within about a second. */
+  setInterval(function () {
+    if (document.hidden || !state.me || state.me.role === 'admin') return;
+    guideTick += 1;
+    if (state.guide) syncGuide();
+    else if (guideTick % 4 === 0) syncGuide();
+  }, GUIDE_MS_ACTIVE);
+
+  window.addEventListener('scroll', function () { if (state.guide) scheduleRelayout(); }, { passive: true });
+  window.addEventListener('resize', function () { if (state.guide) scheduleRelayout(); });
+  /* SPA screens redraw without a page load: keep the circles on the new DOM and
+     re-point the guide when the route changes. */
+  setInterval(function () {
+    if (!state.me || state.me.role === 'admin') return;
+    if (path() !== routeSeen) { routeSeen = path(); syncGuide(); }
+    if (state.guide) scheduleRelayout();
+  }, 700);
+
+  if (window.MutationObserver) {
+    var mo = new MutationObserver(function () { if (state.guide) scheduleRelayout(); });
+    try { mo.observe(document.body, { childList: true, subtree: true }); } catch (e) {}
+  }
+
+  /* a short “no” tone for a wrong action, a soft “yes” for a detected one */
+  function tone(freqs) {
+    try {
+      beepCtx = beepCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (beepCtx.state === 'suspended') beepCtx.resume();
+      var t0 = beepCtx.currentTime;
+      freqs.forEach(function (f, i) {
+        var o = beepCtx.createOscillator();
+        var gn = beepCtx.createGain();
+        o.type = 'sine';
+        o.frequency.value = f;
+        gn.gain.setValueAtTime(0.0001, t0 + i * 0.1);
+        gn.gain.exponentialRampToValueAtTime(0.12, t0 + i * 0.1 + 0.02);
+        gn.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.1 + 0.13);
+        o.connect(gn).connect(beepCtx.destination);
+        o.start(t0 + i * 0.1);
+        o.stop(t0 + i * 0.1 + 0.15);
+      });
+    } catch (e) {}
+  }
+  function nopeTone() { tone([300, 220]); }
+
+  /* the bar's Back button (Next / Open / Stop are handled by the panel handler) */
+  document.addEventListener('click', function (ev) {
+    var back = ev.target.closest && ev.target.closest('[data-apc-gback]');
+    if (back) { ev.preventDefault(); backGuide(); }
+  });
 
   /* --------------------------------------------------- operator alerts */
 
@@ -1185,9 +1667,20 @@
        approved reversal, which no longer needs to be circled) */
     stop: function () { stopGuideLocal(); },
     milestone: function (key, data) {
+      /* remember that the page itself reported this step, so the dock's own
+         detector never sends the same milestone twice */
+      state.lastMilestoneKey = String(key || '');
+      state.lastMilestoneAt = Date.now();
       return api('/api/chat/guide/milestone', { method: 'POST', body: { key: key, data: data || {} } })
         .then(function (r) {
-          if (r && r.guide) { state.guide = r.guide; paintGuide(); }
+          if (r && r.blocked) {
+            /* the value cannot work (for example more than the balance): the
+               step stays put and the investor is told on the spot */
+            if (r.message) guideWarn(r.message, true);
+            else guideWarn('That value cannot be used here — check it and try again.');
+            return r;
+          }
+          if (r && r.guide) { state.guide = r.guide; paintGuide(true); }
           else if (r && r.clear) { state.guide = null; clearGuideVisual(); }
           if (r && r.message) toast(r.message, 'ok');
           return r;
