@@ -518,6 +518,98 @@ async function withUserAvatars(response, env, listKey, idField) {
   return new Response(JSON.stringify(data), { status: response.status, headers });
 }
 
+
+/* ---------------------------------------------------------------------------
+   Telegram verification delivery.
+   Telegram forbids a bot from opening a chat: sendMessage only reaches a chat
+   that has started the bot. So the app sends Immediately when it already knows
+   the chat id (this account, or the same Telegram handle on an earlier account),
+   and otherwise hands back the official deep link — which the sign-up screen
+   opens by itself, so the investor never presses an "Open Telegram" button.
+--------------------------------------------------------------------------- */
+
+const TG_API = 'https://api.telegram.org/bot';
+
+async function tgSendMessage(env, chatId, text, buttonUrl) {
+  const token = (env && env.TELEGRAM_BOT_TOKEN) || '';
+  if (!token) return { ok: false, error: 'telegram_token_missing' };
+  const body = {
+    chat_id: chatId,
+    text,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+  };
+  if (buttonUrl) body.reply_markup = { inline_keyboard: [[{ text: '✅ Verify my account', url: buttonUrl }]] };
+  try {
+    const res = await fetch(TG_API + token + '/sendMessage', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = await res.json().catch(() => ({}));
+    return { ok: !!j.ok, error: j.ok ? null : (j.description || 'send_failed') };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  }
+}
+
+async function botHandle(env) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'tg_bot_username'").first();
+    if (row && row.value) return String(row.value);
+  } catch (_) {}
+  return 'Assetpulse_infobot';
+}
+
+/* POST /api/verify/push — called by the sign-up screen right after the account
+   exists. Signed-in only; it can only ever send to the caller's own Telegram. */
+async function verifyPush(request, env, origin) {
+  const me = await pkUserFromCookie(request, env);
+  if (!me) return pkJson({ ok: false, error: 'sign_in_required' }, 401);
+  const u = await env.DB.prepare(
+    'SELECT id, full_name, verify_token, telegram_chat_id, telegram_username, email_verified FROM users WHERE id = ?',
+  ).bind(me.id).first();
+  if (!u) return pkJson({ ok: false, error: 'account_not_found' }, 404);
+  if (Number(u.email_verified) === 1) return pkJson({ ok: true, sent: false, already_verified: true });
+  if (!u.verify_token) return pkJson({ ok: true, sent: false, error: 'no_token' });
+
+  const link = `${origin}/verify?token=${u.verify_token}`;
+  const deepLink = `https://t.me/${await botHandle(env)}?start=verify_${u.verify_token}`;
+  const first = String(u.full_name || '').split(' ')[0] || 'investor';
+
+  let chatId = u.telegram_chat_id ? String(u.telegram_chat_id) : '';
+  if (!chatId && u.telegram_username) {
+    /* the same Telegram handle may already be linked on an earlier account —
+       that is the same person, so their chat id can receive this link */
+    const alt = await env.DB.prepare(
+      'SELECT telegram_chat_id FROM users WHERE telegram_username = ? AND telegram_chat_id IS NOT NULL AND telegram_chat_id != ? LIMIT 1',
+    ).bind(String(u.telegram_username), '').first().catch(() => null);
+    if (alt && alt.telegram_chat_id) chatId = String(alt.telegram_chat_id);
+  }
+  if (!chatId) return pkJson({ ok: true, sent: false, needs_start: true, deepLink });
+
+  const sent = await tgSendMessage(
+    env,
+    chatId,
+    [
+      '🔐 <b>Verify your Assetpulse account</b>',
+      '',
+      `Hello ${String(first).replace(/[<>&]/g, '')} — tap the button below to verify your account. The link is valid for 24 hours and works once.`,
+      '',
+      `<a href="${link}">${link}</a>`,
+    ].join('\n'),
+    link,
+  );
+  try {
+    await env.DB.prepare(
+      `UPDATE verify_deliveries SET status = ?, telegram_chat_id = ?, sent_at = datetime('now'), detail = ?
+        WHERE user_id = ? AND channel = 'telegram' AND status IN ('pending','awaiting_start')`,
+    ).bind(sent.ok ? 'sent' : 'failed', chatId, sent.ok ? null : String(sent.error || '').slice(0, 200), u.id).run();
+  } catch (_) {}
+  if (sent.ok) return pkJson({ ok: true, sent: true, deepLink: null });
+  return pkJson({ ok: true, sent: false, needs_start: true, deepLink, error: sent.error });
+}
+
 function pokeCycleKeeper(env, ctx) {
   if (Date.now() - lastCyclePing < 3600000) return;
   lastCyclePing = Date.now();
@@ -567,6 +659,7 @@ export default {
       pokeCycleKeeper(env, ctx);
       return withLiveAvatar(request, await proxy(request, url, env), env);
     }
+    if (url.pathname === '/api/verify/push' && request.method === 'POST') return verifyPush(request, env, url.origin);
     if (url.pathname === '/api/news/crypto' && request.method === 'GET') return cryptoWire(env);
     if (url.pathname.startsWith('/api/passkey/')) {
       const r = await pkRoutes(request, env, url);
@@ -577,6 +670,36 @@ export default {
       if (res.ok) avatarCache.clear();
       return res;
     }
+    if (url.pathname === '/verify' && request.method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      let owner = null;
+      if (token && env.DB) {
+        owner = await env.DB.prepare('SELECT id, email, username, full_name FROM users WHERE verify_token = ?').bind(token).first().catch(() => null);
+      }
+      /* let the Worker perform the verification exactly as before */
+      const upstream = await fetch(new URL('/verify' + url.search, UPSTREAM).toString(), { redirect: 'manual', headers: { cookie: request.headers.get('cookie') || '' } }).catch(() => null);
+      const location = upstream && upstream.headers.get('location');
+      const loc = String(location || '');
+      /* a link that cannot be used keeps the Worker's own message */
+      if (!upstream || upstream.status >= 400 || loc.indexOf('state=invalid') !== -1) {
+        return new Response(null, { status: 302, headers: { location: '/verified?state=invalid', 'cache-control': 'no-store' } });
+      }
+      if (loc.indexOf('/verify-notice') !== -1) {
+        return new Response(null, { status: 302, headers: { location: loc, 'cache-control': 'no-store' } });
+      }
+      let cookie = '';
+      if (owner && owner.id) {
+        try {
+          const sess = await pkSession(env, owner.id, owner);
+          cookie = sess.cookie;
+        } catch (_) {}
+      }
+      const dest = cookie ? '/dashboard?verified=1' : '/login?verified=1';
+      const headers = new Headers({ location: dest, 'cache-control': 'no-store' });
+      if (cookie) headers.append('set-cookie', cookie);
+      return new Response(null, { status: 302, headers });
+    }
+
     const avatarList = AVATAR_LISTS[url.pathname];
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);

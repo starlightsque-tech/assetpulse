@@ -571,7 +571,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=44), which creates two instances and therefore two copies of the
+     app.js?v=46), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -1342,6 +1342,9 @@ PAGES['verify-notice'] = async (me) => {
     resend.onclick = async () => {
       resend.disabled = true;
       try {
+        /* Telegram chosen? push straight into the chat when the bot knows it */
+        const pushed = await api('/api/verify/push', { method: 'POST', body: '{}' }).catch(() => null);
+        if (pushed && pushed.sent) { toast('Verification link sent to your Telegram.'); resend.disabled = false; return; }
         const r = await api('/api/auth/resend', { method: 'POST' });
         if (r.verificationUrl) showVerifyLink(host, r.verificationUrl);
         toast(r.message || 'Verification email sent.');
@@ -1378,22 +1381,30 @@ PAGES['verify-notice'] = async (me) => {
     }
     if (state.delivery_status === 'sent' || state.telegram_linked) {
       status.textContent = 'link sent';
-      copy.innerHTML = 'Your verification link is in the Telegram chat — tap <b>✅ Verify my account</b> there.';
+      copy.innerHTML = 'Your verification link is in your Telegram chat — tap <b>✅ Verify my account</b> there. This page takes you into your account by itself.';
+      if (open) open.classList.add('hidden');
+      if (linkBox) linkBox.classList.add('hidden');
     }
     const title = host.querySelector('h1');
     const sub = host.querySelector('p');
     if (title) title.textContent = 'Verify with Telegram';
-    if (sub) sub.textContent = 'Tap Start in our bot and the verification link arrives in the chat. This page updates by itself the moment your account is verified.';
+    if (sub) sub.textContent = 'Your verification link arrives in the bot chat. This page signs you in as soon as it is tapped.';
+    /* The Telegram tab is opened by the sign-up click itself; if the browser
+       blocked it, the Open button below is the fallback — never a silent dead end. */
     const timer = setInterval(async () => {
       if (!document.body.contains(panel)) { clearInterval(timer); return; }
       const s2 = await api('/api/verify/state').catch(() => null);
       if (!s2) return;
-      if (s2.verified) { clearInterval(timer); location.href = '/verified?state=ok'; return; }
+      if (s2.verified) {
+        clearInterval(timer);
+        location.href = '/dashboard?verified=1';
+        return;
+      }
       if (s2.delivery_status === 'sent' && status.textContent !== 'link sent') {
         status.textContent = 'link sent';
         copy.innerHTML = 'Your verification link is in the Telegram chat — tap <b>✅ Verify my account</b> there.';
       }
-    }, 4000);
+    }, 2000);
     window.__apVerifyTimer && clearInterval(window.__apVerifyTimer);
     window.__apVerifyTimer = timer;
   }
@@ -1414,12 +1425,15 @@ function showVerifyLink(host, url) {
 PAGES['verified'] = async () => {
   const state = new URLSearchParams(location.search).get('state') || 'ok';
   const host = document.querySelector('#view');
+  /* verification is done — go straight in, no extra tap */
+  if (state === 'ok') setTimeout(() => { if (document.body.contains(host)) location.replace('/dashboard?verified=1'); }, 1500);
   host.innerHTML = state === 'ok'
     ? `<div class="card card-pad text-center">
          <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-green/10 text-green">${ICONS.check}</div>
          <h1 class="display mt-4 text-[20px] font-bold">Your email is verified 🎉</h1>
          <p class="mt-2 text-[12.5px] text-muted">Your account is active and a welcome email is on its way. All features are unlocked.</p>
          <div class="mt-5 flex justify-center gap-2"><a class="btn btn-dark btn-sm" href="/dashboard">Open dashboard</a><a class="btn btn-ghost btn-sm" href="/plans">Browse strategies</a></div>
+         <p class="mt-3 text-[10.5px] text-muted" data-verified-countdown>Taking you into your account…</p>
        </div>`
     : `<div class="card card-pad text-center">
          <h1 class="display text-[18px] font-bold">This verification link is invalid or already used</h1>
@@ -1579,6 +1593,17 @@ function hydrateCountrySelects() {
   });
 }
 
+/* A Telegram handle can arrive as @name, name, t.me/name or a full
+   https://t.me/name link — all four mean the same account. */
+function normalizeTgHandle(v) {
+  let s = String(v || '').trim();
+  s = s.replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, '');
+  s = s.replace(/^(?:www\.)?t\.me\//i, '');
+  s = s.replace(/^@+/, '');
+  s = s.replace(/[/?#].*$/, '');
+  return s.trim();
+}
+
 PAGES.signup = async () => {
   hydrateCountrySelects();
   let ref = (new URLSearchParams(location.search).get('ref') || '').trim();
@@ -1608,9 +1633,17 @@ PAGES.signup = async () => {
     e.preventDefault();
     const btn = f.querySelector('button[type="submit"]');
     btn.disabled = true;
+    /* Telegram only delivers to a chat that has started the bot, so the deep
+       link must be opened from a real user gesture. Open the tab NOW (before
+       the request), then point it at the bot the moment the account exists —
+       the investor never has to find and press an "Open Telegram" button. */
+    let tgTab = null;
+    const wantsTelegram = document.querySelector('input[name="verifyVia"]:checked')?.value === 'telegram';
+    if (wantsTelegram) { try { tgTab = window.open('', '_blank'); } catch (_) { tgTab = null; } }
     try {
       const payload = Object.fromEntries(new FormData(f).entries());
       payload.ref = String(payload.ref || ref || '').trim();
+      if (payload.telegram) payload.telegram = normalizeTgHandle(payload.telegram);
       const r = await api('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) });
       if (r.verificationUrl) {
         try { sessionStorage.setItem('ap_verify_url', r.verificationUrl); } catch (_) {}
@@ -1624,9 +1657,28 @@ PAGES.signup = async () => {
       if (r.verificationEmail === 'failed') {
         toast('Account created. Email delivery is unavailable, so use the verification link shown on the next screen.', 'err');
       }
-      if (r.verifyChannel === 'telegram') toast('Account created — open Telegram to receive your verification link.');
+      if (r.verifyChannel === 'telegram') {
+        /* 1st choice: the bot already knows this chat, so the link is pushed now
+           and nothing needs opening. 2nd: Telegram's deep link, opened for them. */
+        let push = null;
+        try { push = await api('/api/verify/push', { method: 'POST', body: '{}' }); } catch (_) { push = null; }
+        if (push && push.sent) {
+          if (tgTab) { try { tgTab.close(); } catch (_) {} }
+          toast('Account created — your verification link was sent to Telegram.');
+        } else if (r.telegramLink && tgTab) {
+          try { tgTab.location.href = r.telegramLink; } catch (_) {}
+          try { sessionStorage.setItem('ap_tg_autosent', '1'); } catch (_) {}
+          toast('Account created — Telegram opened, tap Start and the link arrives.');
+        } else {
+          if (tgTab) { try { tgTab.close(); } catch (_) {} }
+          toast('Account created — tap the Telegram button on the next screen.');
+        }
+      }
       location.href = r.redirect || '/verify-notice';
-    } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    } catch (err) {
+      if (tgTab) { try { tgTab.close(); } catch (_) {} }
+      toast(err.message, 'err'); btn.disabled = false;
+    }
   };
 };
 
