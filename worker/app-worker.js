@@ -18186,6 +18186,18 @@ async function runTradeBookPipeline(env, { closeDay = false, maxProposals = 8 } 
   out.interest = desk?.interest || null;
   const missed = await closeMissingCycles(env.BOOK_DB, "assetpulse.desk");
   out.closed_missing = (missed || []).map((r) => r.cycle_date);
+  /* Audit: a run can be flagged mirrored while its pool row never landed
+     (DB cut-over, a failed insert). Reset those so they are ingested below. */
+  try {
+    const flagged = await env.BOOK_DB.prepare(
+      `SELECT id, cycle_date FROM settlement_runs WHERE mirrored = 1 AND status != 'open'`
+    ).all();
+    for (const r of flagged.results || []) {
+      const day = String(r.cycle_date || "").slice(0, 10);
+      const row = await env.DB.prepare("SELECT 1 AS ok FROM investor_pool_daily WHERE day = ?").bind(day).first().catch(() => null);
+      if (!row) await env.BOOK_DB.prepare("UPDATE settlement_runs SET mirrored = 0 WHERE id = ?").bind(r.id).run();
+    }
+  } catch (_) {}
   const { results } = await env.BOOK_DB.prepare(
     `SELECT * FROM settlement_runs
       WHERE mirrored = 0 AND status != 'open'
@@ -18198,6 +18210,12 @@ async function runTradeBookPipeline(env, { closeDay = false, maxProposals = 8 } 
       continue;
     }
     const dist = await distributeDay(env, ing.day);
+    /* only flag the run when the pool row is verifiably in this database */
+    const landed = await env.DB.prepare("SELECT 1 AS ok FROM investor_pool_daily WHERE day = ?").bind(ing.day).first().catch(() => null);
+    if (!landed) {
+      out.errors.push(`${run.cycle_date}: pool row missing after ingest`);
+      continue;
+    }
     await env.BOOK_DB.prepare("UPDATE settlement_runs SET mirrored = 1 WHERE id = ?").bind(run.id).run();
     out.mirrored.push({
       day: ing.day,
