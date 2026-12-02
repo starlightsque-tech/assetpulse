@@ -707,6 +707,16 @@ export default {
     }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     if (url.pathname === '/tawk.js') return proxy(request, url, env);
+    /* /team/<slug> is a client-rendered profile, but Pages has no file with that
+       extensionless name and would answer it as an octet-stream download. Serve
+       the profile shell as HTML so the router can read the slug. */
+    if (url.pathname.startsWith('/team/')) {
+      const shell = await env.ASSETS.fetch(new Request(new URL('/team-profile', url.origin).toString(), request));
+      const h = new Headers(shell.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'no-store');
+      return new Response(shell.body, { status: shell.status, headers: h });
+    }
     if (env && env.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
   },
