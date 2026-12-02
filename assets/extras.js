@@ -2233,6 +2233,19 @@ export const EXTRA_ADMIN_TABS = {
     </div>`;
     const rb = panel.querySelector('[data-site-refresh]');
     if (rb) rb.onclick = () => EXTRA_ADMIN_TABS.site(panel);
+    /* keep the panel in step with the newest published build: poll the static
+       version.json and re-render as soon as its version changes */
+    clearInterval(window.__apSiteVerTimer);
+    const seenVersion = v.version || d.version || '';
+    window.__apSiteVerTimer = setInterval(async () => {
+      if (document.hidden) return;
+      if (!document.body.contains(panel)) { clearInterval(window.__apSiteVerTimer); return; }
+      const fresh = await fetch('/version.json?_=' + Date.now(), { cache: 'no-store' }).then((x) => x.json()).catch(() => null);
+      if (fresh && (fresh.version || '') !== seenVersion) {
+        clearInterval(window.__apSiteVerTimer);
+        EXTRA_ADMIN_TABS.site(panel);
+      }
+    }, 60000);
   },
 
   certificate: async (panel) => {

@@ -1,3 +1,14 @@
+> ## ⛔ CURRENT PUBLISHED VERSION — DO NOT DOWNGRADE
+>
+> **Always start from the `latest-published` tag / `main` HEAD and from
+> `version.json`.** This repository is the source of the live build at
+> <https://assetpulse-app.pages.dev>. Do **not** rebuild from an older tag,
+> branch, archive or screenshot: it will roll the app back.
+>
+> The authoritative record is **`LATEST_VERSION.md`** and **`version.json`** at
+> the repository root. Publish with `tools/publish.sh`, which stamps the new
+> version automatically.
+
 # AssetPulse
 
 Static web app for AssetPulse (deposits, withdrawals, plans, investor portal,
