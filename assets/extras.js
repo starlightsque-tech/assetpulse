@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=49';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=50';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1750,7 +1750,21 @@ export const EXTRA_ADMIN_TABS = {
 
   withdrawals: async (panel) => {
     const { withdrawals } = await api('/api/admin/withdrawals');
-    panel.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Withdrawals</h2>
+    const { verifications } = await api('/api/admin/withdrawal-verifications').catch(() => ({ verifications: [] }));
+    const vopen = (verifications || []).filter((v) => v.status !== 'approved' && v.status !== 'rejected');
+    panel.innerHTML = `${vopen.length ? `<div class="card p-4 mb-3" style="border:1px solid #f0d9a8;background:#fffdf6">
+      <h2 class="display text-[13.5px] font-bold">Withdrawal limit verifications</h2>
+      <p class="mt-1 text-[11px] text-muted">These investors are frozen because their request exceeded their tier limit. Confirm the fee payment, then unfreeze.</p>
+      <div class="mt-2 space-y-2">${vopen.map((v) => `<div class="rounded-lg bg-white p-3" style="border:1px solid #eee3c8">
+        <div class="flex flex-wrap items-center justify-between gap-2"><div><b class="text-[12px]">${esc(v.full_name || v.email)}</b> <span class="text-[10px] text-muted">· ${esc(v.email)}</span></div>${badge(v.status)}</div>
+        <div class="mt-1 text-[11px] text-muted">Requested ${fmtUSD(v.amount)} · limit ${fmtUSD(v.limit_once, 0)} · fee ${fmtUSD(v.fee)} · ${esc(v.network || '')} ${esc(v.address || '')}</div>
+        <div class="mt-2 flex flex-wrap gap-2">
+          ${v.slip ? `<button class="btn btn-ghost btn-sm" data-vf-view="${v.id}">View slip</button>` : '<span class="text-[10px] text-muted">No slip uploaded yet</span>'}
+          <button class="btn btn-green btn-sm" data-vf-ok="${v.id}">Confirm payment &amp; unfreeze</button>
+          <button class="btn btn-ghost btn-sm" data-vf-no="${v.id}">Reject</button>
+        </div>
+      </div>`).join('')}</div></div>` : ''}
+      <div class="card p-4"><h2 class="display text-[13.5px] font-bold">Withdrawals</h2>
       <p class="mt-1 text-[11px] text-muted">Pending requests are invisible to the user's notification feed until you approve them. You can correct the network and wallet address before approving.</p>
       <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Amount</th><th>Network</th><th>Address</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${withdrawals.map((x) => `<tr><td><b>${esc(x.full_name)}</b><div class="text-[10px] text-muted">${esc(x.email)}</div></td>
@@ -1773,6 +1787,21 @@ export const EXTRA_ADMIN_TABS = {
         toast(r.message || 'Updated.');
         EXTRA_ADMIN_TABS.withdrawals(panel);
       } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-vf-ok]').forEach((b) => (b.onclick = async () => {
+      if (!confirm('Confirm the fee payment and unfreeze this investor?')) return;
+      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfOk, action: 'approve' }) }); toast(r.message); EXTRA_ADMIN_TABS.withdrawals(panel); }
+      catch (e) { toast(e.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-vf-no]').forEach((b) => (b.onclick = async () => {
+      const note = prompt('Reason for rejecting (optional)') || '';
+      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfNo, action: 'reject', note }) }); toast(r.message); EXTRA_ADMIN_TABS.withdrawals(panel); }
+      catch (e) { toast(e.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-vf-view]').forEach((b) => (b.onclick = () => {
+      const v = (verifications || []).find((x) => String(x.id) === String(b.dataset.vfView));
+      if (!v || !v.slip) return;
+      const w = window.open('', '_blank'); if (w) w.document.write(`<title>Payment slip</title><img src="${v.slip}" style="max-width:100%">`);
     }));
     async function review(id, action) {
       const note = action === 'reject' ? prompt('Reason for declining (optional)') || '' : '';
@@ -2380,6 +2409,9 @@ export async function withdraw() {
   const wab = d.balances.wab;
   const approvedId = +new URLSearchParams(location.search).get('approved') || null;
   const rows = hist.withdrawals || [];
+  const vd = await api('/api/withdraw/verification').catch(() => ({}));
+  const frozen = !!vd.frozen;
+  const ver = vd.verification || null;
 
   const pendingCard = (x) => `<div class="rounded-xl border border-warn-line bg-warn-bg p-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2405,14 +2437,7 @@ export async function withdraw() {
     </div>
   </div>`;
 
-  view(`<div class="mx-auto max-w-[680px] space-y-3">
-    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Withdraw</h1></div>
-    <div class="grad-card grad-purple">
-      <div class="cap">WAB — withdrawal account balance</div>
-      <div class="amt numeric">${fmtUSD(wab)}</div>
-      <div class="note">Withdrawals are paid only from WAB. Transfer from Capital to WAB first if needed.</div>
-    </div>
-    <div class="card p-4">
+const formCard = `    <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">New withdrawal</h2>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div><label class="field-label">Amount (USD)</label><input class="field numeric" type="number" min="0" data-wd-amount placeholder="0.00" /></div>
@@ -2424,7 +2449,43 @@ export async function withdraw() {
       <button class="btn btn-dark mt-4 w-full" data-wd-submit>Submit withdrawal</button>
       <p class="mt-2 text-[10.5px] text-muted">You will only receive a notification after our team reviews and approves the request.</p>
     </div>
-    <div class="card p-4"><h2 class="display text-[13px] font-bold">Withdrawal history</h2>
+`;
+    const verifyCard = (v) => {
+      if (!v) return `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Withdrawal access frozen</h2>
+        <p class="mt-1 text-[11.5px] leading-relaxed text-muted">Withdrawals on this account are frozen pending a limit verification. Open support chat to request the verification.</p>
+        <a class="btn btn-dark mt-3 w-full" href="/chat" style="justify-content:center">Request verification</a></div>`;
+      const st = String(v.status || 'pending');
+      return `<div class="card p-4" style="border:1px solid #f0d9a8;background:#fffdf6">
+        <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Withdrawal access frozen</h2>${badge(st)}</div>
+        <p class="mt-1 text-[11.5px] leading-relaxed text-[#6d5a1d]">Your ${fmtUSD(v.amount)} request is above your account's ${fmtUSD(v.limit_once, 0)} single-withdrawal limit. To lift the freeze, pay the verification fee below, upload the payment slip, and the team will unfreeze your withdrawals.</p>
+        <div class="mt-3 rounded-lg bg-white p-3 text-[11.5px]" style="border:1px solid #eee3c8">
+          <div class="flex justify-between py-0.5"><span class="text-muted">Verification fee</span><b>${fmtUSD(v.fee)} USDT</b></div>
+          <div class="flex justify-between py-0.5"><span class="text-muted">Network</span><b>USDT · TRON (TRC20)</b></div>
+          <div class="mt-1"><div class="text-muted">Payment address</div>
+            <div class="mt-1 flex items-start gap-2"><code class="break-all text-[11px]" data-vf-addr>${esc(v.pay_address || 'Address will appear here — contact support')}</code>
+            <button class="btn btn-ghost btn-sm" type="button" data-vf-copy>Copy</button></div>
+          </div>
+        </div>
+        <div class="mt-2 rounded-lg bg-page p-2.5 text-[10.5px] leading-relaxed text-muted">
+          Send exactly <b>${fmtUSD(v.fee)} USDT</b> on TRC20 to the address above. Then upload a picture of the transaction receipt. The fee is a one-time verification charge, not a withdrawal.
+        </div>
+        <input type="file" accept="image/*" class="hidden" data-vf-file />
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" type="button" data-vf-upload>Upload payment slip</button>
+          <a class="btn btn-ghost btn-sm" href="/chat">Request verification in chat</a>
+        </div>
+        <div class="mt-2 text-[10.5px]" data-vf-note>${st === 'paid' ? 'Slip received — waiting for the team to confirm your payment.' : ''}</div>
+      </div>`;
+    };
+
+  view(`<div class="mx-auto max-w-[680px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Withdraw</h1></div>
+    <div class="grad-card grad-purple">
+      <div class="cap">WAB — withdrawal account balance</div>
+      <div class="amt numeric">${fmtUSD(wab)}</div>
+      <div class="note">Withdrawals are paid only from WAB. Transfer from Capital to WAB first if needed.</div>
+    </div>
+${frozen ? verifyCard(ver) : formCard}    <div class="card p-4"><h2 class="display text-[13px] font-bold">Withdrawal history</h2>
       ${rows.length ? rows.slice(0, 20).map((x) => x.status === 'pending' || x.status === 'processing' ? pendingCard(x) : x.status === 'approved' || x.status === 'sent' ? approvedCard(x) : `<div class="rounded-xl border border-warn-line bg-warn-bg p-3">
         <div class="flex items-center justify-between gap-2"><b class="text-[12px] text-[#5b4a17]">${fmtUSD(x.amount)} USDT · declined</b>${badge('declined')}</div>
         <p class="mt-1 text-[11px] text-[#6d5a1d]">Sorry, your withdrawal was declined. ${esc(x.review_note || '')} <b>Try again!</b> Or need help/assistance?</p>
@@ -2433,13 +2494,48 @@ export async function withdraw() {
     </div>
   </div>`);
 
-  $('[data-wd-submit]').onclick = async (e) => {
+  const wdSubmit = $('[data-wd-submit]');
+  if (wdSubmit) wdSubmit.onclick = async (e) => {
     e.currentTarget.disabled = true;
     try {
       const r = await api('/api/withdraw', { method: 'POST', body: JSON.stringify({ amount: $('[data-wd-amount]').value, address: $('[data-wd-address]').value, network: $('[data-wd-network]').value }) });
-      toast(r.message || 'Withdrawal request submitted.');
-      withdraw();
+      toast(r.message || (r.frozen ? 'Withdrawal access is frozen pending verification.' : 'Withdrawal request submitted.'));
+      if (r.frozen) { withdraw(); return; }
     } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+  const vfCopy = $('[data-vf-copy]');
+  if (vfCopy) vfCopy.onclick = async () => {
+    const addr = ($('[data-vf-addr]') || {}).textContent || '';
+    try { await navigator.clipboard.writeText(addr.trim()); toast('Address copied.'); } catch (_) { toast('Copy the address manually.', 'err'); }
+  };
+  const vfFile = $('[data-vf-file]');
+  const vfUpload = $('[data-vf-upload]');
+  if (vfUpload && vfFile) vfUpload.onclick = () => vfFile.click();
+  if (vfFile) vfFile.onchange = async () => {
+    const f = vfFile.files && vfFile.files[0];
+    if (!f || !ver) return;
+    const note = $('[data-vf-note]');
+    try {
+      if (note) note.textContent = 'Preparing the picture…';
+      const dataUrl = await new Promise((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const scale = Math.min(1, 900 / (img.width || 900));
+            const c = document.createElement('canvas');
+            c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/jpeg', 0.72));
+          };
+          img.onerror = reject; img.src = rd.result;
+        };
+        rd.onerror = reject; rd.readAsDataURL(f);
+      });
+      const r = await api('/api/withdraw/verification/slip', { method: 'POST', body: JSON.stringify({ id: ver.id, slip: dataUrl }) });
+      toast(r.message || 'Payment slip uploaded.');
+      withdraw();
+    } catch (e) { if (note) note.textContent = e.message || 'Could not upload the slip.'; }
   };
   $$('[data-wd-retry]').forEach((b) => (b.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' })));
   $$('[data-support]').forEach((b) => (b.onclick = () => {

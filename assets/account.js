@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=49';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=50';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=38';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=40';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -46,6 +46,39 @@ document.addEventListener('click', async (ev) => {
     location.reload();
   } catch (err) { toast(err.message, 'err'); }
 });
+
+
+/* When an admin uses "Login as user", keep their own session token and show a
+   fixed way back to the admin console on every investor page. */
+function paintReturnToAdmin() {
+  if (typeof document === 'undefined') return;
+  let token = '';
+  try { token = localStorage.getItem('ap_admin_token') || ''; } catch (_) {}
+  if (!token || location.pathname.startsWith('/admin')) {
+    const ex = document.querySelector('[data-return-admin]');
+    if (ex) ex.remove();
+    return;
+  }
+  if (document.querySelector('[data-return-admin]')) return;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.setAttribute('data-return-admin', '1');
+  b.textContent = '← Return to admin panel';
+  b.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;padding:10px 14px;border-radius:999px;background:#1b2330;color:#fff;font:700 12px Inter,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.18);cursor:pointer';
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Returning…';
+    try {
+      const r = await api('/api/admin/return', { method: 'POST', body: JSON.stringify({ token }) });
+      localStorage.removeItem('ap_admin_token');
+      location.href = r.redirect || '/admin';
+    } catch (e) { toast(e.message, 'err'); b.disabled = false; b.textContent = '← Return to admin panel'; }
+  };
+  document.body.appendChild(b);
+}
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paintReturnToAdmin);
+  else paintReturnToAdmin();
+}
 
 const TIER = {
   free: { label: 'Free', cls: 'tier-free', star: false },
@@ -2940,6 +2973,7 @@ ADMIN_TABS.users = async (panel) => {
       if (!confirm(`Sign in as ${btn.dataset.email}? You can return by signing in as an admin again.`)) return;
       try {
         const r = await api('/api/admin/login-as', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.loginAs }) });
+        try { if (r.adminToken) localStorage.setItem('ap_admin_token', r.adminToken); } catch (_) {}
         toast(`Logged in as ${r.as}`);
         location.href = r.redirect || '/dashboard';
       } catch (err) { toast(err.message, 'err'); }
