@@ -4,7 +4,7 @@
   const $$ = (s) => [...document.querySelectorAll(s)];
   const fmt = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const dt = (s) => { if (!s) return '—'; const norm = String(s).replace(' ', 'T').replace(/([+-]\\d{2})$/, '$1:00'); const d = new Date(norm); return isNaN(d) ? '—' : d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+  const dt = (s) => { if (!s) return '—'; const norm = String(s).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'); const d = new Date(norm); return isNaN(d) ? '—' : d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
   const TYPES = [['all', 'All'], ['deposit', 'Deposit'], ['withdraw', 'Withdraw'], ['invest', 'Invest'], ['profit', 'Profit'], ['bonus', 'Bonus'], ['referral', 'Referral'], ['swap', 'Swap']];
   const state = { page: 1, type: 'all', asset: 'all', status: 'all', rows: [], pages: 1, overview: null };
   let lineChart = null, donut = null;

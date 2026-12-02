@@ -4,7 +4,7 @@
   const $$ = (s) => [...document.querySelectorAll(s)];
   const fmt = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const dt = (s) => { if (!s) return '—'; const norm = String(s).replace(' ', 'T').replace(/([+-]\\d{2})$/, '$1:00'); const d = new Date(norm); return isNaN(d) ? '—' : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }); };
+  const dt = (s) => { if (!s) return '—'; const norm = String(s).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'); const d = new Date(norm); return isNaN(d) ? '—' : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }); };
   async function api(path, opts) {
     const r = await fetch(path, Object.assign({ credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json', accept: 'application/json' } }, opts || {}));
     const d = await r.json().catch(() => ({}));
