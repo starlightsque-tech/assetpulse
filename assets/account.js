@@ -3292,7 +3292,14 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
           : k === 'cryptocompare_key' ? 'Backup News API Key (CryptoCompare)'
           : k;
         const hint = k === 'cryptopanic_key' ? '<div class="mt-1 text-[10px] text-muted">Powers the LIVE CRYPTO NEWS list. Leave empty to use the free multi-source fallback.</div>' : '';
-        return `<div><label class="field-label">${label}</label><input class="field" data-k="${k}" value="${esc(cur)}" />${hint}</div>`;
+        /* API keys are write-only in the UI: the saved value is never rendered
+           back in full, only its last four characters. Leave the box empty to
+           keep the key that is already stored. */
+        const secret = k === 'cryptopanic_key' || k === 'cryptocompare_key';
+        const tail = secret && cur ? String(cur).slice(-4) : '';
+        const val = secret ? '' : cur;
+        const ph = secret ? (cur ? `Saved key ending ${tail} — leave blank to keep` : 'Paste the key') : '';
+        return `<div><label class="field-label">${label}</label><input class="field" type="${secret ? 'password' : 'text'}" autocomplete="off" data-k="${k}" data-secret="${secret ? '1' : '0'}" value="${esc(val)}" placeholder="${esc(ph)}" />${hint}${secret && cur ? `<div class="mt-1 text-[10px] text-muted">Stored: ••••••••${esc(tail)}</div>` : ''}</div>`;
       }).join('')}
     </div>
     <button class="btn btn-dark mt-4" data-save>Save settings</button>
@@ -3300,6 +3307,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
   $('[data-save]').onclick = async () => {
     const inputs = [...panel.querySelectorAll('[data-k]')];
     for (const el of inputs) {
+      /* an untouched secret field keeps the stored key */
+      if (el.dataset.secret === '1' && !el.value.trim()) continue;
       try { await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: el.dataset.k, value: el.value }) }); }
       catch (err) { toast(`${el.dataset.k}: ${err.message}`, 'err'); }
     }
