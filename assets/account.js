@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=52';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=42';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=43';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -2831,7 +2831,7 @@ ADMIN_TABS.engine = async (panel) => {
 
       <div class="card p-4">
         <div class="flex items-start justify-between gap-2">
-          <div><div class="label-xs text-blue">Cron · daily</div><h3 class="display mt-1 text-[14px] font-bold">Today's pool rate vs cap</h3></div>
+          <div><div class="label-xs text-blue">Cron · daily</div><h3 class="display mt-1 text-[14px] font-bold">Latest pool day vs cap</h3></div>
           <span class="${uncapped ? 'badge-live' : rate >= cap - 1e-9 ? 'badge-warn' : 'badge-live'}">${uncapped ? 'uncapped · paid in full' : pool.at_cap ? 'at cap' : 'inside cap'}</span>
         </div>
         <div class="mt-2 flex items-end justify-between">
