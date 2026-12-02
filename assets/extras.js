@@ -3,6 +3,11 @@ import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEn
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+/* percentage formatter — several portal cards render pool rates with pct()
+   but this module never imported it (the admin Payout pools tab died with
+   "pct is not defined"). */
+const pct = (v, d = 2) => `${Number(v || 0).toFixed(d)}%`;
+
 const view = (html) => {
   const host = $('#view');
   host.innerHTML = html;

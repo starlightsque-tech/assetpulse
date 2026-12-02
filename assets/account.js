@@ -90,13 +90,15 @@ function balCard({ cls, label, primary, secondary, note }) {
    Upgraded    → the star badge with "verified*" underneath it. */
 const PAID_TIERS = new Set(['premium', 'supreme', 'unlimited']);
 function verifiedMark(emailVerified, tierKey) {
-  if (!emailVerified) return '<span class="badge-warn">Unverified</span>';
+  if (!emailVerified) return '<a class="badge-warn" href="/verify-notice" style="text-decoration:none">Verify Account</a>';
   if (!PAID_TIERS.has(String(tierKey || 'free'))) {
     return '<span class="v-verified-text">verified</span>';
   }
-  return `<span class="v-verified-badge" title="Verified investor">
-    <img src="/assets/verified-badge.svg?v=1" alt="Verified" width="22" height="22" />
-    <span class="v-verified-star">verified*</span>
+  return `<span class="v-verified-badge" title="Verified account" aria-label="Verified account">
+    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false">
+      <circle cx="10" cy="10" r="9" fill="#1a6def"></circle>
+      <path d="M5.9 10.3l2.5 2.5 5.7-5.8" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"></path>
+    </svg>
   </span>`;
 }
 
@@ -188,7 +190,7 @@ VIEWS.dashboard = async () => {
             ${verifiedMark(u.emailVerified, u.tier)}
             ${tier.star ? `<span class="badge-on">${tier.label} ⭐</span>` : ''}
           </div>
-          <p class="mt-0.5 truncate text-[11.5px] text-muted">@${esc(u.username || '')} · ${esc(u.country || '—')} · member since ${dateShort(u.since)}</p>
+          <p class="mt-0.5 truncate text-[11.5px] text-muted">@${esc(u.username || '')} · ${esc(u.country || '—')} · ${u.since ? 'member since ' + dateShort(u.since) : 'new member'}</p>
         </div>
         <a class="btn btn-ghost btn-sm" href="/settings">${t('settings')}</a>
       </div>
