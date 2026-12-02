@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec } from './app.js?v=46';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec } from './app.js?v=47';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=35';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=36';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 

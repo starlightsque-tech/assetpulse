@@ -571,7 +571,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=46), which creates two instances and therefore two copies of the
+     app.js?v=47), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
