@@ -22,11 +22,21 @@ jobs:
   publish:
     if: ${{ !contains(github.event.head_commit.message || '', '[skip ci]') }}
     runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - name: Checkout (full history for tags)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Cloudflare secrets check
+        run: |
+          if [ -z "${CF_TOKEN}" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set — publishing skipped. Add the repository secrets to enable automatic deploys."
+          else
+            echo "Cloudflare credentials present — publishing."
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -34,6 +44,7 @@ jobs:
           node-version: 20
 
       - name: Stamp version.json with this commit
+        if: env.CF_TOKEN != ''
         env:
           GIT_COMMIT: ${{ github.sha }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -44,6 +55,7 @@ jobs:
           echo "VERSION=$(node -p "require('./version.json').version")" >> "$GITHUB_ENV"
 
       - name: Deploy to Cloudflare Pages
+        if: env.CF_TOKEN != ''
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -54,6 +66,7 @@ jobs:
             --commit-dirty=true
 
       - name: Commit the stamped version record
+        if: env.CF_TOKEN != ''
         run: |
           git config user.name "Assetpulse Publisher"
           git config user.email "publisher@assetpulse.app"
@@ -66,6 +79,7 @@ jobs:
           fi
 
       - name: Update LATEST_VERSION.md
+        if: env.CF_TOKEN != ''
         run: |
           python3 - "$VERSION" "$GITHUB_SHA" <<'PY'
           import datetime, re, sys
@@ -83,6 +97,7 @@ jobs:
           git push origin HEAD:main || true
 
       - name: Move the latest-published pin
+        if: env.CF_TOKEN != ''
         run: |
           git tag -f -a "v${VERSION}" -m "Assetpulse ${VERSION} (build ${GITHUB_SHA})"
           git tag -f -a latest-published -m "Assetpulse latest published build ${VERSION} (build ${GITHUB_SHA})"
