@@ -1990,9 +1990,9 @@ VIEWS.faq = async () => {
         </div>
         <span class="badge-on shrink-0">3:56</span>
       </div>
-      <video class="aspect-video w-full bg-black" autoplay muted loop playsinline preload="auto" poster="/assets/video/assetpulse-faq.jpg?v=21" data-loop-video data-sound-corner="tr"
-             disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen" tabindex="-1" aria-label="The questions investors are asking">
-        <source src="/assets/video/assetpulse-faq.mp4?v=22" type="video/mp4" />
+      <video class="aspect-video w-full bg-black" autoplay muted loop playsinline preload="auto" poster="/assets/video/faq-policy-briefing.jpg?v=1" data-loop-video data-sound-corner="tr"
+             style="object-fit:cover" disablepictureinpicture disableremoteplayback controlslist="nodownload nofullscreen" tabindex="-1" aria-label="The questions investors are asking">
+        <source src="/assets/video/faq-policy-briefing.mp4?v=1" type="video/mp4" />
         Your browser does not support embedded video.
       </video>
       <div class="p-4 pt-3">
