@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec } from './app.js?v=47';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=36';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=37';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -30,12 +30,16 @@ document.addEventListener('click', async (ev) => {
   const id = btn.dataset.ledgerEdit;
   const amount = prompt('New amount for this ledger entry (negative to debit). Leave empty to keep it.', '');
   const bucket = prompt('Bucket (capital, wab, bonus, deposit). Leave empty to keep it.', '');
+  const kind = prompt('Type / kind shown to the investor (e.g. deposit, payout, adjustment). Leave empty to keep it.', '');
   const note = prompt('Note shown to the investor. Leave empty to keep it.', '');
+  /* the entry's original date is never sent: editing an amount, type or note
+     must not move the activity to today */
   try {
     await api('/api/admin/ledger', { method: 'POST', body: JSON.stringify({
       id: +id,
       amount: amount === '' ? undefined : amount,
       bucket: bucket || undefined,
+      kind: kind || undefined,
       note: note || undefined,
     }) });
     toast('Ledger entry updated.');
@@ -264,8 +268,8 @@ VIEWS.dashboard = async () => {
       ${qa('https://www.bybit.com/fiat/trade/express/home', 'Buy / sell crypto', 'coins', 'green', 'target="_blank" rel="noopener"')}
       ${qa('/faq', t('faq'), 'docs', 'purple')}
       ${qa('/legal', 'Terms / policy', 'shield', 'blue')}
-      ${qa('/chat', 'Account enquiry', 'chat', 'green')}
-      ${qa('/chat', 'Dispute', 'chat', 'blue')}
+      ${qa('/enquiry', 'Account enquiry', 'chat', 'green')}
+      ${qa('/dispute', 'Dispute', 'chat', 'blue')}
       ${qa('/chat', 'Support chat', 'chat', 'green')}
       ${qa('/investors', 'Investors', 'users', 'blue')}
       ${u.role === 'admin' ? qa('/admin', 'Admin panel', 'shield', 'purple') : ''}

@@ -139,9 +139,16 @@ export const compact = (v) => {
   if (Math.abs(n) >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
   return '$' + n.toFixed(0);
 };
-export const dateShort = (iso) =>
-  new Date((iso || '').replace(' ', 'T') + (iso && iso.length <= 10 ? 'T00:00:00' : iso ? 'Z' : ''))
-    .toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+export const dateShort = (iso) => {
+  if (!iso) return '—';
+  let s = String(iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) s += 'T00:00:00Z';
+  else if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+  else s = s.replace(' ', 'T');
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+};
 export const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

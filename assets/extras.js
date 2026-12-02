@@ -1765,9 +1765,11 @@ export const EXTRA_ADMIN_TABS = {
       if (!network) return;
       const address = prompt('Exchange wallet address', row.address || '');
       if (!address) return;
+      const amount = prompt('Amount shown on the ledger (blank = keep)', String(row.amount));
+      const note = prompt('Note shown on the ledger (blank = keep the automatic one)', row.note && row.note !== 'Awaiting admin review' ? row.note : '');
       const when = prompt('Approval date/time shown to the user (YYYY-MM-DD HH:MM, blank = now)', '');
       try {
-        const r = await api('/api/admin/withdrawals/update', { method: 'POST', body: JSON.stringify({ id: +b.dataset.wdEdit, network, address, reviewed_at: when || undefined }) });
+        const r = await api('/api/admin/withdrawals/update', { method: 'POST', body: JSON.stringify({ id: +b.dataset.wdEdit, network, address, amount: amount === '' ? undefined : amount, note: note === '' ? undefined : note, reviewed_at: when || undefined }) });
         toast(r.message || 'Updated.');
         EXTRA_ADMIN_TABS.withdrawals(panel);
       } catch (err) { toast(err.message, 'err'); }
@@ -2723,4 +2725,109 @@ export async function wheel() {
 export const EXTRA_VIEWS = {
   kyc, card, upgrade, loan, programs, chat, community, settings, withdraw, referrals, calculator,
   investors, wheel, stocks,
+};
+
+/* ------------------------------------------------- dispute & account enquiry
+   A dispute is filed as a support ticket (admin → Case tracker / tickets), so
+   it keeps the same Case ID, email trail and audit history as every other
+   support item. Account enquiry mails/Telegrams the signed-in account summary
+   from the server, never from the browser. */
+
+EXTRA_VIEWS.dispute = async () => {
+  const d = await api('/api/me').catch(() => ({}));
+  if (!d.user) return gate();
+  const [wds, deps, revs] = await Promise.all([
+    api('/api/withdrawals').catch(() => ({ withdrawals: [] })),
+    api('/api/deposits').catch(() => ({ deposits: [] })),
+    api('/api/reversal').catch(() => ({ requests: [] })),
+  ]);
+  const opts = [];
+  (wds.withdrawals || []).forEach((w) => opts.push(`<option value="withdrawal:${w.id}">Withdrawal · ${fmtUSD(w.amount)} · ${esc(w.network || '')} · ${dateShort(w.created_at)} · ${esc(w.status)}</option>`));
+  (deps.deposits || []).forEach((x) => opts.push(`<option value="deposit:${x.id}">Deposit · ${fmtNum(x.amount, 6)} ${esc(x.asset)} · ${dateShort(x.created_at)} · ${esc(x.status)}</option>`));
+  (revs.requests || []).forEach((r) => opts.push(`<option value="reversal:${r.id}">Asset reversal · ${fmtUSD(r.amount)} · ${dateShort(r.created_at)} · ${esc(r.status)}</option>`));
+
+  view(`<div class="mx-auto max-w-[720px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Dispute</h1></div>
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Raise a dispute</h2>
+      <p class="mt-1 text-[11px] text-muted">Dispute a withdrawal, a deposit that did not arrive, or an asset reversal. This opens a tracked case with a Case ID; the team replies by email and in your support chat.</p>
+      <div class="mt-3 grid gap-3">
+        <div><label class="field-label">What are you disputing?</label>
+          <select class="field" data-dp-type>
+            <option value="withdrawal">Withdrawal</option>
+            <option value="deposit">Deposit</option>
+            <option value="reversal">Asset reversal</option>
+            <option value="other">Something else</option>
+          </select></div>
+        <div><label class="field-label">Which transaction? (optional)</label>
+          <select class="field" data-dp-ref><option value="">— none selected —</option>${opts.join('')}</select></div>
+        <div><label class="field-label">Amount involved (USD)</label>
+          <input class="field" type="number" min="0" step="0.01" data-dp-amount placeholder="0.00" /></div>
+        <div><label class="field-label">What happened?</label>
+          <textarea class="field" rows="4" data-dp-details placeholder="Describe the issue, dates and anything the team should check."></textarea></div>
+      </div>
+      <button class="btn btn-dark mt-4 w-full" data-dp-send>Submit dispute</button>
+      <div class="mt-2 hidden" data-dp-out></div>
+    </div>
+  </div>`);
+
+  const out = $('[data-dp-out]');
+  $('[data-dp-send]').onclick = async () => {
+    const type = $('[data-dp-type]').value;
+    const ref = $('[data-dp-ref]').value;
+    const amount = $('[data-dp-amount]').value;
+    const details = $('[data-dp-details]').value.trim();
+    if (details.length < 10) return toast('Please describe what happened (at least 10 characters).', 'err');
+    const btn = $('[data-dp-send]'); btn.disabled = true; btn.textContent = 'Submitting…';
+    try {
+      const r = await api('/api/chat/ticket', { method: 'POST', body: JSON.stringify({
+        subject: `Dispute — ${type}${ref ? ' · ' + ref : ''}`,
+        body: `Dispute type: ${type}\nTransaction: ${ref || 'not selected'}\nAmount (USD): ${amount || 'not stated'}\n\n${details}`,
+      }) });
+      out.classList.remove('hidden');
+      out.innerHTML = `<div class="rounded-lg bg-[#e7f8f0] p-3 text-[12px] text-[#0f9b6c]"><b>Dispute submitted.</b> ${r.caseId ? 'Case ID: <b>' + esc(r.caseId) + '</b>. ' : ''}Reference: <b>${esc(r.ref || '—')}</b>. You will get an email and a reply in support chat.</div>`;
+      toast('Dispute submitted.');
+      $('[data-dp-details]').value = '';
+    } catch (e) { toast(e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Submit dispute'; }
+  };
+};
+
+EXTRA_VIEWS.enquiry = async () => {
+  const d = await api('/api/me').catch(() => ({}));
+  if (!d.user) return gate();
+  const u = d.user; const b = d.balances || {};
+  const hist = await api('/api/history').catch(() => ({ ledger: [] }));
+  const rows = (hist.ledger || []).slice(0, 6);
+  view(`<div class="mx-auto max-w-[760px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Account enquiry</h1></div>
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Your account</h2>
+      <div class="mt-3 grid gap-2 sm:grid-cols-2 text-[12px]">
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Account holder</div><b>${esc(u.fullName)}</b><div class="text-[10.5px] text-muted">${esc(u.email)}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Status</div><b>${u.emailVerified ? 'Verified' : 'Unverified'}</b> · ${esc(u.status || 'active')}<div class="text-[10.5px] text-muted">KYC ${esc(u.kycStatus || 'pending')} · ${esc(u.tier || 'free')} tier</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Capital</div><b>${fmtUSD(b.capital)}</b><div class="text-[10.5px] text-muted">investable balance</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">WAB</div><b>${fmtUSD(b.wab)}</b><div class="text-[10.5px] text-muted">withdrawable · bonus ${fmtUSD(b.bonus)}</div></div>
+      </div>
+      <div class="mt-3"><div class="label-xs">Recent activity</div>
+        <div class="mt-1 space-y-1">${rows.length ? rows.map((l) => `<div class="flex justify-between gap-2 border-b border-line/70 py-1.5 text-[11.5px]"><span class="text-muted">${dateShort(l.created_at)}</span><span class="flex-1 truncate">${esc(l.note || l.kind)}</span><b>${fmtUSD(l.amount)}</b></div>`).join('') : '<p class="text-[11px] text-muted">No activity yet.</p>'}</div>
+      </div>
+      <label class="field-label mt-4 block">What do you need?</label>
+      <textarea class="field" rows="3" data-eq-msg placeholder="e.g. send me a full statement of my account, confirm my KYC status, or explain a ledger entry."></textarea>
+      <button class="btn btn-dark mt-3 w-full" data-eq-send>Send my account summary</button>
+      <p class="mt-1 text-[10.5px] text-muted">The summary goes to your account email and, when linked, your Telegram — the same details shown above plus your status and recent ledger.</p>
+      <div class="mt-2 hidden" data-eq-out></div>
+    </div>
+  </div>`);
+  const out = $('[data-eq-out]');
+  $('[data-eq-send]').onclick = async () => {
+    const btn = $('[data-eq-send]'); btn.disabled = true; btn.textContent = 'Sending…';
+    try {
+      const r = await api('/api/account/enquiry', { method: 'POST', body: JSON.stringify({ message: $('[data-eq-msg]').value }) });
+      out.classList.remove('hidden');
+      out.innerHTML = `<div class="rounded-lg bg-[#e7f8f0] p-3 text-[12px] text-[#0f9b6c]"><b>Sent.</b> Email: ${r.email ? 'yes' : 'no'} · Telegram: ${r.telegram ? 'yes' : 'not linked'}. A copy is on your support record${r.caseId ? ' (case ' + esc(r.caseId) + ')' : ''}.</div>`;
+      toast('Account summary sent.');
+    } catch (e) { toast(e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = 'Send my account summary'; }
+  };
 };
