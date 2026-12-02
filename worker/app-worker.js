@@ -21008,8 +21008,6 @@ ${reply.body}` };
         deployed_capital: Number(depCap && depCap.s) || 0,
         pool_day: pool ? pool.day : null,
         investor_pool: pool ? Number(pool.investor_pool) || 0 : 0,
-        active_capital: pool ? Number(pool.active_capital) || 0 : 0,
-        pool_rate: pool ? Number(pool.pool_rate) || 0 : 0,
       },
     });
   }
