@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=50';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=51';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=40';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=41';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -2110,7 +2110,7 @@ VIEWS.admin = async () => {
   if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
 
   const tabs = [
-    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['cards', 'Cards'],
+    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'],
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],

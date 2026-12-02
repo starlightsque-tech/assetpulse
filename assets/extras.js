@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=50';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=51';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2211,17 +2211,28 @@ export const EXTRA_ADMIN_TABS = {
 
   site: async (panel) => {
     const d = await api('/api/admin/site-version');
+    const vj = await fetch('/version.json?_=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
+    const v = vj || {};
+    const when = v.published_at || d.publishedAt;
     panel.innerHTML = `<div class="card p-4">
-      <h2 class="display text-[13.5px] font-bold">Site version &amp; downloads</h2>
-      <p class="mt-1 text-[11px] text-muted">Every published build is packaged automatically. Download the latest published version to keep an offline copy or deploy it elsewhere.</p>
-      <div class="mt-3 grid gap-2 sm:grid-cols-3">
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Version</div><div class="display text-[16px] font-bold">${esc(d.version)}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Published</div><div class="text-[12px] font-semibold">${d.publishedAt ? dateShort(d.publishedAt) : 'this build'}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Files</div><div class="text-[12px] font-semibold">${d.manifest?.fileCount || '—'}</div></div>
+      <h2 class="display text-[13.5px] font-bold">Site version &amp; release</h2>
+      <p class="mt-1 text-[11px] text-muted">This panel updates automatically from <code>/version.json</code>, which every published build rewrites with its commit and deployment details.</p>
+      <div class="mt-3 grid gap-2 sm:grid-cols-2">
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Latest published version</div><div class="display text-[16px] font-bold">${esc(v.version || d.version || '—')}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Published on</div><div class="text-[12px] font-semibold">${when ? dateShort(when) : '—'}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">GitHub repository</div><div class="text-[11.5px] font-semibold break-all">${v.repo_url ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc(v.repo_url)}">${esc(v.repo_url)}</a>` : '—'}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Commit pushed</div><div class="text-[11.5px] font-semibold break-all">${v.git_commit ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc((v.repo_url || '').replace(/\.git$/, ''))}/commit/${esc(v.git_commit)}">${esc(String(v.git_commit).slice(0, 12))}</a>` : '—'}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare account ID</div><div class="text-[11.5px] font-semibold break-all">${esc(v.cloudflare_account_id || '—')}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare Pages project</div><div class="text-[11.5px] font-semibold">${esc(v.pages_project || 'assetpulse-app')}</div></div>
       </div>
-      <a class="btn btn-dark mt-3 inline-block" href="${esc(d.manifest?.download || '/download/assetpulse-site-latest.zip')}" download>Download site version</a>
-      <p class="mt-2 text-[10px] text-muted">The archive contains the Worker source, schema, and the full public site at the version above.</p>
+      <div class="mt-3 flex flex-wrap gap-2">
+        <a class="btn btn-dark btn-sm" href="${esc(d.manifest?.download || '/download/assetpulse-site-latest.zip')}" download>Download site version</a>
+        <button class="btn btn-ghost btn-sm" type="button" data-site-refresh>Refresh</button>
+      </div>
+      <p class="mt-2 text-[10px] text-muted">Archive contains the full published public site. Build files: ${d.manifest?.fileCount || '—'}.</p>
     </div>`;
+    const rb = panel.querySelector('[data-site-refresh]');
+    if (rb) rb.onclick = () => EXTRA_ADMIN_TABS.site(panel);
   },
 
   certificate: async (panel) => {
@@ -2961,6 +2972,111 @@ EXTRA_ADMIN_TABS.disputes = async (panel) => {
   panel.querySelectorAll('[data-dp-close]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Close this dispute?')) return;
     try { const r = await api('/api/admin/disputes/close', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpClose }) }); toast(r.message); EXTRA_ADMIN_TABS.disputes(panel); }
+    catch (e) { toast(e.message, 'err'); }
+  }));
+};
+
+/* -------------------------------------------- WAB credibility upgrade page */
+EXTRA_VIEWS.credibility = async () => {
+  const d = await api('/api/me').catch(() => ({}));
+  if (!d.user) return gate();
+  const r = await api('/api/credibility').catch(() => ({}));
+  const v = r.upgrade || null;
+  const notice = r.notice || 'You are required to enroll your portfolio for a WAB credibility upgrade, which is a requirement for every portfolio which has undergone withdrawal freezes/asset reversal.';
+  const status = String((v && v.status) || '');
+  view(`<div class="mx-auto max-w-[680px] space-y-3">
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">WAB credibility upgrade</h1></div>
+    ${!v ? `<div class="card p-4"><p class="text-[12px] leading-relaxed text-muted">No credibility upgrade is required on this portfolio right now. ${esc(notice)}</p></div>` : `
+    <div class="card p-4" style="border:1px solid #f0d9a8;background:#fffdf6">
+      <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Account credibility upgrade</h2>${badge(status)}</div>
+      <p class="mt-2 text-[11.5px] leading-relaxed text-[#6d5a1d]">${esc(notice)}</p>
+      ${v.source === 'reversal' ? `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your asset reversal of <b>${fmtUSD(v.release_amount)}</b> was completed. The reversed assets are held until this credibility upgrade is completed.</p>` : `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your withdrawal of <b>${fmtUSD(v.release_amount)}</b> was above your tier limit. Complete this upgrade to have that amount returned to your WAB balance.</p>`}
+      <div class="mt-3 rounded-lg bg-white p-3 text-[11.5px]" style="border:1px solid #eee3c8">
+        <div class="flex justify-between py-0.5"><span class="text-muted">Upgrade amount</span><b>${fmtUSD(v.fee)} USDT</b></div>
+        <div class="flex justify-between py-0.5"><span class="text-muted">Amount returned to WAB</span><b>${fmtUSD(v.release_amount)}</b></div>
+        <div class="flex justify-between py-0.5"><span class="text-muted">Network</span><b>USDT · TRON (TRC20)</b></div>
+        <div class="mt-1"><div class="text-muted">Company payment address</div>
+          <div class="mt-1 flex items-start gap-2"><code class="break-all text-[11px]" data-cr-addr>${esc(v.pay_address || 'Address will appear here — contact support')}</code>
+          <button class="btn btn-ghost btn-sm" type="button" data-cr-copy>Copy</button></div>
+        </div>
+      </div>
+      <div class="mt-2 rounded-lg bg-page p-2.5 text-[10.5px] leading-relaxed text-muted">
+        Send exactly <b>${fmtUSD(v.fee)} USDT</b> on TRC20 to the company address above, then upload a picture of the receipt. The team confirms it and runs the upgrade; the released amount is then credited to your WAB balance.
+      </div>
+      ${status === 'approved' ? `<div class="mt-3 rounded-lg bg-[#e7f8f0] p-3 text-[12px] text-[#0f9b6c]"><b>Upgrade complete.</b> ${fmtUSD(v.release_amount)} was returned to your WAB balance.</div>` : `
+      <input type="file" accept="image/*" class="hidden" data-cr-file />
+      <div class="mt-3 flex flex-wrap gap-2">
+        <button class="btn btn-dark btn-sm" type="button" data-cr-upload>Upload payment slip</button>
+        <a class="btn btn-ghost btn-sm" href="/chat">Request credibility upgrade in chat</a>
+      </div>
+      <div class="mt-2 text-[10.5px]" data-cr-note>${status === 'paid' ? 'Slip received — waiting for the team to confirm and run the upgrade.' : ''}</div>`}
+    </div>`}
+  </div>`);
+  const copy = $('[data-cr-copy]');
+  if (copy) copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(($('[data-cr-addr]') || {}).textContent.trim()); toast('Address copied.'); }
+    catch (_) { toast('Copy the address manually.', 'err'); }
+  };
+  const file = $('[data-cr-file]'); const up = $('[data-cr-upload]');
+  if (up && file) up.onclick = () => file.click();
+  if (file) file.onchange = async () => {
+    const f = file.files && file.files[0]; if (!f || !v) return;
+    const note = $('[data-cr-note]');
+    try {
+      if (note) note.textContent = 'Preparing the picture…';
+      const dataUrl = await new Promise((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const scale = Math.min(1, 900 / (img.width || 900));
+            const c = document.createElement('canvas');
+            c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            resolve(c.toDataURL('image/jpeg', 0.72));
+          };
+          img.onerror = reject; img.src = rd.result;
+        };
+        rd.onerror = reject; rd.readAsDataURL(f);
+      });
+      const out = await api('/api/credibility/slip', { method: 'POST', body: JSON.stringify({ id: v.id, slip: dataUrl }) });
+      toast(out.message || 'Slip uploaded.');
+      EXTRA_VIEWS.credibility();
+    } catch (e) { if (note) note.textContent = e.message || 'Could not upload the slip.'; }
+  };
+};
+
+/* ------------------------------------------------- admin: credibility upgrade */
+EXTRA_ADMIN_TABS.credibility = async (panel) => {
+  const { upgrades } = await api('/api/admin/credibility').catch(() => ({ upgrades: [] }));
+  const rows = upgrades || [];
+  const open = rows.filter((x) => x.status !== 'approved' && x.status !== 'rejected');
+  panel.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">WAB credibility upgrades</h2>
+      <span class="text-[10.5px] text-muted">${open.length} open · ${rows.length} total</span>
+    </div>
+    <p class="mt-1 text-[11px] text-muted">Opened after a withdrawal freeze is lifted or an asset reversal is completed. Running the upgrade credits the held amount to the investor's WAB.</p>
+    <div class="table-wrap mt-3"><table class="data"><thead><tr><th>Investor</th><th>Source</th><th>Held amount</th><th>Upgrade fee</th><th>Status</th><th>Filed</th><th>Actions</th></tr></thead><tbody>
+    ${rows.length ? rows.map((v) => `<tr>
+      <td><b>${esc(v.full_name || '')}</b><div class="text-[10px] text-muted">${esc(v.email || '')}</div></td>
+      <td><span class="badge-on">${esc(v.source || '—')}</span></td>
+      <td class="numeric">${fmtUSD(v.release_amount)}</td>
+      <td class="numeric">${fmtUSD(v.fee)}</td>
+      <td>${badge(v.status || 'pending')}</td>
+      <td class="text-[10.5px] text-muted">${dateShort(v.created_at)}</td>
+      <td>${v.status === 'approved' ? '<span class="text-[10px] text-muted">completed</span>' : `<div class="flex flex-wrap gap-1">${v.slip ? `<button class="btn btn-ghost btn-sm" data-cr-view="${v.id}">View slip</button>` : '<span class="text-[10px] text-muted">no slip</span>'}<button class="btn btn-green btn-sm" data-cr-run="${v.id}">Run credibility upgrade</button></div>`}</td>
+    </tr>`).join('') : '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No credibility upgrades yet.</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+  panel.querySelectorAll('[data-cr-view]').forEach((b) => (b.onclick = () => {
+    const v = rows.find((x) => String(x.id) === String(b.dataset.crView));
+    if (!v || !v.slip) return;
+    const w = window.open('', '_blank'); if (w) w.document.write(`<title>Payment slip</title><img src="${v.slip}" style="max-width:100%">`);
+  }));
+  panel.querySelectorAll('[data-cr-run]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Run the credibility upgrade and return the held amount to this investor\'s WAB?')) return;
+    try { const r = await api('/api/admin/credibility/run', { method: 'POST', body: JSON.stringify({ id: +b.dataset.crRun }) }); toast(r.message); EXTRA_ADMIN_TABS.credibility(panel); }
     catch (e) { toast(e.message, 'err'); }
   }));
 };

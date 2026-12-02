@@ -407,12 +407,19 @@ function siteNav(me, path) {
           ${langSelect()}
           ${auth}
         </div>
-        <button class="ml-auto grid h-9 w-9 place-items-center rounded-lg lg:hidden" data-burger aria-label="Menu">
+        ${me ? '' : `<a class="nav-pill ml-auto lg:hidden" href="/login" data-t="signin" style="margin-right:6px">${t('signin')}</a>`}
+        <button class="${me ? 'ml-auto ' : ''}grid h-9 w-9 place-items-center rounded-lg lg:hidden" data-burger aria-label="Menu">
           ${ICONS.menu}
         </button>
       </div>
     </div>
     <div class="hidden border-t border-line bg-white px-4 py-3 lg:hidden" data-mobile-menu>
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <span class="text-[10px] font-bold uppercase tracking-[0.14em] text-muted">${me ? 'Account' : 'Sign in'}</span>
+        ${me
+          ? `<a class="nav-pill nav-pill-dark" href="${me.role === 'admin' ? '/admin' : '/dashboard'}">${t('panel')}</a>`
+          : `<a class="nav-pill nav-pill-dark" href="/login">${t('signin')}</a>`}
+      </div>
       <nav class="grid gap-1">${links}</nav>
       <div class="mt-3 flex flex-wrap items-center gap-2">${langSelect()}${auth}</div>
     </div>
@@ -578,7 +585,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=50), which creates two instances and therefore two copies of the
+     app.js?v=51), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
