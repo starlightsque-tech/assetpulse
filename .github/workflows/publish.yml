@@ -1,0 +1,90 @@
+name: Publish Assetpulse
+
+# Every push to main publishes the site, stamps version.json with the build
+# commit and moves the `latest-published` tag. Agents must start from that tag.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'version.json'
+      - 'LATEST_VERSION.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: assetpulse-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ !contains(github.event.head_commit.message || '', '[skip ci]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history for tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Stamp version.json with this commit
+        env:
+          GIT_COMMIT: ${{ github.sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PAGES_PROJECT: assetpulse-app
+        run: |
+          node tools/stamp-version.mjs
+          cat version.json
+          echo "VERSION=$(node -p "require('./version.json').version")" >> "$GITHUB_ENV"
+
+      - name: Deploy to Cloudflare Pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@3 pages deploy . \
+            --project-name assetpulse-app \
+            --branch main \
+            --commit-dirty=true
+
+      - name: Commit the stamped version record
+        run: |
+          git config user.name "Assetpulse Publisher"
+          git config user.email "publisher@assetpulse.app"
+          git add version.json
+          if git diff --cached --quiet; then
+            echo "version.json unchanged"
+          else
+            git commit -m "Publish ${VERSION} (build ${GITHUB_SHA:0:7}) [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Update LATEST_VERSION.md
+        run: |
+          python3 - "$VERSION" "$GITHUB_SHA" <<'PY'
+          import datetime, re, sys
+          version, sha = sys.argv[1], sys.argv[2]
+          p = 'LATEST_VERSION.md'
+          s = open(p, encoding='utf-8').read()
+          now = datetime.datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')
+          s = re.sub(r'\| Version \| `[^`]*` \|', f'| Version | `{version}` |', s)
+          s = re.sub(r'\| Published at \| `[^`]*` \|', f'| Published at | `{now}` |', s)
+          s = re.sub(r'\| Build commit \| `[^`]*` \|', f'| Build commit | `{sha}` |', s)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          git add LATEST_VERSION.md
+          git commit -m "Record published version ${VERSION} [skip ci]" || true
+          git push origin HEAD:main || true
+
+      - name: Move the latest-published pin
+        run: |
+          git tag -f -a "v${VERSION}" -m "Assetpulse ${VERSION} (build ${GITHUB_SHA})"
+          git tag -f -a latest-published -m "Assetpulse latest published build ${VERSION} (build ${GITHUB_SHA})"
+          git push -f origin "v${VERSION}"
+          git push -f origin latest-published
