@@ -519,13 +519,37 @@ export async function chat() {
     </div>
 
     <div class="card p-4">
-      <h2 class="display text-[13.5px] font-bold">Case history</h2>
-      ${(d.history || []).length ? d.history.map((h) => `<div class="flex items-center justify-between gap-2 border-b border-line py-2 last:border-0 text-[11.5px]">
+      <h2 class="display text-[13.5px] font-bold">Past cases</h2>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <input class="field flex-1" data-rollback-input placeholder="Paste a Case ID (GC-2026-123456) to reopen it" />
+        <button class="btn btn-ghost btn-sm" data-rollback-find>Find Chat</button>
+      </div>
+      <div class="mt-1" data-rollback-msg></div>
+      ${(d.history || []).length ? d.history.map((h) => `<div class="flex flex-wrap items-center justify-between gap-2 border-b border-line py-2 last:border-0 text-[11.5px]">
         <div>${esc(h.case_name)}<div class="text-[10px] text-muted">${esc(h.case_id)} · ${dateShort(h.resolved_at || h.updated_at)}</div></div>
-        <span class="badge-live">resolved</span>
+        <div class="flex items-center gap-1.5"><span class="badge-live">resolved</span><button class="btn btn-ghost btn-sm" data-rollback-case="${esc(h.case_id)}">Rollback</button></div>
       </div>`).join('') : '<p class="py-2 text-[11.5px] text-muted">No resolved cases yet.</p>'}
     </div>
   </div>`);
+
+  const rollback = async (caseId) => {
+    const note = $('[data-rollback-msg]');
+    if (note) note.innerHTML = '<span class="text-[11px] text-muted">Restoring the case…</span>';
+    try {
+      await api('/api/chat/rollback', { method: 'POST', body: JSON.stringify({ caseId }) });
+      toast('Case ' + caseId + ' restored.');
+      await chat();
+    } catch (e) {
+      if (note) note.innerHTML = `<span class="text-[11px] text-[#b91c1c]">${esc(e.message)}</span>`;
+    }
+  };
+  $$('[data-rollback-case]').forEach((b) => (b.onclick = () => rollback(b.dataset.rollbackCase)));
+  const rfind = $('[data-rollback-find]');
+  if (rfind) rfind.onclick = () => {
+    const v = ($('[data-rollback-input]')?.value || '').trim().toUpperCase();
+    if (!v) { toast('Paste your Case ID first.', 'err'); return; }
+    rollback(v);
+  };
 
   const list = $('[data-msg-list]');
   const input = $('[data-msg]');
@@ -1689,11 +1713,27 @@ export const EXTRA_ADMIN_TABS = {
         <td><b>${esc(x.full_name)}</b><div class="text-[10px] text-muted">${esc(x.email)}</div></td>
         <td>${esc(x.asset)}</td><td class="numeric">${fmtNum(x.amount, x.asset === 'USDT' ? 2 : 6)}</td><td class="numeric">${fmtUSD(x.usd_value)}</td>
         <td>${esc(x.method || 'crypto')}</td>
-        <td>${x.slip ? `<a class="text-blue underline" href="${x.slip}" target="_blank" rel="noopener">view slip</a>` : '—'}</td>
+        <td>${x.slip ? `<button class="btn btn-ghost btn-sm" data-slip="${x.id}">view slip</button>` : '—'}</td>
         <td>${badge(x.status)}</td>
         <td>${x.status === 'processing' ? `<div class="flex gap-1"><button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button></div>` : '—'}</td>
       </tr>`).join('')}
       </tbody></table></div></div>`;
+    panel.querySelectorAll('[data-slip]').forEach((b) => (b.onclick = () => {
+      const row = deposits.find((d) => String(d.id) === String(b.dataset.slip));
+      if (!row || !row.slip) return;
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;inset:0;z-index:2147483400;background:rgba(15,23,42,.72);display:grid;place-items:center;padding:16px';
+      box.innerHTML = `<div style="background:#fff;border-radius:14px;padding:12px;max-width:min(560px,100%);max-height:88vh;overflow:auto">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px">
+          <b style="font-size:13px">Payment slip · ${esc(row.full_name || row.email || '')} · #${esc(String(row.id))}</b>
+          <button style="border:0;background:#eef0f4;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer" data-slip-close>Close</button>
+        </div>
+        <img src="${row.slip}" alt="Payment slip" style="width:100%;border-radius:10px;border:1px solid #e6e8ec" />
+        <div style="margin-top:8px;font-size:11px;color:#6b7280">${esc(row.asset)} ${esc(String(row.amount))} · ${esc(row.method || '')} · ${esc(row.status)}</div>
+      </div>`;
+      document.body.appendChild(box);
+      box.addEventListener('click', (e) => { if (e.target === box || e.target.hasAttribute('data-slip-close')) box.remove(); });
+    }));
     panel.querySelectorAll('[data-dep-ok]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depOk, 'approve')));
     panel.querySelectorAll('[data-dep-no]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depNo, 'reject')));
     async function reviewDeposit(id, action) {

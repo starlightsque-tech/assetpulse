@@ -22,6 +22,27 @@ const avatarHtml = (u, px = 28) => {
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
+/* Admin-only: edit one ledger entry from the account History page. Balances are
+   derived from the ledger, so the correction lands on the next render. */
+document.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest && ev.target.closest('[data-ledger-edit]');
+  if (!btn) return;
+  const id = btn.dataset.ledgerEdit;
+  const amount = prompt('New amount for this ledger entry (negative to debit). Leave empty to keep it.', '');
+  const bucket = prompt('Bucket (capital, wab, bonus, deposit). Leave empty to keep it.', '');
+  const note = prompt('Note shown to the investor. Leave empty to keep it.', '');
+  try {
+    await api('/api/admin/ledger', { method: 'POST', body: JSON.stringify({
+      id: +id,
+      amount: amount === '' ? undefined : amount,
+      bucket: bucket || undefined,
+      note: note || undefined,
+    }) });
+    toast('Ledger entry updated.');
+    location.reload();
+  } catch (err) { toast(err.message, 'err'); }
+});
+
 const TIER = {
   free: { label: 'Free', cls: 'tier-free', star: false },
   premium: { label: 'Premium', cls: 'tier-premium', star: true },
@@ -1711,13 +1732,14 @@ VIEWS.history = async () => {
       <h2 class="display text-[13.5px] font-bold">Ledger</h2>
       <div class="table-wrap mt-2">
         <table class="data">
-          <thead><tr><th>Date</th><th>Type</th><th>Bucket</th><th>Amount</th></tr></thead>
+          <thead><tr><th>Date</th><th>Type</th><th>Bucket</th><th>Amount</th>${(window.__me && window.__me.role === 'admin') ? '<th>Admin</th>' : ''}</tr></thead>
           <tbody>${h.ledger.length ? h.ledger.map((l) => `<tr>
             <td class="text-muted">${dateShort(l.created_at)}</td>
             <td>${esc(l.note || kindLabel[l.kind] || l.kind)}</td>
             <td class="text-muted">${esc((l.bucket || '').toUpperCase())}</td>
             <td class="numeric font-medium ${l.amount < 0 ? 'text-red-500' : 'text-green'}">${l.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(l.amount))}${l.asset ? ` <span class="text-[10px] text-muted">${esc(l.asset)}</span>` : ''}</td>
-          </tr>`).join('') : '<tr><td colspan="4" class="py-4 text-center text-[12px] text-muted">No activity yet.</td></tr>'}</tbody>
+            ${(window.__me && window.__me.role === 'admin') ? `<td><button class="btn btn-ghost btn-sm" data-ledger-edit="${l.id}">Edit</button></td>` : ''}
+          </tr>`).join('') : `<tr><td colspan="${(window.__me && window.__me.role === 'admin') ? 5 : 4}" class="py-4 text-center text-[12px] text-muted">No activity yet.</td></tr>`}</tbody>
         </table>
       </div>
     </div>
@@ -2420,18 +2442,24 @@ ADMIN_TABS.chat = async (panel) => {
   panel.innerHTML = `<div class="card p-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 class="display text-[13.5px] font-bold">Support chat</h2>
-      <div class="flex gap-2">
+      <div class="flex flex-wrap gap-2">
         <input class="field max-w-[190px] text-[11.5px]" placeholder="AP-2026-XXXXXX" data-case-input />
         <button class="btn btn-ghost btn-sm" data-reopen>Reopen by case ID</button>
+        <button class="btn btn-dark btn-sm" data-resolve-selected disabled>Resolve Selected (0)</button>
+        <button class="btn btn-ghost btn-sm" data-resolve-all ${threads.some((t) => t.status === 'open') ? '' : 'disabled'}>Resolve All Active</button>
       </div>
     </div>
     <div class="mt-3" data-worker-slot></div>
     <div class="mt-3 space-y-2">
       ${threads.length ? threads.map((t) => `<div class="rounded-xl border border-line p-3" data-case="${t.id}">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div class="flex min-w-0 items-start gap-2">
+            <input type="checkbox" class="mt-1 h-4 w-4 flex-none accent-[#1b2330]" data-pick="${t.id}"
+                   aria-label="Select case ${esc(t.case_id)}" ${t.status === 'open' ? '' : 'disabled'} />
+            <div class="min-w-0">
             <div class="text-[12.5px] font-semibold">${esc(t.case_name)}</div>
             <div class="text-[10.5px] text-muted">${esc(t.case_id)} · @${esc(t.username || '—')} · ${esc(t.email)} · ${t.messages} msg · updated ${dateShort(t.updated_at)}</div>
+            </div>
           </div>
           <div class="flex items-center gap-2">
             ${(t.user_msgs || 0) - apSeen(t.id) > 0 ? `<span class="badge-live" style="background:#ef4444;color:#fff">${Math.min(99, (t.user_msgs || 0) - apSeen(t.id))} new</span>` : ''}
@@ -2605,6 +2633,49 @@ ADMIN_TABS.chat = async (panel) => {
       };
     } catch (err) { toast(err.message, 'err'); }
   }));
+
+  /* ---- bulk resolve: single, selected (2+), or every active case ---- */
+  const picks = () => Array.from(panel.querySelectorAll('[data-pick]'));
+  const selectedIds = () => picks().filter((x) => x.checked).map((x) => +x.dataset.pick);
+  const paintPicks = () => {
+    const n = selectedIds().length;
+    const b = panel.querySelector('[data-resolve-selected]');
+    if (!b) return;
+    b.textContent = `Resolve Selected (${n})`;
+    b.disabled = n === 0;
+  };
+  picks().forEach((x) => x.addEventListener('change', paintPicks));
+
+  const resolveIds = async (ids, label) => {
+    const btn = panel.querySelector('[data-resolve-selected]');
+    if (btn) btn.disabled = true;
+    let done = 0;
+    for (const id of ids) {
+      try {
+        await api('/api/admin/chat/resolve', { method: 'POST', body: JSON.stringify({ threadId: id }) });
+        done += 1;
+      } catch (_) {}
+    }
+    toast(`${done} of ${ids.length} ${label} resolved.`);
+    await ADMIN_TABS.chat(panel);
+  };
+
+  const selBtn = panel.querySelector('[data-resolve-selected]');
+  if (selBtn) selBtn.onclick = async () => {
+    const ids = selectedIds();
+    if (!ids.length) return;
+    if (!window.confirm(`Resolve ${ids.length} chat${ids.length === 1 ? '' : 's'}?`)) return;
+    await resolveIds(ids, ids.length === 1 ? 'chat' : 'chats');
+  };
+
+  const allBtn = panel.querySelector('[data-resolve-all]');
+  if (allBtn) allBtn.onclick = async () => {
+    const active = threads.filter((t) => t.status === 'open').map((t) => +t.id);
+    if (!active.length) return toast('There are no active chats.', 'err');
+    const typed = window.prompt(`Type RESOLVE to confirm — this will resolve ALL ${active.length} active chat${active.length === 1 ? '' : 's'}.`);
+    if (String(typed || '').trim().toUpperCase() !== 'RESOLVE') return toast('Nothing was resolved.', 'err');
+    await resolveIds(active, 'active chats');
+  };
 
   panel.querySelector('[data-reopen]').onclick = async () => {
     const caseId = panel.querySelector('[data-case-input]').value.trim();
@@ -2864,6 +2935,9 @@ ADMIN_TABS.users = async (panel) => {
           <button class="btn btn-ghost btn-sm" data-balance="${u.id}">Balance</button>
           <button class="btn btn-ghost btn-sm" data-slots="${u.id}" data-slots-now="${u.reinvest_slots ?? 2}" data-slots-used="${u.reinvest_used ?? 0}" title="Reinvestment slots: used/total">Slots ${u.reinvest_used ?? 0}/${u.reinvest_slots ?? 2}</button>
           <button class="${u.email_verified ? 'btn btn-ghost btn-sm' : 'btn btn-green btn-sm'}" data-verify="${u.id}" data-verified="${u.email_verified ? 1 : 0}" title="Mark this account verified / unverified">${u.email_verified ? 'Unverify' : 'Verify account'}</button>
+          <button class="btn btn-ghost btn-sm" data-wfreeze="${u.id}" data-wf="${u.withdraw_frozen ? 1 : 0}" title="Freeze or unfreeze withdrawals on this account">${u.withdraw_frozen ? 'Unfreeze withdrawals' : 'Freeze withdrawals'}</button>
+          <button class="btn btn-ghost btn-sm" data-setpw="${u.id}" data-email="${esc(u.email)}" title="Set a new password for this account">Set password</button>
+          <button class="btn btn-ghost btn-sm" style="color:#b91c1c" data-deluser="${u.id}" data-email="${esc(u.email)}" title="Delete this account">Delete</button>
         </div>
       </td>
     </tr>`).join('') || '<tr><td colspan="8" class="py-4 text-center text-[12px] text-muted">No users.</td></tr>';
@@ -2912,6 +2986,33 @@ ADMIN_TABS.users = async (panel) => {
       try {
         const r = await api('/api/admin/user/verify', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.verify, verified: on }) });
         toast(r.message || 'Updated.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+    panel.querySelectorAll('[data-wfreeze]').forEach((btn) => (btn.onclick = async () => {
+      const next = btn.dataset.wf !== '1';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/admin/user/withdraw-freeze', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.wfreeze, frozen: next }) });
+        toast(r.message || 'Updated.');
+        await load($('[data-q]').value);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+    panel.querySelectorAll('[data-setpw]').forEach((btn) => (btn.onclick = async () => {
+      const pw = prompt(`New password for ${btn.dataset.email} (8+ characters). The stored password is a one-way hash and cannot be displayed.`, '');
+      if (!pw) return;
+      try {
+        const r = await api('/api/admin/user/password', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.setpw, password: pw }) });
+        alert('Password set to: ' + (r.password || pw) + '\nShare it with the account holder, then ask them to change it.');
+        toast('Password updated.');
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-deluser]').forEach((btn) => (btn.onclick = async () => {
+      if (!confirm(`Delete ${btn.dataset.email}? This removes the account and its records and cannot be undone.`)) return;
+      btn.disabled = true;
+      try {
+        await api('/api/admin/user/delete', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.deluser }) });
+        toast('Account deleted.');
         await load($('[data-q]').value);
       } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
     }));
@@ -3179,7 +3280,7 @@ ADMIN_TABS.email = async (panel) => {
 };
 
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
-  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct'];
+  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
   const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
   panel.innerHTML = `<div class="card p-4">
     <h2 class="display text-[13.5px] font-bold">Application settings</h2>
@@ -3187,7 +3288,11 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     <div class="mt-3 grid gap-3 sm:grid-cols-2">
       ${editable.map((k) => {
         const cur = settings.find((s) => s.key === k)?.value ?? '';
-        return `<div><label class="field-label">${k}</label><input class="field" data-k="${k}" value="${esc(cur)}" /></div>`;
+        const label = k === 'cryptopanic_key' ? 'News API Key (CryptoPanic)'
+          : k === 'cryptocompare_key' ? 'Backup News API Key (CryptoCompare)'
+          : k;
+        const hint = k === 'cryptopanic_key' ? '<div class="mt-1 text-[10px] text-muted">Powers the LIVE CRYPTO NEWS list. Leave empty to use the free multi-source fallback.</div>' : '';
+        return `<div><label class="field-label">${label}</label><input class="field" data-k="${k}" value="${esc(cur)}" />${hint}</div>`;
       }).join('')}
     </div>
     <button class="btn btn-dark mt-4" data-save>Save settings</button>

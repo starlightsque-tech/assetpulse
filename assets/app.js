@@ -1116,12 +1116,6 @@ async function renderLiveVideo() {
   const studio = { src: '/assets/video/assetpulse-overview.mp4', poster: '/assets/video/assetpulse-overview.jpg' };
   const player = feature
     ? `<div class="card overflow-hidden">
-         <div class="relative aspect-video bg-black">
-           <video class="absolute inset-0 h-full w-full object-contain" controls autoplay muted loop playsinline preload="metadata"
-                  poster="${studio.poster}" data-loop-video>
-             <source src="${studio.src}" type="video/mp4" />
-           </video>
-         </div>
          <div class="p-3.5">
            <div class="flex flex-wrap items-center gap-2">
              ${feature.live ? '<span class="badge-live">LIVE</span>' : '<span class="label-xs">off air</span>'}
@@ -1134,7 +1128,7 @@ async function renderLiveVideo() {
                  class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm">${c.live ? '● ' : ''}${esc(c.name)} ↗</a>`).join('')}
            </div>
            <p class="mt-2 text-[11px] leading-relaxed text-muted">
-             The desk briefing plays above. ${feature.live ? esc(feature.name) + ' is on air now' : esc(feature.name) + ' is between programmes'} —
+             The desk briefing is available on the channel. ${feature.live ? esc(feature.name) + ' is on air now' : esc(feature.name) + ' is between programmes'} —
              open the channel to watch it live: <a class="font-semibold text-blue" href="${esc(feature.watch)}" target="_blank" rel="noopener noreferrer nofollow">watch on YouTube ↗</a>.
            </p>
          </div>
@@ -1154,6 +1148,115 @@ async function renderLiveVideo() {
         <div class="mt-1 text-[11px] leading-relaxed text-muted">${esc(c.note)}</div>
       </div>
     </div>`).join('');
+}
+
+
+/* Live crypto news — CryptoPanic first, CryptoCompare as the fallback.
+   The Worker normalises both feeds, so the page only renders. */
+const CN_STATE = { filter: 'all', items: [], offset: 0, more: false, fetchedAt: 0, timer: null, retry: null };
+
+function cnAgo(ms) {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return 'just now';
+  const m = Math.round(s / 60);
+  if (m < 60) return m + (m === 1 ? ' min ago' : ' mins ago');
+  const h = Math.round(m / 60);
+  if (h < 24) return h + (h === 1 ? ' hour ago' : ' hours ago');
+  const d = Math.round(h / 24);
+  return d + (d === 1 ? ' day ago' : ' days ago');
+}
+
+function cnBadge(sentiment) {
+  const k = String(sentiment || 'neutral').toLowerCase();
+  if (k === 'bullish' || k === 'positive') return '<span class="badge-live">Bullish</span>';
+  if (k === 'bearish' || k === 'negative') return '<span class="badge-warn" style="color:#b91c1c;background:#fdeaea">Bearish</span>';
+  return '<span class="label-xs" style="background:#eef0f4;border-radius:99px;padding:3px 8px;color:#6b7280">Neutral</span>';
+}
+
+function cnCard(n) {
+  const host = (() => { try { return new URL(n.url).hostname.replace(/^www\./, ''); } catch (_) { return n.source_domain || ''; } })();
+  const logo = host ? `<img src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32" alt="" width="16" height="16" style="border-radius:4px" loading="lazy" onerror="this.style.display='none'">` : '';
+  return `<div class="card p-3.5">
+    <div class="flex items-center gap-2">
+      ${logo}
+      <span class="text-[10.5px] font-semibold text-muted">${esc(n.source || host || 'Crypto news')}</span>
+      <span class="text-[10px] text-muted">·</span>
+      <span class="text-[10.5px] text-muted" data-cn-time="${n.published_at}">${cnAgo(Date.parse(n.published_at) || Date.now())}</span>
+      <span class="ml-auto">${cnBadge(n.sentiment)}</span>
+    </div>
+    <a class="display mt-1.5 block text-[13.5px] font-semibold leading-snug hover:underline" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer nofollow"
+       style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(n.title)}</a>
+    <a class="mt-2 inline-block text-[11px] font-semibold text-blue" href="${esc(n.url)}" target="_blank" rel="noopener noreferrer nofollow">Read More →</a>
+  </div>`;
+}
+
+function cnPaint() {
+  const area = document.querySelector('#crypto-news');
+  if (!area) return;
+  const list = area.querySelector('[data-cn-list]');
+  const stamp = area.querySelector('[data-cn-stamp]');
+  const more = area.querySelector('[data-cn-more]');
+  if (stamp && CN_STATE.fetchedAt) stamp.textContent = 'Last updated ' + cnAgo(CN_STATE.fetchedAt);
+  if (!CN_STATE.items.length) {
+    list.innerHTML = `<div class="card p-4 text-center">
+        <div class="display text-[13px] font-semibold">No live crypto news right now. Retrying…</div>
+        <p class="mt-1 text-[11.5px] text-muted">The wire is being re-checked automatically every 30 seconds.</p>
+        <button class="btn btn-ghost btn-sm mt-3" type="button" data-cn-retry>Try now</button>
+      </div>`;
+    list.querySelector('[data-cn-retry]')?.addEventListener('click', () => cnLoad({ reset: true }));
+    if (more) more.classList.add('hidden');
+    return;
+  }
+  list.innerHTML = CN_STATE.items.map(cnCard).join('');
+  if (more) more.classList.toggle('hidden', !CN_STATE.more);
+}
+
+async function cnLoad({ reset = false } = {}) {
+  const area = document.querySelector('#crypto-news');
+  if (!area) return;
+  if (reset) { CN_STATE.offset = 0; CN_STATE.items = []; }
+  const stamp = area.querySelector('[data-cn-stamp]');
+  if (stamp && reset) stamp.textContent = 'updating…';
+  try {
+    const params = new URLSearchParams({ filter: CN_STATE.filter, limit: '20', offset: String(CN_STATE.offset) });
+    const d = await api('/api/news/crypto?' + params.toString());
+    const rows = Array.isArray(d.items) ? d.items : [];
+    CN_STATE.items = CN_STATE.offset ? CN_STATE.items.concat(rows) : rows;
+    CN_STATE.more = !!d.more;
+    CN_STATE.fetchedAt = Date.now();
+  } catch (_) {
+    if (!CN_STATE.items.length) { CN_STATE.fetchedAt = Date.now(); }
+  }
+  cnPaint();
+  if (CN_STATE.timer) clearTimeout(CN_STATE.timer);
+  if (!CN_STATE.items.length) {
+    CN_STATE.timer = setTimeout(() => cnLoad({ reset: true }), 30000);
+  }
+}
+
+async function renderCryptoNews() {
+  const area = document.querySelector('#crypto-news');
+  if (!area) return;
+  const tabs = area.querySelector('[data-cn-tabs]');
+  if (tabs && !tabs.dataset.wired) {
+    tabs.dataset.wired = '1';
+    tabs.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cn-filter]');
+      if (!b) return;
+      tabs.querySelectorAll('[data-cn-filter]').forEach((x) => (x.className = 'btn btn-ghost btn-sm'));
+      b.className = 'btn btn-dark btn-sm';
+      CN_STATE.filter = b.dataset.cnFilter;
+      cnLoad({ reset: true });
+    });
+  }
+  area.querySelector('[data-cn-refresh]')?.addEventListener('click', () => cnLoad({ reset: true }));
+  area.querySelector('[data-cn-more]')?.addEventListener('click', () => { CN_STATE.offset = CN_STATE.items.length; cnLoad(); });
+  await cnLoad({ reset: true });
+  if (window.__cnTimer) clearInterval(window.__cnTimer);
+  window.__cnTimer = setInterval(() => {
+    if (document.hidden) return;
+    if (CN_STATE.items.length) cnLoad({ reset: true });
+  }, 120000);
 }
 
 PAGES.news = async () => {
@@ -1189,6 +1292,7 @@ PAGES.news = async () => {
       </div>`;
     await renderLiveNews();
     await renderLiveVideo();
+    await renderCryptoNews();
     return;
   }
   const { news } = await api('/api/news?limit=50');
@@ -1220,6 +1324,7 @@ PAGES.news = async () => {
   /* live crypto wire: 24/7 feed, silently refreshed while the page is open */
   await renderLiveNews();
   await renderLiveVideo();
+  await renderCryptoNews();
   const videoBtn = document.querySelector('[data-video-refresh]');
   if (videoBtn) videoBtn.addEventListener('click', renderLiveVideo);
   if (window.__liveVideoTimer) clearInterval(window.__liveVideoTimer);
@@ -1237,6 +1342,26 @@ PAGES.news = async () => {
 };
 
 /* One team member's biography page: /team/<slug> */
+
+/* A missing photo (e.g. a team headshot that was never uploaded) must never
+   leave a broken-image glyph or an empty white card: swap in a clean initials
+   tile, in place, keeping the element's size and radius. */
+if (typeof document !== 'undefined') {
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || !img.dataset || img.dataset.initials == null) return;
+    if (img.dataset.fallbackDone) return;
+    img.dataset.fallbackDone = '1';
+    const s = img.getAttribute('style') || '';
+    const box = document.createElement('div');
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', img.alt || 'Team member');
+    box.textContent = (img.dataset.initials || 'AP').toUpperCase();
+    box.setAttribute('style', s + ';display:grid;place-items:center;background:#e8f2ff;color:#1a6def;font:700 13px/1 Inter,sans-serif;');
+    img.replaceWith(box);
+  }, true);
+}
+
 PAGES['team-profile'] = async () => {
   const host = document.getElementById('team-profile');
   const more = document.getElementById('team-more');
@@ -1257,6 +1382,7 @@ PAGES['team-profile'] = async () => {
   host.innerHTML = `
     <div style="display:flex;flex-wrap:wrap;gap:22px;align-items:flex-start">
       <img src="${esc(m.photo || '/assets/team/' + slug + '.jpg')}" alt="${esc(m.name)}"
+           data-initials="${esc(m.name.split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2))}"
            loading="eager" style="width:132px;height:165px;border-radius:14px;object-fit:cover;object-position:center 22%;flex:none;box-shadow:0 20px 40px -24px rgba(0,0,0,.9);outline:1px solid rgba(255,255,255,.14)" />
       <div style="min-width:0;flex:1">
         <div class="label-xs text-[#8fb8ff]">${esc(m.location || '')}</div>
@@ -1293,7 +1419,7 @@ PAGES['team-profile'] = async () => {
       <h2 class="display px-1 text-[14px] font-bold">More from the team</h2>
       <div class="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
         ${others.map((x) => `<a class="card" href="/team/${esc(x.slug)}" style="display:block;padding:12px;text-align:center">
-          <img src="${esc(x.photo)}" alt="${esc(x.name)}" loading="lazy" style="width:64px;height:80px;border-radius:9px;object-fit:cover;object-position:center 22%;margin:0 auto" />
+          <img src="${esc(x.photo)}" alt="${esc(x.name)}" loading="lazy" data-initials="${esc(x.name.split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2))}" style="width:64px;height:80px;border-radius:9px;object-fit:cover;object-position:center 22%;margin:0 auto" />
           <div class="display mt-2 text-[12px] font-semibold" style="line-height:1.25">${esc(x.name)}</div>
           <div class="mt-0.5 text-[9.5px] text-muted" style="line-height:1.3">${esc((x.focus || '').split(',')[0] || '')}</div>
         </a>`).join('')}
@@ -1309,6 +1435,7 @@ PAGES.about = async () => {
       <a class="card" href="/team/${esc(m.slug || '')}" style="padding:13px 12px 12px;display:flex;flex-direction:column;align-items:center;text-align:center;text-decoration:none">
         ${m.photo
           ? `<img src="${esc(m.photo)}" alt="${esc(m.name)}" loading="lazy" decoding="async"
+                 data-initials="${esc(m.name.split(' ').filter(Boolean).map((w) => w[0]).join('').slice(0, 2))}"
                  style="width:86px;height:108px;border-radius:11px;object-fit:cover;object-position:center 22%;box-shadow:0 8px 18px -12px rgba(16,24,40,.55)" />`
           : `<div style="width:64px;height:64px;border-radius:13px;display:grid;place-items:center;background:#e8f2ff;color:#1a6def;font-weight:700;font-size:13px">${esc(m.initials)}</div>`}
         <h3 class="display mt-2 text-[13px] font-semibold" style="line-height:1.25">${esc(m.name)}</h3>

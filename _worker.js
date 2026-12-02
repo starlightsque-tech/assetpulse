@@ -660,7 +660,8 @@ export default {
       return withLiveAvatar(request, await proxy(request, url, env), env);
     }
     if (url.pathname === '/api/verify/push' && request.method === 'POST') return verifyPush(request, env, url.origin);
-    if (url.pathname === '/api/news/crypto' && request.method === 'GET') return cryptoWire(env);
+    /* /api/news/crypto is served by the app Worker: it owns the CryptoPanic
+       key + sentiment/breaking normalisation the newsroom renders. */
     if (url.pathname.startsWith('/api/passkey/')) {
       const r = await pkRoutes(request, env, url);
       if (r) return r;
