@@ -72,6 +72,16 @@
     const labels = rows.map((r) => new Date(String(r.created_at).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }));
     const data = rows.map((r) => { running += r.direction === 'IN' ? r.amount : -r.amount; return running; });
     const ctx = $('[data-line]'); const dctx = $('[data-donut]');
+    if (!window.Chart) {
+      /* the chart library is loaded async; draw as soon as it is ready */
+      if (!window.__apChartWait) {
+        window.__apChartWait = true;
+        const draw = () => { window.__apChartAssets = assets; if (window.Chart) charts(window.__apChartAssets); };
+        window.addEventListener('ap-chart-ready', draw);
+        window.addEventListener('load', draw, { once: true });
+      }
+      return;
+    }
     if (window.Chart) {
       if (lineChart) lineChart.destroy();
       lineChart = new Chart(ctx, { type: 'line', data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] }, options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } } } } } });
