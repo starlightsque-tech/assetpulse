@@ -662,10 +662,10 @@ export default {
     if (url.pathname === '/api/verify/push' && request.method === 'POST') return verifyPush(request, env, url.origin);
     /* /api/news/crypto is served by the app Worker: it owns the CryptoPanic
        key + sentiment/breaking normalisation the newsroom renders. */
-    if (url.pathname.startsWith('/api/passkey/')) {
-      const r = await pkRoutes(request, env, url);
-      if (r) return r;
-    }
+    /* Passkeys live with the app Worker: it writes user_passkeys and sessions
+       to the live database. The edge copy below writes to the old D1 database,
+       which the app cannot read — that is what produced "sign in required"
+       right after a successful fingerprint scan. */
     if (url.pathname === '/api/profile' && request.method === 'POST') {
       const res = await proxy(request, url, env);
       if (res.ok) avatarCache.clear();

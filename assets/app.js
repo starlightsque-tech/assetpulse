@@ -578,7 +578,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=47), which creates two instances and therefore two copies of the
+     app.js?v=49), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -1636,39 +1636,108 @@ export function b64uDec(str) {
   return out;
 }
 
+export async function registerPasskey(label) {
+  const o = await api('/api/passkey/register/options', { method: 'POST' });
+  const opt = o.options || o;
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: b64uDec(opt.challenge),
+    rp: opt.rp,
+    user: { id: b64uDec(opt.user.id), name: opt.user.name, displayName: opt.user.displayName },
+    pubKeyCredParams: opt.pubKeyCredParams || [{ type: 'public-key', alg: -7 }],
+    timeout: opt.timeout || 60000,
+    attestation: opt.attestation || 'none',
+    authenticatorSelection: opt.authenticatorSelection,
+    excludeCredentials: [],
+  } });
+  if (!cred) throw new Error('No fingerprint was created.');
+  const device = /Android/i.test(navigator.userAgent) ? 'Android phone'
+    : /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone / iPad'
+    : /Macintosh/i.test(navigator.userAgent) ? 'This Mac' : 'This device';
+  await api('/api/passkey/register/verify', { method: 'POST', body: JSON.stringify({
+    id: cred.id,
+    rawId: b64uEnc(cred.rawId),
+    clientDataJSON: b64uEnc(cred.response.clientDataJSON),
+    attestationObject: b64uEnc(cred.response.attestationObject),
+    label: label || device,
+  }) });
+}
+
+/* Shown when a visitor taps "Sign in with fingerprint" but this device has no
+   passkey yet: they sign in with the password once, then we register the
+   fingerprint on the spot and take them straight into the account. */
+export function showPasskeySetup(reason) {
+  const host = document.querySelector('[data-passkey-addcard]');
+  if (!host) return;
+  host.classList.remove('hidden');
+  host.innerHTML = `
+    <div class="card p-4" style="border:1px solid #cfe0ff;background:#f6faff">
+      <div class="text-[12.5px] font-bold">Add a fingerprint to this device</div>
+      <p class="mt-1 text-[11px] leading-relaxed text-muted">${esc(reason || 'No fingerprint is saved on this device yet.')} Confirm your password once and we will save this device's fingerprint, then sign you in with it from now on.</p>
+      <div class="mt-3 grid gap-2">
+        <input class="field" type="email" data-pk-email placeholder="you@email.com" autocomplete="username" />
+        <input class="field" type="password" data-pk-pass placeholder="Password" autocomplete="current-password" />
+      </div>
+      <button class="btn btn-dark mt-3 w-full" type="button" data-pk-save>Add fingerprint &amp; sign in</button>
+      <div class="mt-2 text-[10.5px] text-muted" data-pk-msg></div>
+    </div>`;
+  const msg = host.querySelector('[data-pk-msg]');
+  host.querySelector('[data-pk-save]').onclick = async () => {
+    const email = host.querySelector('[data-pk-email]').value.trim();
+    const pass = host.querySelector('[data-pk-pass]').value;
+    const btn = host.querySelector('[data-pk-save]');
+    if (!email || !pass) return (msg.textContent = 'Enter your email and password.');
+    btn.disabled = true; btn.textContent = 'Signing in…';
+    try {
+      const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: email, password: pass }) });
+      let me = null;
+      for (let i = 0; i < 3 && !(me && me.user); i++) me = await api('/api/me').catch(() => null);
+      if (!me || !me.user) throw new Error('The browser did not keep the session — allow cookies and try again.');
+      btn.textContent = 'Waiting for your fingerprint…';
+      await registerPasskey();
+      msg.textContent = 'Fingerprint saved. Signing you in…';
+      location.href = (me.user.role === 'admin') ? '/admin' : (r.redirect || '/dashboard');
+    } catch (e) {
+      msg.textContent = e && e.name === 'NotAllowedError' ? 'Fingerprint setup was cancelled.' : (e.message || 'Could not add the fingerprint.');
+      btn.disabled = false; btn.textContent = 'Add fingerprint & sign in';
+    }
+  };
+}
+
 export async function passkeySignIn(btn) {
   if (!(window.PublicKeyCredential && navigator.credentials)) {
-    toast('This browser cannot use passkeys — sign in with your password.', 'err');
+    toast('This browser cannot use fingerprints — sign in with your password.', 'err');
     return;
   }
   const label = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Waiting for your fingerprint…'; }
   try {
-    const o = await api('/api/passkey/login/options');
+    const o = await api('/api/passkey/login/options', { method: 'POST' });
+    const opt = o.options || o;
+    const allow = (opt.allowCredentials || []).map((c) => ({ type: 'public-key', id: b64uDec(typeof c === 'string' ? c : c.id) }));
     const cred = await navigator.credentials.get({ publicKey: {
-      challenge: b64uDec(o.challenge),
-      rpId: o.rpId,
-      timeout: o.timeout || 60000,
-      userVerification: o.userVerification || 'required',
-      allowCredentials: o.allowCredentials || [],
+      challenge: b64uDec(opt.challenge),
+      rpId: opt.rpId,
+      timeout: opt.timeout || 60000,
+      userVerification: opt.userVerification || 'required',
+      allowCredentials: allow,
     } });
-    if (!cred) throw new Error('No passkey was chosen.');
-    const r = await api('/api/passkey/login', { method: 'POST', body: JSON.stringify({ credential: {
+    if (!cred) throw new Error('No fingerprint was chosen.');
+    const r = await api('/api/passkey/login/verify', { method: 'POST', body: JSON.stringify({
+      id: cred.id,
       rawId: b64uEnc(cred.rawId),
-      response: {
-        clientDataJSON: b64uEnc(cred.response.clientDataJSON),
-        authenticatorData: b64uEnc(cred.response.authenticatorData),
-        signature: b64uEnc(cred.response.signature),
-      },
-    } }) });
-    toast('Signed in.');
-    location.href = r.redirect || '/dashboard';
+      clientDataJSON: b64uEnc(cred.response.clientDataJSON),
+      authenticatorData: b64uEnc(cred.response.authenticatorData),
+      signature: b64uEnc(cred.response.signature),
+    }) });
+    toast('Signed in with your fingerprint.');
+    const role = r.user && r.user.role;
+    location.href = role === 'admin' ? '/admin' : (r.redirect || '/dashboard');
   } catch (err) {
-    const msg = err && err.name === 'NotAllowedError' ? 'Passkey sign-in was cancelled.'
-      : err && err.name === 'SecurityError' ? 'Passkey sign-in is blocked in this browser context.'
-      : (err && err.message) || 'Passkey sign-in failed.';
+    const notRegistered = err && (err.name === 'NotAllowedError' || /not registered|No credentials|not found/i.test(err.message || ''));
+    const msg = err && err.message ? err.message : 'Fingerprint sign-in failed.';
     toast(msg, 'err');
     if (btn) { btn.disabled = false; btn.textContent = label; }
+    if (notRegistered) showPasskeySetup('No fingerprint is saved on this device yet.');
   }
 }
 
@@ -1689,10 +1758,14 @@ PAGES.login = async () => {
          The check is retried briefly: on a cold mobile connection the first
          /api/me can beat the freshly set cookie to the edge, and a single
          failed read there used to bounce a perfectly valid sign-in. */
+      /* read /api/me without the tab snapshot cache: a cached "no user" from
+         before the form was submitted must never make a fresh sign-in look
+         like a failure (that is what produced the sign-in-required bounce) */
       let me = null;
       for (let attempt = 0; attempt < 3 && !(me && me.user); attempt++) {
         if (attempt) await new Promise((res) => setTimeout(res, 250 * attempt));
-        me = await api('/api/me').catch(() => null);
+        me = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
+          .then((r) => r.json()).catch(() => null);
       }
       if (!me || !me.user) {
         btn.disabled = false;
@@ -1700,7 +1773,7 @@ PAGES.login = async () => {
         toast('Signed in, but this browser did not keep the session. Allow cookies for this site, then sign in again.', 'err');
         return;
       }
-      location.href = r.redirect || (me.user.role === 'admin' ? '/admin' : '/dashboard');
+      location.href = me.user.role === 'admin' ? '/admin' : (r.redirect && r.redirect !== '/admin' ? r.redirect : '/dashboard');
     } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sign in'; }
   };
 };

@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=47';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=49';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2830,4 +2830,41 @@ EXTRA_VIEWS.enquiry = async () => {
     } catch (e) { toast(e.message, 'err'); }
     finally { btn.disabled = false; btn.textContent = 'Send my account summary'; }
   };
+};
+
+/* ---------------------------------------------------- admin: disputes tab */
+EXTRA_ADMIN_TABS.disputes = async (panel) => {
+  const { disputes } = await api('/api/admin/disputes').catch(() => ({ disputes: [] }));
+  const rows = disputes || [];
+  const typeOf = (s) => (String(s || '').match(/Dispute\s*—\s*([^·]+)/i) || [])[1]?.trim() || 'other';
+  const refOf = (b) => (String(b || '').match(/Transaction:\s*([^\n]+)/i) || [])[1]?.trim() || '—';
+  panel.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">Disputes</h2>
+      <span class="text-[10.5px] text-muted">${rows.filter((d) => d.status !== 'closed').length} open · ${rows.length} total</span>
+    </div>
+    <p class="mt-1 text-[11px] text-muted">Every dispute filed from /dispute, by type, with the linked transaction. Reply goes to the investor's chat and email; closing keeps the record.</p>
+    <div class="table-wrap mt-3"><table class="data"><thead><tr><th>Investor</th><th>Type</th><th>Linked transaction</th><th>Case</th><th>Status</th><th>Filed</th><th>Actions</th></tr></thead><tbody>
+    ${rows.length ? rows.map((d) => `<tr>
+      <td><b>${esc(d.full_name || '')}</b><div class="text-[10px] text-muted">${esc(d.email || '')}</div></td>
+      <td><span class="badge-on">${esc(typeOf(d.subject))}</span></td>
+      <td class="text-[10.5px]">${esc(refOf(d.body))}</td>
+      <td class="text-[10.5px]">${esc(d.case_id || '—')}</td>
+      <td>${badge(d.status || 'open')}</td>
+      <td class="text-[10.5px] text-muted">${dateShort(d.created_at)}</td>
+      <td>${d.status === 'closed' ? '<span class="text-[10px] text-muted">closed</span>' : `<div class="flex flex-wrap gap-1"><button class="btn btn-ghost btn-sm" data-dp-reply="${d.id}">Reply</button><button class="btn btn-dark btn-sm" data-dp-close="${d.id}">Close</button></div>`}</td>
+    </tr>`).join('') : '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No disputes yet.</td></tr>'}
+    </tbody></table></div>
+  </div>`;
+  panel.querySelectorAll('[data-dp-reply]').forEach((b) => (b.onclick = async () => {
+    const msg = prompt('Reply to the investor (sent to chat and email)');
+    if (!msg) return;
+    try { const r = await api('/api/admin/disputes/reply', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpReply, message: msg }) }); toast(r.message); EXTRA_ADMIN_TABS.disputes(panel); }
+    catch (e) { toast(e.message, 'err'); }
+  }));
+  panel.querySelectorAll('[data-dp-close]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Close this dispute?')) return;
+    try { const r = await api('/api/admin/disputes/close', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpClose }) }); toast(r.message); EXTRA_ADMIN_TABS.disputes(panel); }
+    catch (e) { toast(e.message, 'err'); }
+  }));
 };

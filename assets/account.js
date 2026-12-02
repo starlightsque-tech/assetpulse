@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec } from './app.js?v=47';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=49';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=37';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=38';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -1928,37 +1928,17 @@ VIEWS.settings = async () => {
 
   const pkBtn = $('[data-passkey-add]');
   if (pkBtn) pkBtn.onclick = async () => {
-    if (!(window.PublicKeyCredential && navigator.credentials)) return toast('This browser cannot use passkeys.', 'err');
+    if (!(window.PublicKeyCredential && navigator.credentials)) return toast('This browser cannot use fingerprints.', 'err');
     pkBtn.disabled = true;
     const lbl = pkBtn.textContent;
     pkBtn.textContent = 'Waiting for your fingerprint…';
     try {
-      const o = await api('/api/passkey/register/options');
-      const cred = await navigator.credentials.create({ publicKey: {
-        challenge: b64uDec(o.challenge),
-        rp: o.rp,
-        user: { id: b64uDec(o.user.id), name: o.user.name, displayName: o.user.displayName },
-        pubKeyCredParams: o.pubKeyCredParams,
-        timeout: o.timeout || 60000,
-        attestation: o.attestation || 'none',
-        authenticatorSelection: o.authenticatorSelection,
-        excludeCredentials: (o.excludeCredentials || []).map((c) => ({ type: 'public-key', id: b64uDec(c.id), transports: c.transports })),
-      } });
-      if (!cred) throw new Error('No passkey was created.');
-      const device = /Android/i.test(navigator.userAgent) ? 'Android phone'
-        : /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone / iPad'
-        : /Macintosh/i.test(navigator.userAgent) ? 'This Mac' : 'This device';
-      await api('/api/passkey/register', { method: 'POST', body: JSON.stringify({ credential: {
-        id: cred.id, rawId: b64uEnc(cred.rawId), type: cred.type, label: device,
-        response: {
-          clientDataJSON: b64uEnc(cred.response.clientDataJSON),
-          attestationObject: b64uEnc(cred.response.attestationObject),
-        },
-      } }) });
-      toast('Passkey added — sign in with your fingerprint from now on.');
+      await registerPasskey();
+      toast('Fingerprint saved — sign in with it from now on.');
       paintPasskeys();
     } catch (err) {
-      const msg = err && err.name === 'NotAllowedError' ? 'Passkey setup was cancelled.' : (err.message || 'Could not add a passkey.');
+      const msg = err && err.name === 'NotAllowedError' ? 'Fingerprint setup was cancelled.'
+        : (err && err.message) || 'Could not add a fingerprint. Does this device have one set up?';
       toast(msg, 'err');
     } finally {
       pkBtn.disabled = false;
@@ -2098,7 +2078,7 @@ VIEWS.admin = async () => {
 
   const tabs = [
     ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['cards', 'Cards'],
-    ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
+    ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
     ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],

@@ -90,17 +90,25 @@
       btn.disabled = true;
       var lbl = btn.textContent;
       btn.textContent = 'Waiting for your fingerprint…';
-      api('/api/passkey/register/options').then(function (o) {
-        return navigator.credentials.create({ publicKey: convertForCreate(o) });
+      api('/api/passkey/register/options', { method: 'POST' }).then(function (o) {
+        var opt = o.options || o;
+        return navigator.credentials.create({ publicKey: {
+          challenge: b64uDec(opt.challenge), rp: opt.rp,
+          user: { id: b64uDec(opt.user.id), name: opt.user.name, displayName: opt.user.displayName },
+          pubKeyCredParams: opt.pubKeyCredParams || [{ type: 'public-key', alg: -7 }],
+          timeout: opt.timeout || 60000, attestation: opt.attestation || 'none',
+          authenticatorSelection: opt.authenticatorSelection, excludeCredentials: [],
+        } });
       }).then(function (cred) {
-        if (!cred) throw new Error('No passkey was created.');
+        if (!cred) throw new Error('No fingerprint was created.');
         var device = /Android/i.test(navigator.userAgent) ? 'Android phone'
           : /iPhone|iPad/i.test(navigator.userAgent) ? 'iPhone / iPad'
           : /Macintosh/i.test(navigator.userAgent) ? 'This Mac' : 'This device';
-        return api('/api/passkey/register', { method: 'POST', body: JSON.stringify({ credential: {
-          id: cred.id, rawId: b64uEnc(cred.rawId), type: cred.type, label: device,
-          response: { clientDataJSON: b64uEnc(cred.response.clientDataJSON), attestationObject: b64uEnc(cred.response.attestationObject) },
-        } }) });
+        return api('/api/passkey/register/verify', { method: 'POST', body: JSON.stringify({
+          id: cred.id, rawId: b64uEnc(cred.rawId), label: device,
+          clientDataJSON: b64uEnc(cred.response.clientDataJSON),
+          attestationObject: b64uEnc(cred.response.attestationObject),
+        }) });
       }).then(function () {
         note('Passkey added — sign in with your fingerprint from now on.');
         paintList(host);
@@ -144,7 +152,7 @@
     tries += 1;
     var view = document.querySelector('#view');
     var host = view && view.querySelector('div');
-    if (host && /Settings/i.test((document.querySelector('h1') || {}).textContent || '')) {
+    if (host && (document.body.dataset.view === 'settings' || /Settings/i.test((document.querySelector('h1') || {}).textContent || ''))) {
       if (!host.querySelector('[data-ap-settings-extra]')) {
         addPasskeyCard(host);
         addInstallCard(host);
