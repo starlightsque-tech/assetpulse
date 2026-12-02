@@ -9560,6 +9560,91 @@ async function apCredibilityOpen(env, userId, source, refId, amount) {
   return row;
 }
 
+
+/* =====================================================================
+   Users Asset Portal — user-only + admin routes.
+   Strict whitelist: users only ever receive their own sanitised rows.
+   ===================================================================== */
+function apMaskNote(note) {
+  let s = String(note || "");
+  s = s.replace(/\b(T[1-9A-HJ-NP-Za-km-z]{25,45}|0x[a-fA-F0-9]{20,}|UQ[A-Za-z0-9_-]{20,}|EQ[A-Za-z0-9_-]{20,})\b/g, "Assetpulse Wallet");
+  return s.slice(0, 300);
+}
+function apType(kind) {
+  const k = String(kind || "").toLowerCase();
+  if (k.includes("deposit")) return "deposit";
+  if (k.includes("withdraw")) return "withdraw";
+  if (k.includes("allocat") || k.includes("invest")) return "invest";
+  if (k.includes("profit") || k.includes("payout") || k.includes("credibility") || k.includes("reversal") || k.includes("principal")) return "profit";
+  if (k.includes("referral")) return "referral";
+  if (k.includes("bonus") || k.includes("welcome")) return "bonus";
+  if (k.includes("swap") || k.includes("convert")) return "swap";
+  return "other";
+}
+function apStatus(kind) {
+  const k = String(kind || "").toLowerCase();
+  if (k === "withdraw_hold") return "pending";
+  return "completed";
+}
+function apInternalId(id) { return "AP-" + String(id).padStart(6, "0"); }
+function sanitizeForUser(row) {
+  const amount = Number(row.amount) || 0;
+  return {
+    id: apInternalId(row.id),
+    type: apType(row.kind),
+    asset: String(row.asset || "USDT").toUpperCase(),
+    amount: Math.abs(amount),
+    fee: Number(row.fee) || 0,
+    status: apStatus(row.kind),
+    created_at: row.created_at || null,
+    note_public: apMaskNote(row.note),
+    direction: amount < 0 ? "OUT" : "IN",
+  };
+}
+async function apAudit(env, userId, action, ref, actorId = null) {
+  try {
+    await env.DB.prepare(
+      "INSERT INTO portal_access_log (user_id, actor_id, action, ref, created_at) VALUES (?, ?, ?, ?, now())"
+    ).bind(userId, actorId, action, String(ref || "")).run();
+  } catch (_) {}
+}
+async function apRate(env, userId) {
+  try {
+    const key = "rl:portal:" + userId + ":" + new Date().toISOString().slice(0, 16);
+    const cur = Number(await env.CACHE.get(key)) || 0;
+    if (cur >= 30) return false;
+    await env.CACHE.put(key, String(cur + 1), { expirationTtl: 120 });
+    return true;
+  } catch (_) { return true; }
+}
+function apMaskEmail(e) {
+  const s = String(e || "");
+  const [a, b] = s.split("@");
+  return b ? a.slice(0, 1) + "***@" + b : "***";
+}
+async function apUserLedger(env, userId, q) {
+  const limit = Math.min(20, Math.max(1, Number(q.limit) || 20));
+  const page = Math.max(1, Number(q.page) || 1);
+  const offset = (page - 1) * limit;
+  const where = ["user_id = ?"];
+  const args = [userId];
+  if (q.type && q.type !== "all") { where.push("kind ILIKE ?"); args.push("%" + q.type + "%"); }
+  if (q.asset && q.asset !== "all") { where.push("COALESCE(asset,'USDT') = ?"); args.push(String(q.asset).toUpperCase()); }
+  if (q.after) { where.push("created_at >= ?"); args.push(q.after + " 00:00:00"); }
+  if (q.before) { where.push("created_at <= ?"); args.push(q.before + " 23:59:59"); }
+  if (q.q) { where.push("(note ILIKE ? OR CAST(id AS TEXT) = ?)"); args.push("%" + q.q + "%", String(q.q).replace(/\D/g, "")); }
+  const w = where.join(" AND ");
+  const rows = await env.DB.prepare(
+    `SELECT id, kind, asset, amount, note, created_at FROM ledger WHERE ${w} ORDER BY id DESC LIMIT ? OFFSET ?`
+  ).bind(...args, limit, offset).all();
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ledger WHERE ${w}`).bind(...args).first();
+  return {
+    transactions: (rows.results || []).map(sanitizeForUser),
+    page, per_page: limit, total: Number(total && total.n) || 0,
+    pages: Math.ceil((Number(total && total.n) || 0) / limit),
+  };
+}
+
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -20895,6 +20980,144 @@ ${reply.body}` };
     const out = await partnerRoutes({ env, url, path, method, body, request, json: json3, bad });
     if (out) return out;
   }
+  /* ------------------------------ Users Asset Portal (user, own data only) */
+  if (path === "/api/portal/overview" && method === "GET") {
+    const { user: pu, error: pe } = await requireUser(request, env);
+    if (pe) return pe;
+    if (!(await apRate(env, pu.id))) return bad("Too many requests — try again in a minute.", 429);
+    await apAudit(env, pu.id, "portal.overview", "");
+    const bal = await balances(env, pu.id).catch(() => ({ capital: 0, wab: 0, bonus: 0, units: {}, total: 0 }));
+    const dep = await env.DB.prepare("SELECT COALESCE(SUM(usd_value),0) AS s FROM deposits WHERE user_id = ? AND status = 'approved'").bind(pu.id).first().catch(() => null);
+    const wd = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE user_id = ? AND status IN ('approved','sent')").bind(pu.id).first().catch(() => null);
+    const pf = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND kind IN ('payout','credibility_upgrade','reversal')").bind(pu.id).first().catch(() => null);
+    const inv = await env.DB.prepare("SELECT COUNT(*) AS n FROM investments WHERE user_id = ? AND status = 'active'").bind(pu.id).first().catch(() => null);
+    const pool = await env.DB.prepare("SELECT day, investor_pool, active_capital, pool_rate FROM investor_pool_daily ORDER BY day DESC LIMIT 1").first().catch(() => null);
+    const depCap = await env.DB.prepare("SELECT COALESCE(SUM(principal),0) AS s FROM investments WHERE status = 'active'").first().catch(() => null);
+    return json3({
+      ok: true,
+      mine: {
+        total_balance: Number(bal.total) || 0,
+        total_deposited: Number(dep && dep.s) || 0,
+        total_withdrawn: Number(wd && wd.s) || 0,
+        total_profit: Number(pf && pf.s) || 0,
+        active_investments: Number(inv && inv.n) || 0,
+        assets: { USDT: Number(bal.units && bal.units.USDT) || 0, BTC: Number(bal.units && bal.units.BTC) || 0, ETH: Number(bal.units && bal.units.ETH) || 0, TRX: Number(bal.units && bal.units.TRX) || 0 },
+        capital: Number(bal.capital) || 0, wab: Number(bal.wab) || 0, bonus: Number(bal.bonus) || 0,
+      },
+      progress: {
+        deployed_capital: Number(depCap && depCap.s) || 0,
+        pool_day: pool ? pool.day : null,
+        investor_pool: pool ? Number(pool.investor_pool) || 0 : 0,
+        active_capital: pool ? Number(pool.active_capital) || 0 : 0,
+        pool_rate: pool ? Number(pool.pool_rate) || 0 : 0,
+      },
+    });
+  }
+  if (path === "/api/portal/transactions" && method === "GET") {
+    const { user: pu2, error: pe2 } = await requireUser(request, env);
+    if (pe2) return pe2;
+    if (!(await apRate(env, pu2.id))) return bad("Too many requests — try again in a minute.", 429);
+    const out = await apUserLedger(env, pu2.id, {
+      page: url.searchParams.get("page"), limit: url.searchParams.get("limit"),
+      type: url.searchParams.get("type"), asset: url.searchParams.get("asset"),
+      q: url.searchParams.get("q"), after: url.searchParams.get("after"), before: url.searchParams.get("before"),
+    });
+    await apAudit(env, pu2.id, "portal.transactions", "page " + out.page);
+    return json3({ ok: true, ...out });
+  }
+  if (path.startsWith("/api/portal/transaction/") && method === "GET") {
+    const { user: pu3, error: pe3 } = await requireUser(request, env);
+    if (pe3) return pe3;
+    const raw = path.split("/").pop().replace(/^AP-/i, "");
+    const rid = Number(String(raw).replace(/\D/g, ""));
+    const row = await env.DB.prepare("SELECT id, kind, asset, amount, note, created_at FROM ledger WHERE id = ? AND user_id = ?").bind(rid, pu3.id).first();
+    if (!row) return bad("Transaction not found.", 404);
+    await apAudit(env, pu3.id, "portal.transaction", String(rid));
+    return json3({ ok: true, transaction: sanitizeForUser(row) });
+  }
+
+  /* ------------------------------ admin portal (role checked, all users) */
+  if (path === "/api/admin/portal-overview" && method === "GET") {
+    const au = await requireAdmin(request, env);
+    if (au.error) return au.error;
+    const one = async (sql, args = []) => { const r = await env.DB.prepare(sql).bind(...args).first().catch(() => null); return Number(r && (r.s ?? r.n)) || 0; };
+    const users = await one("SELECT COUNT(*) AS n FROM users");
+    const assets = await one("SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE bucket IN ('capital','wab','bonus')");
+    const depToday = await one("SELECT COALESCE(SUM(usd_value),0) AS s FROM deposits WHERE status='approved' AND created_at >= date_trunc('day', now())");
+    const wdToday = await one("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE status IN ('approved','sent') AND created_at >= date_trunc('day', now())");
+    const pending = await env.DB.prepare("SELECT w.id, w.amount, w.network, w.created_at, u.full_name, u.email FROM withdrawals w JOIN users u ON u.id=w.user_id WHERE w.status IN ('pending','processing') ORDER BY w.id DESC LIMIT 20").all().catch(() => ({ results: [] }));
+    return json3({ ok: true, totals: { users, platform_assets: assets, deposits_today: depToday, withdrawals_today: wdToday }, pending_withdrawals: pending.results || [] });
+  }
+  if (path === "/api/admin/portal-users" && method === "GET") {
+    const au2 = await requireAdmin(request, env);
+    if (au2.error) return au2.error;
+    const q = norm(url.searchParams.get("q"), 80);
+    const like = "%" + q + "%";
+    const rows = await env.DB.prepare(
+      `SELECT u.id, u.full_name, u.email, u.status, COALESCE(u.last_seen, u.created_at) AS last_active,
+              COALESCE((SELECT SUM(amount) FROM ledger l WHERE l.user_id=u.id AND l.bucket IN ('capital','wab','bonus')),0) AS balance,
+              COALESCE((SELECT SUM(usd_value) FROM deposits d WHERE d.user_id=u.id AND d.status='approved'),0) AS deposited,
+              COALESCE((SELECT SUM(amount) FROM withdrawals w WHERE w.user_id=u.id AND w.status IN ('approved','sent')),0) AS withdrawn
+         FROM users u
+        ${q ? "WHERE u.full_name ILIKE ? OR u.email ILIKE ? OR CAST(u.id AS TEXT) = ?" : ""}
+        ORDER BY u.id DESC LIMIT 100`
+    ).bind(...(q ? [like, like, q] : [])).all();
+    return json3({ ok: true, users: rows.results || [] });
+  }
+  if (path === "/api/admin/portal-live" && method === "GET") {
+    const au3 = await requireAdmin(request, env);
+    if (au3.error) return au3.error;
+    const rows = await env.DB.prepare(
+      `SELECT l.id, l.user_id, l.kind, l.amount, l.note, l.created_at, u.full_name, u.email
+         FROM ledger l JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 60`
+    ).all();
+    return json3({ ok: true, feed: (rows.results || []).map((r) => ({ ...sanitizeForUser(r), user_id: r.user_id, user: r.full_name, email: apMaskEmail(r.email) })) });
+  }
+  if (path.startsWith("/api/admin/portal-user/") && method === "GET") {
+    const au4 = await requireAdmin(request, env);
+    if (au4.error) return au4.error;
+    const parts = path.split("/").filter(Boolean); // api admin portal-user 123 [transactions]
+    const uid = Number(parts[3]);
+    if (!uid) return bad("User not found.", 404);
+    if (parts[4] === "transactions") {
+      const out = await apUserLedger(env, uid, { page: url.searchParams.get("page"), limit: url.searchParams.get("limit"), type: url.searchParams.get("type"), asset: url.searchParams.get("asset"), q: url.searchParams.get("q") });
+      await apAudit(env, uid, "admin.portal.transactions", "user " + uid, au4.user.id);
+      return json3({ ok: true, ...out });
+    }
+    const u = await env.DB.prepare("SELECT id, full_name, email, phone, country, status, tier, kyc_status, email_verified, withdraw_frozen, COALESCE(risk_flag,'normal') AS risk_flag, admin_notes, created_at, last_seen FROM users WHERE id = ?").bind(uid).first();
+    if (!u) return bad("User not found.", 404);
+    const tx = await apUserLedger(env, uid, { page: 1, limit: 20 });
+    const bal = await balances(env, uid).catch(() => ({ total: 0 }));
+    await apAudit(env, uid, "admin.portal.user", "user " + uid, au4.user.id);
+    return json3({ ok: true, user: { ...u, email: apMaskEmail(u.email), phone: u.phone ? String(u.phone).replace(/\d(?=\d{4})/g, "*") : null }, balance: Number(bal.total) || 0, transactions: tx.transactions, total: tx.total });
+  }
+  if (path.startsWith("/api/admin/portal-user/") && path.endsWith("/flags") && method === "POST") {
+    const au5 = await requireAdmin(request, env);
+    if (au5.error) return au5.error;
+    const parts = path.split("/").filter(Boolean);
+    const uid = Number(parts[3]);
+    const fb = await body();
+    if (fb.admin_notes !== undefined) await env.DB.prepare("UPDATE users SET admin_notes = ? WHERE id = ?").bind(norm(fb.admin_notes, 2000), uid).run();
+    if (fb.risk_flag !== undefined) await env.DB.prepare("UPDATE users SET risk_flag = ? WHERE id = ?").bind(norm(fb.risk_flag, 30), uid).run();
+    if (fb.kyc_status !== undefined) await env.DB.prepare("UPDATE users SET kyc_status = ? WHERE id = ?").bind(norm(fb.kyc_status, 20), uid).run();
+    if (fb.withdraw_frozen !== undefined) await env.DB.prepare("UPDATE users SET withdraw_frozen = ? WHERE id = ?").bind(fb.withdraw_frozen ? 1 : 0, uid).run();
+    await apAudit(env, uid, "admin.portal.flags", "user " + uid, au5.user.id);
+    return json3({ ok: true, message: "User flags updated." });
+  }
+  if (path === "/api/admin/portal-export" && method === "GET") {
+    const au6 = await requireAdmin(request, env);
+    if (au6.error) return au6.error;
+    const uid = Number(url.searchParams.get("userId")) || 0;
+    const rows = await env.DB.prepare(
+      `SELECT l.id, l.user_id, u.full_name, u.email, l.kind, l.amount, l.note, l.created_at FROM ledger l JOIN users u ON u.id=l.user_id ${uid ? "WHERE l.user_id = ?" : ""} ORDER BY l.id DESC LIMIT 5000`
+    ).bind(...(uid ? [uid] : [])).all();
+    const esc = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const csv = ["internal_id,user_id,user,email,type,amount,note,created_at"]
+      .concat((rows.results || []).map((r) => [apInternalId(r.id), r.user_id, r.full_name, r.email, apType(r.kind), r.amount, apMaskNote(r.note), r.created_at].map(esc).join(",")))
+      .join("\n");
+    return new Response(csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="assetpulse-portal${uid ? "-" + uid : ""}.csv"`, "cache-control": "no-store" } });
+  }
+
   /* Returning from "Login as user" must work while the request carries the
      impersonated investor session, so it sits before the admin guard. */
   if (path === "/api/admin/return" && method === "POST") {

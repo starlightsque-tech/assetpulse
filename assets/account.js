@@ -301,6 +301,7 @@ VIEWS.dashboard = async () => {
       ${qa('/convert', t('convert'), 'coins', 'blue')}
       ${qa('/transfer', t('transfer'), 'wallet', 'blue')}
       ${qa('/referrals', t('referrals'), 'link', 'purple')}
+      ${qa('/portal', 'Asset portal', 'wallet', 'purple')}
       ${qa('/history', t('history'), 'docs', 'blue')}
       ${qa('/settings', t('settings'), 'shield', 'blue')}
       ${qa('/card', 'Card', 'card', 'blue')}

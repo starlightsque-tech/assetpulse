@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Users Asset Portal — Assetpulse</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700;800&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="/assets/styles.css" />
+<link rel="stylesheet" href="/assets/app-theme.css?v=3" />
+<style>
+  body{background:#f6f7f9}
+  .ap-portal{max-width:1100px;margin:0 auto;padding:16px}
+  .ap-head{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+  .ap-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  @media (min-width:820px){.ap-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+  .ap-card{background:#fff;border:1px solid #e6ebf3;border-radius:14px;padding:14px}
+  .ap-k{font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:#6b7280;font-weight:700}
+  .ap-v{font-size:20px;font-weight:800;margin-top:4px}
+  .ap-row{display:flex;align-items:center;gap:10px;padding:10px 6px;border-bottom:1px solid #eef2f7;font-size:12px}
+  .ap-row:last-child{border-bottom:0}
+  .ap-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;background:#f2f5fa;padding:2px 6px;border-radius:6px}
+  .in{color:#0f9b6c;font-weight:700}.out{color:#d92d20;font-weight:700}
+  .ap-badge{font-size:10px;font-weight:700;border-radius:99px;padding:2px 8px}
+  .b-completed{background:#e7f8f0;color:#0f9b6c}.b-pending{background:#fff7e6;color:#8a5a00}.b-failed{background:#fdecec;color:#b42318}
+  .ap-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+  .ap-tab{font-size:11px;font-weight:600;border:1px solid #dfe6ef;background:#fff;border-radius:99px;padding:6px 10px;cursor:pointer}
+  .ap-tab.on{background:#1b2330;color:#fff;border-color:#1b2330}
+  .ap-filters{display:grid;gap:8px;grid-template-columns:1fr 1fr;margin-top:10px}
+  @media(min-width:820px){.ap-filters{grid-template-columns:repeat(6,1fr)}}
+  .ap-charts{display:grid;gap:10px;grid-template-columns:1fr;margin-top:12px}
+  @media(min-width:820px){.ap-charts{grid-template-columns:1.5fr 1fr}}
+  .ap-modal{position:fixed;inset:0;background:rgba(8,12,20,.55);display:none;place-items:center;padding:16px;z-index:9999}
+  .ap-modal.on{display:grid}
+  .ap-sheet{background:#fff;border-radius:16px;max-width:440px;width:100%;padding:18px}
+</style>
+</head>
+<body>
+<div class="ap-portal">
+  <div class="ap-head">
+    <img src="/assets/app-icon.png" alt="" style="width:34px;height:34px;border-radius:8px" />
+    <div style="flex:1"><div style="font-weight:800">Users Asset Portal</div><div style="font-size:11px;color:#6b7280">Your own Assetpulse movement only</div></div>
+    <a class="btn btn-ghost btn-sm" href="/dashboard">← Dashboard</a>
+  </div>
+
+  <div class="ap-grid" data-cards></div>
+
+  <div class="ap-card" style="margin-top:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div><div class="ap-k">Company progress</div><div style="font-size:13px;font-weight:700;margin-top:2px" data-progress>—</div></div>
+      <div style="text-align:right"><div class="ap-k">Investor pool</div><div style="font-size:13px;font-weight:700;margin-top:2px" data-pool>—</div></div>
+    </div>
+  </div>
+
+  <div class="ap-card" style="margin-top:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div><div class="ap-k">My asset movement</div><div style="font-size:11px;color:#6b7280">Internal IDs only — no blockchain hashes or wallet addresses</div></div>
+      <button class="btn btn-ghost btn-sm" data-refresh>Refresh</button>
+    </div>
+    <div class="ap-tabs" data-types></div>
+    <div class="ap-filters">
+      <select class="field" data-asset><option value="all">All assets</option><option>USDT</option><option>BTC</option><option>ETH</option><option>TRX</option></select>
+      <select class="field" data-status><option value="all">All status</option><option value="completed">Completed</option><option value="pending">Pending</option><option value="failed">Failed</option></select>
+      <input class="field" type="date" data-after />
+      <input class="field" type="date" data-before />
+      <input class="field" data-q placeholder="Search AP ID or note" />
+      <button class="btn btn-dark btn-sm" data-apply>Apply</button>
+    </div>
+    <div data-rows style="margin-top:8px"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+      <span style="font-size:11px;color:#6b7280" data-pageinfo></span>
+      <div style="display:flex;gap:6px"><button class="btn btn-ghost btn-sm" data-prev>Prev</button><button class="btn btn-ghost btn-sm" data-next>Next</button></div>
+    </div>
+  </div>
+
+  <div class="ap-charts">
+    <div class="ap-card"><div class="ap-k">My balance over time</div><canvas data-line height="150"></canvas></div>
+    <div class="ap-card"><div class="ap-k">My asset allocation</div><canvas data-donut height="150"></canvas></div>
+  </div>
+  <div style="height:20px"></div>
+</div>
+
+<div class="ap-modal" data-modal><div class="ap-sheet">
+  <div style="display:flex;justify-content:space-between;align-items:center"><b>Transaction detail</b><button class="btn btn-ghost btn-sm" data-close>Close</button></div>
+  <div data-detail style="margin-top:10px;font-size:12px"></div>
+</div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+<script src="/assets/portal.js?v=1" defer></script>
+</body>
+</html>
