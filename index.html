@@ -73,9 +73,11 @@
           <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
         </a>
 
-        <form class="mt-3" data-newsletter>
-          <input class="hero-input" type="email" name="email" required placeholder="Enter your email to get the investor brief" />
-        </form>
+        <a class="hero-input mt-3" href="/login"
+           style="display:flex;align-items:center;justify-content:center;gap:8px;font-weight:700;text-decoration:none">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+          Login to your account
+        </a>
 
         <div class="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-4">
           <span class="chip-check"><span class="text-green">✅</span> $10 Welcome Bonus</span>
@@ -349,9 +351,9 @@
 </script>
 <script src="/assets/support-dock.js?v=25" defer></script>
 <script src="/assets/chat.js?v=4" defer></script>
-<script type="module" src="/assets/app.js?v=51"></script>
+<script type="module" src="/assets/app.js?v=52"></script>
 <script type="module">
-  import { ICONS } from '/assets/app.js?v=51';
+  import { ICONS } from '/assets/app.js?v=52';
   const map = { 'i-shield': 'shield', 'i-bolt': 'bolt', 'i-cpu': 'cpu', 'i-globe': 'globe', 'i-users': 'users', 'i-docs': 'docs' };
   for (const [id, key] of Object.entries(map)) {
     const el = document.getElementById(id);

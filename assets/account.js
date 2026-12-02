@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=51';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=52';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=41';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=42';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -53,7 +53,7 @@ document.addEventListener('click', async (ev) => {
 function paintReturnToAdmin() {
   if (typeof document === 'undefined') return;
   let token = '';
-  try { token = localStorage.getItem('ap_admin_token') || ''; } catch (_) {}
+  try { token = sessionStorage.getItem('ap_admin_token') || ''; } catch (_) {}
   if (!token || location.pathname.startsWith('/admin')) {
     const ex = document.querySelector('[data-return-admin]');
     if (ex) ex.remove();
@@ -69,9 +69,20 @@ function paintReturnToAdmin() {
     b.disabled = true; b.textContent = 'Returning…';
     try {
       const r = await api('/api/admin/return', { method: 'POST', body: JSON.stringify({ token }) });
-      localStorage.removeItem('ap_admin_token');
+      /* confirm the restored session really is the admin before leaving — a
+         stale token must never drop the operator on "restricted" */
+      let me = null;
+      for (let i = 0; i < 3 && !(me && me.user); i++) {
+        me = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' }).then((x) => x.json()).catch(() => null);
+      }
+      if (!me || !me.user || me.user.role !== 'admin') throw new Error('That admin session has expired — sign in as admin again.');
+      try { sessionStorage.removeItem('ap_admin_token'); } catch (_) {}
       location.href = r.redirect || '/admin';
-    } catch (e) { toast(e.message, 'err'); b.disabled = false; b.textContent = '← Return to admin panel'; }
+    } catch (e) {
+      try { sessionStorage.removeItem('ap_admin_token'); } catch (_) {}
+      b.remove();
+      toast(e.message || 'Could not return to the admin panel.', 'err');
+    }
   };
   document.body.appendChild(b);
 }
@@ -2973,7 +2984,7 @@ ADMIN_TABS.users = async (panel) => {
       if (!confirm(`Sign in as ${btn.dataset.email}? You can return by signing in as an admin again.`)) return;
       try {
         const r = await api('/api/admin/login-as', { method: 'POST', body: JSON.stringify({ id: +btn.dataset.loginAs }) });
-        try { if (r.adminToken) localStorage.setItem('ap_admin_token', r.adminToken); } catch (_) {}
+        try { if (r.adminToken) sessionStorage.setItem('ap_admin_token', r.adminToken); } catch (_) {}
         toast(`Logged in as ${r.as}`);
         location.href = r.redirect || '/dashboard';
       } catch (err) { toast(err.message, 'err'); }

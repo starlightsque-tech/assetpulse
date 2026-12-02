@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=51';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=52';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2990,10 +2990,10 @@ EXTRA_VIEWS.credibility = async () => {
     <div class="card p-4" style="border:1px solid #f0d9a8;background:#fffdf6">
       <div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Account credibility upgrade</h2>${badge(status)}</div>
       <p class="mt-2 text-[11.5px] leading-relaxed text-[#6d5a1d]">${esc(notice)}</p>
-      ${v.source === 'reversal' ? `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your asset reversal of <b>${fmtUSD(v.release_amount)}</b> was completed. The reversed assets are held until this credibility upgrade is completed.</p>` : `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your withdrawal of <b>${fmtUSD(v.release_amount)}</b> was above your tier limit. Complete this upgrade to have that amount returned to your WAB balance.</p>`}
+      ${v.source === 'reversal' ? `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your asset reversal was completed. The reversed assets are held and are not added to your WAB until this credibility upgrade is completed.</p>` : `<p class="mt-2 text-[11px] leading-relaxed text-[#6d5a1d]">Your withdrawal request was above your tier limit. The amount is held and is not added to your WAB until this credibility upgrade is completed.</p>`}
       <div class="mt-3 rounded-lg bg-white p-3 text-[11.5px]" style="border:1px solid #eee3c8">
         <div class="flex justify-between py-0.5"><span class="text-muted">Upgrade amount</span><b>${fmtUSD(v.fee)} USDT</b></div>
-        <div class="flex justify-between py-0.5"><span class="text-muted">Amount returned to WAB</span><b>${fmtUSD(v.release_amount)}</b></div>
+        <div class="flex justify-between py-0.5"><span class="text-muted">Held balance</span><b>${status === 'approved' ? fmtUSD(v.release_amount) + ' returned to WAB' : 'held until the upgrade is completed'}</b></div>
         <div class="flex justify-between py-0.5"><span class="text-muted">Network</span><b>USDT · TRON (TRC20)</b></div>
         <div class="mt-1"><div class="text-muted">Company payment address</div>
           <div class="mt-1 flex items-start gap-2"><code class="break-all text-[11px]" data-cr-addr>${esc(v.pay_address || 'Address will appear here — contact support')}</code>
