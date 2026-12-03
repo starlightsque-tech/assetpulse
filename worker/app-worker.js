@@ -21523,11 +21523,17 @@ ${reply.body}` };
               COALESCE(SUM(CASE WHEN kind = 'convert' AND asset IS NOT NULL THEN amount ELSE 0 END),0) AS converted
          FROM ledger WHERE user_id = ? GROUP BY 1, 2`
     ).bind(pbs.id).all().catch(() => ({ results: [] }));
-    const deps = await env.DB.prepare(
-      `SELECT substr(CAST(COALESCE(reviewed_at, created_at) AS TEXT),1,10) AS day,
-              COALESCE(SUM(usd_value),0) AS total
-         FROM deposits WHERE user_id = ? AND status = 'approved' GROUP BY 1`
+    /* two reads instead of one COALESCE: reviewed_at and created_at can be
+       different column types, and mixing them in COALESCE breaks the query */
+    const depsA = await env.DB.prepare(
+      `SELECT substr(CAST(created_at AS TEXT),1,10) AS day, COALESCE(SUM(usd_value),0) AS total
+         FROM deposits WHERE user_id = ? AND status = 'approved' AND reviewed_at IS NULL GROUP BY 1`
     ).bind(pbs.id).all().catch(() => ({ results: [] }));
+    const depsB = await env.DB.prepare(
+      `SELECT substr(CAST(reviewed_at AS TEXT),1,10) AS day, COALESCE(SUM(usd_value),0) AS total
+         FROM deposits WHERE user_id = ? AND status = 'approved' AND reviewed_at IS NOT NULL GROUP BY 1`
+    ).bind(pbs.id).all().catch(() => ({ results: [] }));
+    const deps = { results: [...(depsA.results || []), ...(depsB.results || [])] };
     const deltas = /* @__PURE__ */ new Map();
     const slot = (day) => {
       const k = String(day || "").slice(0, 10);
