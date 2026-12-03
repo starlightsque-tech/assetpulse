@@ -91,7 +91,29 @@
     note.style.display = 'flex';
   }
 
+  /* Chart.js sizes a canvas from its parent; if that parent is sized by the
+     canvas the card grows a little on every refresh. Force a fixed-height box
+     even when an older copy of the page HTML is still cached. */
+  function chartBox(canvas) {
+    if (!canvas) return;
+    let style = document.getElementById('ap-chart-box-style');
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'ap-chart-box-style';
+      style.textContent = '.ap-chart-box{position:relative;height:190px;min-height:190px;max-height:190px;overflow:hidden}.ap-chart-box canvas{display:block;width:100%!important;height:100%!important;max-height:190px!important}';
+      document.head.appendChild(style);
+    }
+    const parent = canvas.parentElement;
+    if (parent && parent.classList.contains('ap-chart-box')) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'ap-chart-box';
+    parent.insertBefore(wrap, canvas);
+    wrap.appendChild(canvas);
+  }
+
   function charts(assets) {
+    chartBox($('[data-line]'));
+    chartBox($('[data-donut]'));
     const rows = [...state.rows].reverse();
     let running = 0;
     const labels = [];
@@ -140,7 +162,7 @@
     const keys = Object.keys(assets || {});
     const vals = keys.map((k) => Math.max(0, Number(assets[k]) || 0));
     const totalAlloc = vals.reduce((a, b) => a + b, 0);
-    const host = dctx.parentElement;
+    const host = dctx.closest('.ap-card') || dctx.parentElement;
 
     /* the analysis strip under the ring: value, share and a bar per asset */
     const rowsHost = $('[data-alloc-rows]');
