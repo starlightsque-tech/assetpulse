@@ -9920,6 +9920,38 @@ async function featureAdminRoutes(ctx) {
         : "This deposit was already credited — nothing was added twice."
     });
   }
+  if (path === "/api/admin/deposits/delete" && method === "POST") {
+    const id = +body.id;
+    if (!id) return bad2("Choose a deposit to delete.");
+    await ensureDepositCreditSchema(env).catch(() => {
+    });
+    const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
+    if (!dep) return bad2("Deposit not found — it may already have been deleted.", 404);
+    let removed = false;
+    try {
+      const del = await env.DB.prepare("DELETE FROM deposits WHERE id = ?").bind(id).run();
+      removed = Number(del && del.meta && del.meta.changes) > 0;
+    } catch (err) {
+      return bad2(`That deposit could not be deleted (${String(err && err.message || err).slice(0, 140)}).`, 500);
+    }
+    if (!removed) {
+      const still = await env.DB.prepare("SELECT id FROM deposits WHERE id = ?").bind(id).first().catch(() => null);
+      if (still) return bad2("That deposit could not be deleted. Please try again.", 500);
+    }
+    /* the history note this approval wrote is meaningless without the deposit */
+    try {
+      await env.DB.prepare(
+        "DELETE FROM ledger WHERE user_id = ? AND kind = 'deposit_note' AND note LIKE ?"
+      ).bind(dep.user_id, `%#${dep.id}`).run();
+    } catch (_) {
+    }
+    return json4({
+      ok: true,
+      deleted: true,
+      id,
+      message: `Deposit #${dep.id} (${dep.amount} ${dep.asset || "USDT"} · ${dep.status}) was deleted.`
+    });
+  }
   if (path === "/api/admin/withdrawals" && method === "GET") {
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(

@@ -1726,7 +1726,11 @@ export const EXTRA_ADMIN_TABS = {
         <td>${esc(x.method || 'crypto')}</td>
         <td>${x.slip ? `<button class="btn btn-ghost btn-sm" data-slip="${x.id}">view slip</button>` : '—'}</td>
         <td>${badge(x.status)}</td>
-        <td>${['processing', 'pending'].includes(String(x.status)) ? `<div class="flex gap-1"><button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button></div>` : x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : '—'}</td>
+        <td><div class="flex flex-wrap gap-1">
+          ${['processing', 'pending'].includes(String(x.status)) ? `<button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button>` : ''}
+          ${x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : ''}
+          <button class="btn btn-ghost btn-sm" data-dep-del="${x.id}" data-dep-label="${esc(String(x.amount))} ${esc(String(x.asset || 'USDT'))} · ${esc(String(x.status))}" style="color:#b42318;border-color:#f2c9c9" title="Delete this deposit record">Delete</button>
+        </div></td>
       </tr>`).join('')}
       </tbody></table></div></div>`;
     panel.querySelectorAll('[data-slip]').forEach((b) => (b.onclick = () => {
@@ -1748,6 +1752,22 @@ export const EXTRA_ADMIN_TABS = {
     panel.querySelectorAll('[data-dep-ok]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depOk, 'approve', b)));
     panel.querySelectorAll('[data-dep-no]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depNo, 'reject', b)));
     panel.querySelectorAll('[data-dep-credit]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depCredit, 'credit', b)));
+    panel.querySelectorAll('[data-dep-del]').forEach((b) => (b.onclick = () => deleteDeposit(b.dataset.depDel, b)));
+    async function deleteDeposit(id, btn) {
+      const row = deposits.find((d) => String(d.id) === String(id));
+      if (!row) return;
+      const label = `${fmtNum(row.amount, String(row.asset || '').toUpperCase() === 'USDT' ? 2 : 6)} ${row.asset || 'USDT'} · ${row.status} · ${row.full_name || row.email || 'user #' + row.user_id}`;
+      if (!confirm(`Delete this deposit permanently?\n\n${label}\n\nThe record leaves the deposits list and the admin panel. An amount already credited to the investor's balance is not reversed.`)) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
+      try {
+        const r = await api('/api/admin/deposits/delete', { method: 'POST', body: JSON.stringify({ id: +id }) });
+        toast(r.message || 'Deposit deleted.');
+        EXTRA_ADMIN_TABS.deposits(panel);
+      } catch (err) {
+        toast(err.message || 'That deposit could not be deleted.', 'err');
+        if (btn) { btn.disabled = false; btn.textContent = 'Delete'; }
+      }
+    }
     async function reviewDeposit(id, action, btn) {
       const note = action === 'reject' ? prompt('Reason for declining (optional)') || '' : '';
       if (btn) { btn.disabled = true; btn.textContent = action === 'reject' ? 'Declining…' : action === 'credit' ? 'Crediting…' : 'Approving…'; }
