@@ -1,9 +1,9 @@
 {
-  "versionCode": 202612033,
-  "versionName": "1.1.1",
+  "versionCode": 202612034,
+  "versionName": "1.2.0",
   "url": "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk",
   "size": 608332,
-  "sha256": "7118d8b7e5ea57820b1e1b1c482edae7198717f2437261cdffbbb4aaf0406170",
-  "published_at": "2026-12-03T14:34:36Z",
-  "notes": "Install buttons on every page, in-app update check, faster start."
+  "sha256": "4dfb3a2849d32f9f1b37eae9a4f258965cbf5df5e205019e5941459f8e58ab0e",
+  "published_at": "2026-12-03T14:37:06Z",
+  "notes": "Latest version in the install banner, in-app update prompt, faster start."
 }

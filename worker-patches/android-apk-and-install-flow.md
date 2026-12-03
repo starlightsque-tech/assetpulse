@@ -64,3 +64,18 @@ curl -s https://assetpulse-app.pages.dev/api/public-config | grep apk
   new build prompts them in-app.
 - Version 1.1.0 → **1.1.1**, versionCode `202612032` → `202612033`, same signing
   key; sha256 `7118d8b7…06170` matches file, manifest and the served copy.
+
+## 2026-12-03 — 1.2.0 (versionCode 202612034)
+
+- Rebuilt and signed (same key): sha256 `4dfb3a2849d32f9f` …, served at
+  `/download/assetpulse-latest.apk` as `application/vnd.android.package-archive`.
+- `/download/assetpulse-version.json` now reports `1.2.0` / `202612034` with the
+  matching sha256 and size.
+- The pop-up install banner carries a version line — `Latest version 1.2.0` —
+  filled from that manifest (visible on phones too; the media query keeps
+  `.apib-ver` while hiding `.apib-sub`), so browser users know which build they
+  are about to install before tapping Install.
+- Update path verified as far as this sandbox allows: an installed 1.1.1
+  (`202612033`) compares against the published `202612034`, both APKs carry the
+  same signing certificate (so the update installs over 1.1.1), and the manifest
+  sha256 equals the sha256 of the file the CDN serves.

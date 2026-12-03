@@ -115,9 +115,9 @@
           if (apk.name) APK_NAME = String(apk.name);
           var store = (c && c.store) || {};
           if (store.url) { STORE_URL = String(store.url); STORE_NAME = String(store.name || 'the store'); }
-          return meta.then(function () { return probeApk(); });
+          return meta.then(function () { paintBannerVersion(); return probeApk(); });
         })
-        .catch(function () { return meta.then(function () { return probeApk(); }); });
+        .catch(function () { return meta.then(function () { paintBannerVersion(); return probeApk(); }); });
     } catch (_) { return Promise.resolve(false); }
   }
 
@@ -285,6 +285,15 @@
 
   /* --------------------------------------------------------- the banner */
 
+  function paintBannerVersion() {
+    var el = document.getElementById(BANNER_ID);
+    if (!el) return;
+    var line = el.querySelector('[data-ap-version]');
+    if (!line) return;
+    line.textContent = APK_VERSION ? ('Latest version ' + APK_VERSION) : '';
+    line.style.display = APK_VERSION ? '' : 'none';
+  }
+
   function showBanner() {
     if (isInstalled()) { dropBanners(); return; }
     if (!isAndroid() && !deferred && !window.__apDeferredInstall) return;   // desktop/iOS: no nag
@@ -308,6 +317,7 @@
       '<button aria-label="Dismiss" data-ap-dismiss style="background:transparent;border:0;color:#9fb0c6;font-size:15px;padding:2px 4px 2px 0;cursor:pointer;flex:none">✕</button>' +
       '<img class="apib-logo" src="/assets/icon-192.png" alt="" style="width:30px;height:30px;border-radius:8px;flex:none" />' +
       '<div style="flex:1;min-width:0"><b style="font-size:12px;display:block;line-height:1.3">Get the Assetpulse app</b>' +
+      '<div class="apib-ver" data-ap-version style="color:#8fb8ff;font-size:9.5px;line-height:1.3;margin-top:1px"></div>' +
       '<div class="apib-sub" style="color:#9fb0c6;font-size:10.5px;line-height:1.35">Add it to your home screen.</div></div>' +
       '<button type="button" data-ap-install style="background:#1a6def;color:#fff;border:0;border-radius:9px;padding:8px 12px;font-weight:600;font-size:11.5px;flex:none;cursor:pointer">Install</button>';
     el.querySelector('[data-ap-install]').onclick = function () { window.installAssetPulse(); };
@@ -324,12 +334,14 @@
         '#ap-install-banner{left:8px;width:calc(50vw - 12px);max-width:calc(50vw - 12px);padding:8px 9px;gap:6px}' +
         '#ap-install-banner .apib-logo{display:none}' +
         '#ap-install-banner .apib-sub{display:none}' +
+        '#ap-install-banner .apib-ver{font-size:9px}' +
         '#ap-install-banner b{font-size:11px;line-height:1.25}' +
         '#ap-install-banner [data-ap-install]{padding:7px 10px;font-size:11px}' +
         '}';
       document.head.appendChild(st);
     }
     document.body.appendChild(el);
+    paintBannerVersion();
   }
 
   /* ---------------------------------------------------- browser plumbing */
