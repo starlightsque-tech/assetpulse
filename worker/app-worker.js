@@ -9724,10 +9724,10 @@ async function depositAlreadyCredited(env, dep, usdValue) {
     const { results } = await env.DB.prepare(
       "SELECT id, created_at FROM ledger WHERE user_id = ? AND kind = 'deposit_note' AND note = ? ORDER BY id DESC LIMIT 5"
     ).bind(dep.user_id, plain).all().catch(() => ({ results: [] }));
-    const around = ledgerStamp(dep.reviewed_at || dep.created_at);
+    const opened = ledgerStamp(dep.created_at);
     for (const row of results || []) {
       const at = ledgerStamp(row.created_at);
-      if (around && at && Math.abs(at - around) <= 10 * 6e4) return true;
+      if (opened && at && at >= opened - 6e4) return true;
     }
     return false;
   } catch (_) {
@@ -9809,7 +9809,7 @@ async function featureAdminRoutes(ctx) {
       /* Claim the credit first so a retried approval can never credit twice. */
       const claim = await env.DB.prepare(
         `UPDATE deposits SET status = 'approved', usd_value = ?, review_note = ?, reviewed_by = ?,
-                reviewed_at = COALESCE(reviewed_at, datetime('now')), credited_at = datetime('now')
+                reviewed_at = datetime('now'), credited_at = datetime('now')
           WHERE id = ? AND credited_at IS NULL`
       ).bind(usd3, note, admin.username || admin.email, id).run();
       claimed = Number(claim && claim.meta && claim.meta.changes) > 0;
