@@ -51,8 +51,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612034;
-    private static final String VERSION_NAME = "1.2.0";
+    private static final int VERSION_CODE = 202612035;
+    private static final String VERSION_NAME = "1.2.1";
 
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 
@@ -202,10 +202,13 @@ public class MainActivity extends Activity {
     private void checkForUpdate(boolean manual) {
         long last = prefs().getLong("last_check", 0);
         if (!manual && System.currentTimeMillis() - last < CHECK_EVERY_MS) return;
-        prefs().edit().putLong("last_check", System.currentTimeMillis()).apply();
+        /* only remember a *successful* look-up: a launch with no signal must not
+           silence the update prompt for the next six hours */
+
         new Thread(new Runnable() {
             public void run() {
                 final JSONObject info = fetchManifest();
+                if (info != null) prefs().edit().putLong("last_check", System.currentTimeMillis()).apply();
                 ui.post(new Runnable() {
                     public void run() {
                         if (info == null) {

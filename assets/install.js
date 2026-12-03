@@ -37,7 +37,8 @@
   var STARTED_KEY = 'ap_install_started_at';
   var INSTALLED_KEY = 'ap_app_installed_at';
   var DISMISS_FOR = 14 * 24 * 3600 * 1000;
-  var STARTED_FOR = 180 * 24 * 3600 * 1000;
+  var STARTED_FOR = 24 * 3600 * 1000;   // one day, not six months: a tap that
+                                        // failed must not hide the invitation
 
   var deferred = null;      // the browser's install prompt, when it offers one
   window.__apDeferredInstall = null;
@@ -56,9 +57,11 @@
         || window.matchMedia('(display-mode: fullscreen)').matches
         || window.matchMedia('(display-mode: minimal-ui)').matches)) return true;
       if (navigator.standalone === true) return true;
-      var ua = navigator.userAgent || '';
-      if (/Android/i.test(ua) && /;\s*wv[;)]/i.test(ua)) return true;
-      if (/AssetpulseApp/i.test(ua)) return true;
+      /* only OUR package counts. An Android WebView ("; wv)") is an in-app
+         browser (WhatsApp, Facebook, Instagram), not the installed app — the old
+         check treated it as installed, so Install did nothing and the banner
+         never appeared. */
+      if (/AssetpulseApp/i.test(navigator.userAgent || '')) return true;
     } catch (_) {}
     return false;
   }
@@ -71,7 +74,7 @@
     if (!navigator.getInstalledRelatedApps) return Promise.resolve(isInstalled());
     return navigator.getInstalledRelatedApps().then(function (apps) {
       if (apps && apps.length) {
-        lset(INSTALLED_KEY, String(Date.now()));
+        window.__apRelatedInstalled = true;   // hide the invitation, never block a tap
         dropBanners();
       }
       return isInstalled();
@@ -79,8 +82,33 @@
   }
 
   function isInstalled() {
-    if (read(INSTALLED_KEY)) return true;
+    /* a stored flag used to latch "installed" forever after one false positive,
+       which made every Install button dead — never trust it again */
     return isStandalone();
+  }
+
+  function isNativeApp() {
+    try { return /AssetpulseApp/i.test(navigator.userAgent || ''); } catch (_) { return false; }
+  }
+
+  /* visible feedback: a tap must never look like it did nothing */
+  function flash(text) {
+    try {
+      var el = document.getElementById('ap-install-flash');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'ap-install-flash';
+        el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:2147483200;' +
+          'background:#0b1b33;color:#fff;border-radius:10px;padding:9px 13px;max-width:calc(100vw - 32px);' +
+          'font:500 11.5px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;' +
+          'box-shadow:0 10px 26px rgba(0,0,0,.32)';
+        document.body.appendChild(el);
+      }
+      el.textContent = text;
+      el.style.display = 'block';
+      clearTimeout(el.__t);
+      el.__t = setTimeout(function () { el.style.display = 'none'; }, 4200);
+    } catch (_) {}
   }
 
   function isAndroid() { return /Android/i.test(navigator.userAgent || ''); }
@@ -199,7 +227,7 @@
   }
 
   function markInstalled() {
-    lset(INSTALLED_KEY, String(Date.now()));
+    window.__apRelatedInstalled = true;
     dropBanners();
   }
 
@@ -207,7 +235,9 @@
 
   /* The one action every "Install app" control performs. */
   window.installAssetPulse = function installAssetPulse() {
-    if (isInstalled()) { markInstalled(); return; }
+    /* inside the installed app there is nothing to install */
+    if (isNativeApp()) { flash('You are already using the Assetpulse app.'); return; }
+    if (isInstalled()) { flash('Assetpulse is already installed on this device.'); return; }
     markInstalled_soft();          // hide the banner: the decision was made
 
     var prompt = deferred || window.__apDeferredInstall;
@@ -227,15 +257,24 @@
       return;
     }
 
-    /* No native prompt (Safari, Firefox, some in-app browsers). On Android the
-       package is the way to a home-screen icon: download the real APK when it
-       is hosted, otherwise send the visitor to the store listing. */
+    /* No native prompt (Safari, Firefox, in-app browsers). On Android the
+       package is the way to a home-screen icon. The download must start INSIDE
+       the tap: an awaited probe loses the user gesture and Chrome silently
+       blocks the download — that is why the button looked dead. The probe runs
+       at page load, so by the time anyone taps it is already known. */
     if (isAndroid()) {
-      probeApk().then(function (ready) {
-        if (ready) { startApkDownload(); apkSheet(); }
-        else if (STORE_URL) window.open(STORE_URL, '_blank', 'noopener');
-        else instructions();
-      });
+      if (APK_READY !== false) {
+        startApkDownload();
+        apkSheet();
+        if (APK_READY === null) {
+          probeApk().then(function (ready) {
+            if (!ready) flash('The Android package is not on the server right now — try again in a moment.');
+          });
+        }
+        return;
+      }
+      if (STORE_URL) { window.open(STORE_URL, '_blank', 'noopener'); return; }
+      instructions();
       return;
     }
     instructions();
@@ -295,8 +334,8 @@
   }
 
   function showBanner() {
-    if (isInstalled()) { dropBanners(); return; }
-    if (!isAndroid() && !deferred && !window.__apDeferredInstall) return;   // desktop/iOS: no nag
+    if (isInstalled() || isNativeApp() || window.__apRelatedInstalled) { dropBanners(); return; }
+    if (!isAndroid() && !isIOS() && !deferred && !window.__apDeferredInstall) return;   // desktop: no nag
     if (fresh(DISMISS_KEY, DISMISS_FOR)) return;
     if (fresh(STARTED_KEY, STARTED_FOR)) return;
     if (/^\/(admin|internal)/.test(location.pathname)) return;
@@ -369,6 +408,13 @@
   });
 
   function boot() {
+    /* drop the latch written by older builds, otherwise the install invitation
+       stays suppressed on devices that never actually installed anything */
+    try {
+      localStorage.removeItem(INSTALLED_KEY);
+      var started = +localStorage.getItem(STARTED_KEY) || 0;
+      if (started && Date.now() - started > STARTED_FOR) localStorage.removeItem(STARTED_KEY);
+    } catch (_) {}
     loadConfig();
     crossCheckInstalled().then(function (installed) {
       if (installed) { dropBanners(); return; }

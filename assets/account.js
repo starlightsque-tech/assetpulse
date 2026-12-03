@@ -3483,11 +3483,39 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
         const tail = secret && cur ? String(cur).slice(-4) : '';
         const val = secret ? '' : cur;
         const ph = secret ? (cur ? `Saved key ending ${tail} — leave blank to keep` : 'Paste the key') : '';
-        return `<div><label class="field-label">${label}</label><input class="field" type="${secret ? 'password' : 'text'}" autocomplete="off" data-k="${k}" data-secret="${secret ? '1' : '0'}" value="${esc(val)}" placeholder="${esc(ph)}" />${hint}${secret && cur ? `<div class="mt-1 text-[10px] text-muted">Stored: ••••••••${esc(tail)}</div>` : ''}</div>`;
+        const apkLive = k === 'app_apk_url' ? '<div class="mt-1 text-[10px] text-muted" data-apk-live>Reading /download/assetpulse-version.json…</div>' : '';
+        return `<div><label class="field-label">${label}</label><input class="field" type="${secret ? 'password' : 'text'}" autocomplete="off" data-k="${k}" data-secret="${secret ? '1' : '0'}" value="${esc(val)}" placeholder="${esc(ph)}" />${hint}${apkLive}${secret && cur ? `<div class="mt-1 text-[10px] text-muted">Stored: ••••••••${esc(tail)}</div>` : ''}</div>`;
       }).join('')}
     </div>
     <button class="btn btn-dark mt-4" data-save>Save settings</button>
   </div>`;
+  /* the operator can see exactly which package is live without leaving the tab */
+  const apkLive = panel.querySelector('[data-apk-live]');
+  if (apkLive) {
+    const paintApk = async () => {
+      apkLive.innerHTML = 'Reading <b>/download/assetpulse-version.json</b>…';
+      try {
+        const r = await fetch('/download/assetpulse-version.json?t=' + Date.now(), { cache: 'no-store' });
+        const m = await r.json();
+        if (!m || !m.versionName) throw new Error('no version in the manifest');
+        const when = m.published_at ? new Date(m.published_at) : null;
+        const stamp = when && !isNaN(when.getTime())
+          ? when.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' UTC'
+          : '—';
+        const kb = Math.round((Number(m.size) || 0) / 1024);
+        apkLive.innerHTML = `<span class="text-ink font-semibold">Live package: v${esc(m.versionName)}</span> ` +
+          `(${esc(String(m.versionCode || ''))}) · built ${esc(stamp)} · ${kb} KB · ` +
+          `sha ${esc(String(m.sha256 || '').slice(0, 12))}… ` +
+          `<button type="button" class="text-blue font-semibold" data-apk-recheck style="background:none;border:0;padding:0;cursor:pointer">Refresh</button>`;
+        const again = apkLive.querySelector('[data-apk-recheck]');
+        if (again) again.onclick = paintApk;
+      } catch (err) {
+        apkLive.innerHTML = `No published package found at <b>/download/assetpulse-version.json</b> — ${esc(err.message || 'read failed')}`;
+      }
+    };
+    paintApk();
+  }
+
   $('[data-save]').onclick = async () => {
     const inputs = [...panel.querySelectorAll('[data-k]')];
     for (const el of inputs) {

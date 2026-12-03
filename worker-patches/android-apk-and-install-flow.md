@@ -79,3 +79,30 @@ curl -s https://assetpulse-app.pages.dev/api/public-config | grep apk
   (`202612033`) compares against the published `202612034`, both APKs carry the
   same signing certificate (so the update installs over 1.1.1), and the manifest
   sha256 equals the sha256 of the file the CDN serves.
+
+## 2026-12-03 — 1.2.1: install buttons actually install, updater retries
+
+**Why the buttons did nothing.** Three separate causes, all fixed in
+`assets/install.js`:
+
+1. `isStandalone()` treated any Android WebView as "already installed":
+   `if (/Android/i.test(ua) && /;\s*wv[;)]/i.test(ua)) return true;`. In-app
+   browsers (WhatsApp, Facebook, Instagram) send `; wv)` — so Install returned
+   immediately, and the banner was suppressed. Only `AssetpulseApp/…` or
+   `display-mode: standalone` counts now.
+2. A stored `ap_app_installed_at` flag latched "installed" forever after one
+   false positive. The flag is no longer consulted and is deleted on boot.
+3. The click awaited the APK probe before starting the download, which loses the
+   user gesture — Chrome silently blocks such a download. The probe already runs
+   at page load, so the tap now starts the download synchronously.
+
+Also: the banner is no longer suppressed for 180 days after one tap (24 h), it
+shows on iOS as well as Android, and every tap gives visible feedback
+(“You are already using the Assetpulse app”, “already installed”, or the
+downloading sheet) instead of doing nothing.
+
+**Updater.** `last_check` is written only after a successful manifest read, so a
+launch with no signal no longer silences the prompt for six hours.
+
+Version 1.2.0 → **1.2.1**, versionCode `202612034` → `202612035`, same key; the
+published manifest carries the new sha256.

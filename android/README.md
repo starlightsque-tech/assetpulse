@@ -7,7 +7,7 @@ page, fix and deploy of the web app shows up in the app immediately.
 | Field | Value |
 |---|---|
 | Package | `com.assetpulse.app` |
-| Version | 1.2.0 (versionCode `202612034`) |
+| Version | 1.2.1 (versionCode `202612035`) |
 | Min / target SDK | 23 / 34 |
 | Permissions | `INTERNET` only |
 | Served at | `/download/assetpulse-latest.apk` |
@@ -32,7 +32,7 @@ page, fix and deploy of the web app shows up in the app immediately.
   with a completion notification; tapping that notification installs it. "Later"
   remembers the skipped code so it is not asked again for that version.
 - The install banner on the website shows the published version
-  (`Latest version 1.2.0`, from `/download/assetpulse-version.json`) before the
+  (`Latest version 1.2.1`, from `/download/assetpulse-version.json`) before the
   visitor taps Install.
 - A proper adaptive launcher icon (all densities + round) and a splash screen:
   a themed window background for cold start plus an in-app logo overlay that

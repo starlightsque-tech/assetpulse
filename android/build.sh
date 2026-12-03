@@ -49,7 +49,7 @@ out = {
     'size': len(raw),
     'sha256': hashlib.sha256(raw).hexdigest(),
     'published_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z',
-    'notes': 'Latest version in the install banner, in-app update prompt, faster start.'
+    'notes': 'Install buttons fixed, update prompt retries when offline, latest version in the banner.'
 }
 with open('download/assetpulse-version.json', 'w', encoding='utf-8') as f:
     json.dump(out, f, indent=2)
