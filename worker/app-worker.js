@@ -9955,6 +9955,19 @@ async function featureAdminRoutes(ctx) {
     }
     let credited = false;
     let creditBalance = null;
+    let alreadyReflected = false;
+    if (force && claimed) {
+      /* never double-credit a row that is already visible on the balance */
+      const have = await readAssetUnits(env, dep.user_id, creditAsset);
+      if (have + 1e-12 >= creditUnits) {
+        claimed = false;
+        alreadyReflected = true;
+        creditBalance = have;
+        await env.DB.prepare("UPDATE deposits SET credited_at = datetime('now'), status = 'approved' WHERE id = ?")
+          .bind(id).run().catch(() => {
+          });
+      }
+    }
     if (claimed && !(creditUnits > 0)) {
       credited = false;
       try {
@@ -10075,9 +10088,11 @@ async function featureAdminRoutes(ctx) {
       amount: dep.amount,
       message: credited
         ? `Deposit #${dep.id} approved — ${unitsText} (${money}) credited. Investor's ${creditAsset} balance is now ${creditBalance} ${creditAsset} and the notifications were sent.`
-        : (claimed
-          ? `Deposit #${dep.id} approved, but this deposit has no amount stored (${stored}) — nothing was credited. Press "Fix amount" to set the USD value, then "Credit balance".`
-          : `Deposit #${dep.id} was already credited — nothing was added twice.`)
+        : (alreadyReflected
+          ? `Deposit #${dep.id} — the investor's ${creditAsset} balance already holds ${creditBalance} ${creditAsset}, which covers this deposit. Nothing was added, so it cannot be credited twice.`
+          : (claimed
+            ? `Deposit #${dep.id} approved, but this deposit has no amount stored (${stored}) — nothing was credited. Press "Fix amount" to set the USD value, then "Credit balance".`
+            : `Deposit #${dep.id} was already credited — nothing was added twice.`))
     });
   }
   if (path === "/api/admin/deposits/amount" && method === "POST") {
