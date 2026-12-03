@@ -9967,6 +9967,11 @@ async function featureAdminRoutes(ctx) {
         creditResult = await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
         creditBalance = creditResult.after;
         credited = true;
+        if (force) {
+          await env.DB.prepare("UPDATE deposits SET credited_at = datetime('now'), status = 'approved' WHERE id = ?")
+            .bind(id).run().catch(() => {
+            });
+        }
         /* if the row had no coin amount, store what was actually credited so
            every later read (history, support, admin) agrees with the balance */
         if (!(amountRow > 0)) {
