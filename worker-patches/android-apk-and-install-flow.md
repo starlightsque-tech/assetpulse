@@ -125,3 +125,12 @@ published manifest carries the new sha256.
   **Check for updates** button that compares it with the published manifest.
 - Version 1.2.1 → **1.2.2**, versionCode `202612035` → `202612036`; sha256
   `003cfa0a833ff164…` identical in the file, the manifest and the CDN copy.
+
+## 2026-12-03 — reinvestment slots are a tier benefit
+
+`SLOT_LIMITS = { free: 2, premium: 5, supreme: 9, unlimited: 15, vip: 15 }`.
+`slotsState()` now derives the allowance from the user's tier (and rewrites
+`users.reinvest_slots` so auto-reinvest at maturity and the admin console read the
+same number), `tierLimits()` returns `slots` so the upgrade page prints it on each
+tier card, and the admin reinvest-slots tool can lower but never exceed the tier
+allowance. Dashboard and Settings show "Your <tier> tier includes N slots".

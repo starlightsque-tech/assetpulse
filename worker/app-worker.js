@@ -471,7 +471,7 @@ async function distributePending(env, limit = 60) {
 }
 async function settleMatured(env, userId = null) {
   await ensureEngine(env);
-  const sql = `SELECT i.*, p.name AS pname, p.payout_multiplier_bp AS mult, u.auto_reinvest, u.reinvest_slots, u.reinvest_used
+  const sql = `SELECT i.*, p.name AS pname, p.payout_multiplier_bp AS mult, u.auto_reinvest, u.reinvest_slots, u.reinvest_used, u.tier
                  FROM investments i
                  LEFT JOIN plans p ON p.id = i.plan_id
                  LEFT JOIN users u ON u.id = i.user_id
@@ -526,7 +526,7 @@ async function settleMatured(env, userId = null) {
       note: `${planName} matured \u2014 capital + profit paid to the investor (investment #${inv.id})`
     });
     let reinvested = 0;
-    const slots = Number(inv.reinvest_slots) || 0;
+    const slots = inv.tier ? slotsForTier(inv.tier) : (Number(inv.reinvest_slots) || 0);
     const used = Number(inv.reinvest_used) || 0;
     if (Number(inv.auto_reinvest) === 1 && used < slots) {
       const capRow = await env.DB.prepare(
@@ -658,10 +658,18 @@ async function payoutPoolReport(env, limit = 30) {
 }
 async function slotsState(env, userId) {
   const u = await env.DB.prepare(
-    "SELECT reinvest_slots, reinvest_used, reinvest_armed, auto_reinvest FROM users WHERE id = ?"
+    "SELECT tier, reinvest_slots, reinvest_used, reinvest_armed, auto_reinvest FROM users WHERE id = ?"
   ).bind(userId).first();
-  const total = Number(u?.reinvest_slots) || 0;
+  const total = slotsForTier(u?.tier);
   const used = Number(u?.reinvest_used) || 0;
+  if (u && Number(u.reinvest_slots) !== total) {
+    /* keep the stored allowance equal to the tier benefit (auto-reinvest and the
+       admin console read that column directly) */
+    try {
+      await env.DB.prepare("UPDATE users SET reinvest_slots = ? WHERE id = ?").bind(total, userId).run();
+    } catch (_) {
+    }
+  }
   return {
     total,
     used,
@@ -9051,6 +9059,16 @@ var CRYPTO_META = {
   BNB: { label: "BNB", network: "BEP20" },
   ETH: { label: "Ethereum", network: "ERC20" }
 };
+/* Reinvestment slots are a tier benefit: free 2, premium 5, supreme 9, VIP 15.
+   The tier is authoritative — `slotsState()` keeps users.reinvest_slots in step
+   so every other reader (auto-reinvest, admin console) sees the same number. */
+var SLOT_LIMITS = { free: 2, premium: 5, supreme: 9, unlimited: 15, vip: 15 };
+function slotsForTier(tier) {
+  const key = String(tier || "free").toLowerCase();
+  return SLOT_LIMITS[key] != null ? SLOT_LIMITS[key] : SLOT_LIMITS.free;
+}
+__name(slotsForTier, "slotsForTier");
+
 var DEFAULT_TIER_LIMITS = {
   free: { deposit_once: 0, withdraw_once: 100, transfer_once: 50, deposit_daily: 0, withdraw_daily: 500, transfer_daily: 300 },
   premium: { deposit_once: 0, withdraw_once: 2e3, transfer_once: 500, deposit_daily: 0, withdraw_daily: 1e4, transfer_daily: 5e3 },
@@ -9137,7 +9155,8 @@ async function tierLimits(env, tier) {
     transfer_once: Number(base.transfer_once) || 0,
     deposit_daily: Number(base.deposit_daily) || 0,
     withdraw_daily: Number(base.withdraw_daily) || 0,
-    transfer_daily: Number(base.transfer_daily) || 0
+    transfer_daily: Number(base.transfer_daily) || 0,
+    slots: slotsForTier(tier)
   };
 }
 __name(tierLimits, "tierLimits");
@@ -22095,10 +22114,13 @@ ${reply.body}` };
         const b = await body();
         const targetId = Number(b.userId || b.id);
         if (!targetId) return bad("Choose a user.");
-        const target = await env.DB.prepare("SELECT id, full_name, reinvest_slots, reinvest_used FROM users WHERE id = ?").bind(targetId).first();
+        const target = await env.DB.prepare("SELECT id, full_name, tier, reinvest_slots, reinvest_used FROM users WHERE id = ?").bind(targetId).first();
         if (!target) return bad("User not found.", 404);
-        const total = b.slots === void 0 ? Number(target.reinvest_slots) : Number(b.slots);
-        if (!Number.isFinite(total) || total < 0 || total > 999) return bad("Slots must be between 0 and 999.");
+        const tierSlots = slotsForTier(target.tier);
+        const wanted = b.slots === void 0 ? tierSlots : Number(b.slots);
+        if (!Number.isFinite(wanted) || wanted < 0) return bad("Slots must be a positive number.");
+        /* the allowance is a tier benefit; an admin can lower it, never exceed it */
+        const total = Math.min(wanted, tierSlots);
         const resetUsed = b.resetUsed === true;
         await env.DB.prepare(
           `UPDATE users SET reinvest_slots = ?${resetUsed ? ", reinvest_used = 0" : ""}, reinvest_armed = 1 WHERE id = ?`

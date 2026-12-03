@@ -310,7 +310,7 @@ VIEWS.dashboard = async () => {
           <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-green/10 text-green">${ICONS.bolt}</span>
           <div>
             <div class="display text-[13px] font-semibold">Reinvestment slots: ${d.slotsRemaining}/${(d.slots && d.slots.total) || 0} remaining</div>
-            <div class="mt-0.5 text-[11px] text-muted">${(d.slots && d.slots.exhausted)
+            <div class="mt-0.5 text-[11px] text-muted">Your <b class="text-ink">${esc((TIER[u.tier] || TIER.free).label)}</b> tier includes ${(d.slots && d.slots.total) || 0} slot${((d.slots && d.slots.total) || 0) === 1 ? '' : 's'}. ${(d.slots && d.slots.exhausted)
               ? 'All slots are used — fund your account (deposit, transfer or admin top-up) to renew them.'
               : 'One slot is used each time a matured plan auto-reinvests. A new deposit renews them.'}</div>
           </div>
@@ -1961,6 +1961,7 @@ VIEWS.settings = async () => {
       <h2 class="display text-[13.5px] font-bold">Account</h2>
       <div class="mt-2 grid gap-2 text-[12px] sm:grid-cols-2">
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b>${esc((TIER[u.tier] || TIER.free).label)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Reinvestment slots</span><b>${(d.slots && d.slots.total) || 0} · ${esc((TIER[u.tier] || TIER.free).label)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">KYC</span><b class="${u.kycStatus === 'verified' ? 'text-green' : 'text-[#b26a00]'}">${esc(u.kycStatus)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Member since</span><b>${dateShort(u.since)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Referral code</span><b>${esc(u.referralCode)}</b></div>
@@ -3792,6 +3793,10 @@ ADMIN_TABS.limits = async (panel) => {
             <div class="flex items-center gap-1"><span class="text-[11px] text-muted">$</span>
             <input class="field w-[120px] text-right numeric" type="text" inputmode="decimal" data-limit="${k}" value="${Number(limits[id]?.[k]) || ''}" placeholder="Unlimited" /></div>
           </div>`).join('')}
+          <div class="flex items-center justify-between gap-2 border-t border-line pt-1.5 mt-1.5">
+            <label class="text-[11.5px]">Reinvestment slots</label>
+            <span class="badge-on">${Number(limits[id]?.slots) || 0} · set by tier</span>
+          </div>
         </div>
       </div>`).join('')}
     </div>

@@ -360,6 +360,7 @@ export async function upgrade() {
             <div class="tier-row"><span>Daily deposit</span><b>${pct(lim.deposit_daily)}</b></div>
             <div class="tier-row"><span>Daily withdrawal</span><b>${pct(lim.withdraw_daily)}</b></div>
             <div class="tier-row"><span>Daily transfer</span><b>${pct(lim.transfer_daily)}</b></div>
+            <div class="tier-row"><span>Reinvestment slots</span><b>${Number(lim.slots) || 0}</b></div>
           </div>
           ${current ? '<p class="mt-3 text-[10.5px] tier-muted">Your current tier.</p>' : lower ? '<p class="mt-3 text-[10.5px] tier-muted">Included in your tier.</p>' : `<button class="btn btn-sm mt-3 w-full ${t.id === 'unlimited' ? 'btn-dark' : 'btn-blue'}" data-tier="${t.id}">Upgrade — $${Number(t.fee).toLocaleString()}</button>`}
         </div>`;
