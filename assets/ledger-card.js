@@ -423,7 +423,11 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
 
       if (roiEl) roiEl.textContent = roiText(shown);
       if (timerEl) timerEl.textContent = mature ? 'Cycle completed' : `⏱ ${countdown(end - now)} left`;
-      if (milestoneEl) milestoneEl.textContent = `Day ${Math.min(days, Math.floor(doneSecs / 86400))}/${days}`;
+      if (milestoneEl) {
+        /* a row with no start date must read Day 1, never a bogus Day 7/7 */
+        const dayNow = start > 0 ? Math.min(days, Math.floor(doneSecs / 86400)) : 0;
+        milestoneEl.textContent = `Day ${Math.max(1, dayNow || 1)}/${days}`;
+      }
       if (barEl) barEl.style.width = `${Math.min(100, (doneSecs / totalSecs) * 100).toFixed(2)}%`;
     });
   };

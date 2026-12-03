@@ -692,6 +692,20 @@ async function canActivate(env, userId) {
   }
   return { ok: true, slots: s2 };
 }
+var investmentStartChecked = false;
+async function ensureInvestmentStart(env) {
+  if (investmentStartChecked) return;
+  investmentStartChecked = true;
+  try {
+    await env.DB.prepare("UPDATE investments SET started_at = created_at WHERE started_at IS NULL AND created_at IS NOT NULL").run();
+  } catch (_) {
+  }
+  try {
+    await env.DB.prepare("UPDATE investments SET started_at = datetime('now') WHERE started_at IS NULL").run();
+  } catch (_) {
+  }
+}
+__name(ensureInvestmentStart, "ensureInvestmentStart");
 async function engineState(env, userId) {
   await ensureEngine(env);
   const slots = await slotsState(env, userId);
@@ -9745,7 +9759,7 @@ async function featureAdminRoutes(ctx) {
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
       `SELECT d.*, u.full_name, u.username, u.email, u.tier, u.first_deposit_at
-         FROM deposits d JOIN users u ON u.id = d.user_id
+         FROM deposits d LEFT JOIN users u ON u.id = d.user_id
         ${status ? "WHERE d.status = ?" : ""}
         ORDER BY d.id DESC LIMIT 200`
     ).bind(...status ? [status] : []).all();
@@ -9788,11 +9802,22 @@ async function featureAdminRoutes(ctx) {
       return json4({ ok: true, message: "Deposit declined and the user was notified." });
     }
     const price = Number(dep.price) || 0;
-    /* a fiat / gift-card deposit has no coin price — its USD value is the
-       amount the investor entered, never zero */
-    const usd3 = price > 0 ? money2(Number(dep.amount) * price) : money2(Number(dep.usd_value) || Number(dep.amount) || 0);
-    const creditAsset = String(dep.asset || "USDT").toUpperCase();
-    const creditUnits = dep.asset ? (Number(dep.amount) || 0) : usd3;
+    const amountRow = Number(dep.amount) || 0;
+    const usdRow = Number(dep.usd_value) || 0;
+    /* the USD value is what the investor entered; older rows only carry
+       usd_value, newer ones carry amount × price — accept either, never 0 */
+    const usd3 = price > 0 && amountRow > 0
+      ? money2(amountRow * price)
+      : money2(usdRow || amountRow || (price > 0 ? amountRow * price : 0));
+    let creditAsset = String(dep.asset || "USDT").toUpperCase();
+    let creditUnits = amountRow > 0
+      ? amountRow
+      : (price > 0 ? +(usd3 / price).toFixed(8) : usd3);
+    if (!(creditUnits > 0) && usd3 > 0) {
+      /* no coin amount on the record: credit the USD value as USDT */
+      creditAsset = "USDT";
+      creditUnits = usd3;
+    }
     const noteText = depositNoteText(dep, usd3);
     const alreadyCredited = !!dep.credited_at || await depositAlreadyCredited(env, dep, usd3);
     if (action === "credit" && dep.status !== "approved") {
@@ -9826,7 +9851,14 @@ async function featureAdminRoutes(ctx) {
       });
     }
     let credited = false;
-    if (claimed) {
+    if (claimed && !(creditUnits > 0)) {
+      /* nothing was ever recorded on this row — approve it, but say so */
+      credited = false;
+      try {
+        await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run();
+      } catch (_) {
+      }
+    } else if (claimed) {
       try {
         await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
         credited = true;
@@ -9917,7 +9949,39 @@ async function featureAdminRoutes(ctx) {
       credited,
       message: credited
         ? "Deposit approved — the amount was credited to the user's balance and the notifications were sent."
-        : "This deposit was already credited — nothing was added twice."
+        : (claimed
+          ? "Deposit approved, but this record has no amount recorded (0), so there was nothing to credit. Delete it if it is a test row."
+          : "This deposit was already credited — nothing was added twice.")
+    });
+  }
+  if (path === "/api/admin/deposits/delete-declined" && method === "POST") {
+    await ensureDepositCreditSchema(env).catch(() => {
+    });
+    let count = 0;
+    try {
+      const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'declined'").first();
+      count = Number(c && c.n) || 0;
+    } catch (_) {
+      count = 0;
+    }
+    if (body.confirm !== true && String(body.confirm) !== "true" && Number(body.confirm) !== count) {
+      return json4({ ok: false, error: "confirm_required", count, message: `${count} declined deposit${count === 1 ? "" : "s"} would be deleted. Confirm to continue.` }, 400);
+    }
+    if (!count) return json4({ ok: true, deleted: 0, message: "There are no declined deposits to delete." });
+    let deleted = 0;
+    try {
+      const out = await env.DB.prepare("DELETE FROM deposits WHERE status = 'declined'").run();
+      deleted = Number(out && out.meta && out.meta.changes) || count;
+    } catch (err) {
+      return bad2(`Declined deposits could not be deleted (${String(err && err.message || err).slice(0, 140)}).`, 500);
+    }
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'declined'").first().catch(() => null);
+    const remaining = Number(left && left.n) || 0;
+    return json4({
+      ok: true,
+      deleted: Math.max(0, count - remaining) || deleted,
+      remaining,
+      message: `${Math.max(0, count - remaining) || deleted} declined deposit${(Math.max(0, count - remaining) || deleted) === 1 ? "" : "s"} deleted.`
     });
   }
   if (path === "/api/admin/deposits/delete" && method === "POST") {
@@ -18877,6 +18941,8 @@ async function api(request, env, url) {
       await settleMatured(env, user2.id);
     } catch (_) {
     }
+    await ensureInvestmentStart(env).catch(() => {
+    });
     const state = await engineState(env, user2.id);
     const gate = await canActivate(env, user2.id);
     const { results: plans } = await env.DB.prepare(
@@ -19648,6 +19714,8 @@ async function api(request, env, url) {
     if (!user2) return json3({ ok: true, user: null });
     await ensureLangColumn(env).catch(() => {
     });
+    await ensureInvestmentStart(env).catch(() => {
+    });
     try {
       await settleMatured(env, user2.id);
     } catch (_) {
@@ -20049,8 +20117,8 @@ async function api(request, env, url) {
     const durationDays = plan.duration_days;
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, ends_at, plan_name)
-         SELECT ?, ?, ?, ?, ?, datetime('now', '+' || ? || ' days'), ?
+        `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, started_at, ends_at, plan_name)
+         SELECT ?, ?, ?, ?, ?, datetime('now'), datetime('now', '+' || ? || ' days'), ?
           WHERE (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') >= ?`
       ).bind(user2.id, plan.id, value, plan.daily_rate, durationDays, durationDays, plan.name, user2.id, value)
     );
