@@ -7,7 +7,7 @@
      · a portfolio performance chart (cumulative ROI of active plans)
    The counter refreshes itself without ever rebuilding the form.
    ========================================================================= */
-import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=47';
+import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=48';
 
 const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
 
@@ -60,7 +60,7 @@ export function tilesHtml(state) {
       <div class="ap-live-tile">
         <div class="lbl">Live earnings</div>
         <div class="val numeric" data-live-earnings>${money(live.accrued_total || 0, 4)}</div>
-        <div class="hint">counting now across ${live.active_plans || 0} active plan${(live.active_plans || 0) === 1 ? '' : 's'}</div>
+        <div class="hint">counting now across your ${live.active_plans || 0} active plan${(live.active_plans || 0) === 1 ? '' : 's'}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">${isToday ? "Today's daily P&amp;L" : 'Latest daily P&amp;L'}</div>
@@ -73,9 +73,9 @@ export function tilesHtml(state) {
         <div class="hint">pool for ${esc(day || 'today')} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? ' · live' : ''}</div>
       </div>
       <div class="ap-live-tile">
-        <div class="lbl">Active plans</div>
+        <div class="lbl">My active plans</div>
         <div class="val numeric" data-live-plans>${live.active_plans || 0}</div>
-        <div class="hint">${money(live.active_capital || 0)} working capital</div>
+        <div class="hint">${money(live.active_capital || 0)} of your capital deployed</div>
       </div>`;
 }
 

@@ -4,7 +4,19 @@
   const $$ = (s) => [...document.querySelectorAll(s)];
   const fmt = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const dt = (s) => { if (!s) return '—'; const norm = String(s).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'); const d = new Date(norm); return isNaN(d) ? '—' : d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+  /* timestamps come back as UTC text in a few shapes ("2026-12-02 19:44:00",
+     "…+00", full ISO). Parse them all, so no chart ever prints Invalid Date. */
+  const parseWhen = (s) => {
+    if (!s) return null;
+    let v = String(s).trim();
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(v)) {
+      v = v.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+      if (!/(Z|[+-]\d{2}:?\d{2})$/.test(v)) v += 'Z';
+    }
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? null : d;
+  };
+  const dt = (s) => { const d = parseWhen(s); return d ? d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'; };
   const TYPES = [['all', 'All'], ['deposit', 'Deposit'], ['withdraw', 'Withdraw'], ['invest', 'Invest'], ['profit', 'Profit'], ['bonus', 'Bonus'], ['referral', 'Referral'], ['swap', 'Swap']];
   const state = { page: 1, type: 'all', asset: 'all', status: 'all', rows: [], pages: 1, overview: null };
   let lineChart = null, donut = null;
@@ -67,12 +79,31 @@
     } catch (e) { alert(e.message); }
   }
 
+  function allocationNote(host) {
+    let note = host.querySelector('[data-alloc-empty]');
+    if (!note) {
+      note = document.createElement('div');
+      note.setAttribute('data-alloc-empty', '1');
+      note.style.cssText = 'display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;text-align:center;padding:26px 12px;color:#6b7280';
+      note.innerHTML = '<b style="font-size:12px;color:#0f172a">No crypto balance yet</b><span style="font-size:10.5px;line-height:1.5;max-width:220px">Your allocation appears here the moment an approved deposit is credited to your deposit balance.</span>';
+      host.appendChild(note);
+    }
+    note.style.display = 'flex';
+  }
+
   function charts(assets) {
     const rows = [...state.rows].reverse();
     let running = 0;
-    const labels = rows.map((r) => new Date(String(r.created_at).replace(' ', 'T')).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }));
-    const data = rows.map((r) => { running += r.direction === 'IN' ? r.amount : -r.amount; return running; });
-    const ctx = $('[data-line]'); const dctx = $('[data-donut]');
+    const labels = [];
+    const data = [];
+    rows.forEach((r) => {
+      running += r.direction === 'IN' ? (Number(r.amount) || 0) : -(Number(r.amount) || 0);
+      const d = parseWhen(r.created_at);
+      labels.push(d ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '—');
+      data.push(+running.toFixed(2));
+    });
+    const ctx = $('[data-line]');
+    const dctx = $('[data-donut]');
     if (!window.Chart) {
       /* the chart library is loaded async; draw as soon as it is ready */
       if (!window.__apChartWait) {
@@ -83,12 +114,47 @@
       }
       return;
     }
-    if (window.Chart) {
-      if (lineChart) lineChart.destroy();
-      lineChart = new Chart(ctx, { type: 'line', data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] }, options: { plugins: { legend: { display: false } }, scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } } } } } });
-      if (donut) donut.destroy();
-      donut = new Chart(dctx, { type: 'doughnut', data: { labels: Object.keys(assets), datasets: [{ data: Object.values(assets).map((v, i) => (i === 0 ? v : v)), backgroundColor: ['#1a6def', '#f0b429', '#10b981', '#8b5cf6'], borderWidth: 0 }] }, options: { plugins: { legend: { position: 'bottom', labels: { font: { size: 9 } } } }, cutout: '62%' } });
+    if (lineChart) lineChart.destroy();
+    ctx.style.width = '100%';
+    ctx.style.height = '190px';
+    lineChart = new Chart(ctx, {
+      type: 'line',
+      data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) } } }, scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } }, beginAtZero: true } } }
+    });
+    if (donut) donut.destroy();
+    const keys = Object.keys(assets || {});
+    const vals = keys.map((k) => Math.max(0, Number(assets[k]) || 0));
+    const totalAlloc = vals.reduce((a, b) => a + b, 0);
+    const host = dctx.parentElement;
+    if (!(totalAlloc > 0)) {
+      dctx.style.display = 'none';
+      allocationNote(host);
+      return;
     }
+    if (host) {
+      const note = host.querySelector('[data-alloc-empty]');
+      if (note) note.style.display = 'none';
+    }
+    dctx.style.display = '';
+    dctx.style.width = '100%';
+    dctx.style.height = '190px';
+    donut = new Chart(dctx, {
+      type: 'doughnut',
+      data: {
+        labels: keys.map((k) => k + ' · ' + fmt(assets[k])),
+        datasets: [{ data: vals, backgroundColor: ['#1a6def', '#f0b429', '#10b981', '#8b5cf6', '#ef4444'], borderWidth: 0 }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { font: { size: 9 }, boxWidth: 10 } },
+          tooltip: { callbacks: { label: (c) => `${c.label} · ${totalAlloc ? Math.round((c.parsed / totalAlloc) * 100) : 0}%` } }
+        },
+        cutout: '62%'
+      }
+    });
   }
 
   async function load(keepPage) {

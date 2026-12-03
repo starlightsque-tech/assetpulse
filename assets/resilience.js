@@ -100,7 +100,7 @@ export async function apFetch(path, opts = {}) {
   const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
   if (!isRead) headers['x-ap-idem'] = idemKey();
 
-  const init = { ...opts, method, headers, credentials: 'same-origin' };
+  const init = { ...opts, method, headers, credentials: 'same-origin', cache: 'no-store' };
   const attempts = isRead ? 2 : 1;
   let lastErr = null;
 

@@ -1,7 +1,7 @@
 /* Assetpulse — shared runtime: i18n, chrome, helpers, marketing + auth views */
 
 import './video-controls.js?v=41';
-import { apFetch } from './resilience.js?v=1';
+import { apFetch } from './resilience.js?v=2';
 
 export const SITE = {
   name: 'Assetpulse',

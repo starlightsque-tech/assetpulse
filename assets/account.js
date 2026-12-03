@@ -1,12 +1,12 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=52';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
-import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=45';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=53';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=31';
+import { renderPortal } from './portal-admin.js?v=29';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=46';
 import { renderBook } from './book.js?v=28';
-import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
+import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=30';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -156,6 +156,20 @@ const qa = (href, label, icon, tone = 'blue', extra = '') => `
     <span class="text-[11px] leading-tight">${label}</span>
   </a>`;
 
+/* The Deposit tile carries a count only for deposits the investor really
+   submitted and that are still waiting for an admin decision. Declined or
+   already-settled deposits never add to it. */
+const qaDeposit = (d) => {
+  const n = Number(d && d.pendingDeposits) || 0;
+  const badge = n > 0
+    ? `<span style="display:inline-grid;place-items:center;min-width:16px;height:16px;margin-left:4px;padding:0 4px;border-radius:99px;background:#1a6def;color:#fff;font:700 9.5px/16px Inter,sans-serif">${n > 9 ? '9+' : n}</span>`
+    : '';
+  return `<a class="quick-tile" href="/deposit">
+    <span class="quick-ico bg-green/10 text-green">${ICONS.wallet}</span>
+    <span class="text-[11px] leading-tight">${t('deposit')}${badge}</span>
+  </a>`;
+};
+
 /* ------------------------------------------------------------ dashboard */
 
 async function loadMe() {
@@ -293,7 +307,7 @@ VIEWS.dashboard = async () => {
     <!-- quick actions -->
     <h2 class="display px-1 pt-2 text-[14px] font-bold">${t('quickActions')}</h2>
     <div class="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-      ${qa('/deposit', t('deposit'), 'deposit', 'green')}
+      ${qaDeposit(d)}
       ${qa('/invest', t('invest'), 'invest', 'blue')}
       ${qa('/stocks', 'Stocks', 'chart', 'green')}
       ${qa('/active-plans', t('activePlans'), 'chart', 'blue')}
@@ -446,9 +460,28 @@ VIEWS.dashboard = async () => {
     catch { toast('Copy failed — select the link manually.', 'err'); }
   });
   $('[data-autoreinvest]') && ($('[data-autoreinvest]').onclick = async (e) => {
-    const on = !e.currentTarget.classList.contains('on');
-    try { await api('/api/prefs', { method: 'POST', body: JSON.stringify({ autoReinvest: on }) }); VIEWS.dashboard(); }
-    catch (err) { toast(err.message, 'err'); }
+    const btn = e.currentTarget;
+    if (btn.dataset.busy === '1') return;
+    const was = btn.classList.contains('on');
+    const on = !was;
+    btn.dataset.busy = '1';
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+    try {
+      const r = await api('/api/prefs', { method: 'POST', body: JSON.stringify({ autoReinvest: on }) });
+      const now = r && r.autoReinvest != null ? !!r.autoReinvest : on;
+      btn.classList.toggle('on', now);
+      btn.setAttribute('aria-pressed', String(now));
+      toast(now
+        ? 'Auto-reinvest is on — each matured plan rolls into a new cycle while a slot is free.'
+        : 'Auto-reinvest is off — matured capital and profit will rest in your balance.');
+    } catch (err) {
+      btn.classList.toggle('on', was);
+      btn.setAttribute('aria-pressed', String(was));
+      toast(err.message || 'Could not change auto-reinvest.', 'err');
+    } finally {
+      btn.dataset.busy = '0';
+    }
   });
   $('[data-readall]') && ($('[data-readall]').onclick = async () => {
     try { await api('/api/notifications/read', { method: 'POST', body: '{}' }); VIEWS.dashboard(); } catch (err) { toast(err.message, 'err'); }
@@ -939,8 +972,11 @@ VIEWS['active-plans'] = async () => {
   loading();
   const d = await loadMe();
   if (!d.user) return gate();
-  const active = d.investments.filter((i) => i.status === 'active');
-  const done = d.investments.filter((i) => i.status !== 'active');
+  /* Ownership guard: a plan row is shown only when it belongs to the signed-in
+     investor, so no other account's plan (or an aggregate count) can appear. */
+  const mine = (d.investments || []).filter((i) => i.user_id == null || Number(i.user_id) === Number(d.user.id));
+  const active = mine.filter((i) => i.status === 'active');
+  const done = mine.filter((i) => i.status !== 'active');
 
   view(`<div class="mx-auto max-w-[820px] space-y-3">
     <div class="flex flex-wrap items-center gap-2">

@@ -9146,7 +9146,8 @@ async function featureRoutes(ctx) {
       `SELECT id, asset, amount, usd_value, price, status, method, address, review_note, created_at, reviewed_at
          FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 100`
     ).bind(user2.id).all();
-    return json4({ ok: true, deposits: results || [] });
+    const awaiting = (results || []).filter((d) => ["processing", "pending"].includes(String(d.status))).length;
+    return json4({ ok: true, deposits: results || [], pending_count: awaiting, awaiting_review: awaiting });
   }
   if (path === "/api/withdrawals" && method === "GET") {
     const { results } = await env.DB.prepare(
@@ -9665,10 +9666,82 @@ async function apUserLedger(env, userId, q) {
   };
 }
 
+var depositCreditSchemaReady = false;
+async function ensureDepositCreditSchema(env) {
+  if (depositCreditSchemaReady) return true;
+  try {
+    await env.DB.prepare("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS credited_at TEXT").run();
+  } catch (_) {
+    try {
+      await env.DB.prepare("ALTER TABLE deposits ADD COLUMN credited_at TEXT").run();
+    } catch (_2) {
+    }
+  }
+  depositCreditSchemaReady = true;
+  return true;
+}
+__name(ensureDepositCreditSchema, "ensureDepositCreditSchema");
+function depositNoteText(dep, usdValue) {
+  return `Deposit approved \u2014 ${dep.amount} ${dep.asset || "USDT"} (\u2248 $${(Number(usdValue) || 0).toFixed(2)})`;
+}
+__name(depositNoteText, "depositNoteText");
+async function creditAssetUnits(env, userId, asset, amount) {
+  const a = String(asset || "").toUpperCase();
+  const q = Number(amount) || 0;
+  if (!a || !(q > 0)) throw new Error("nothing to credit");
+  const bump = () => env.DB.prepare(
+    "UPDATE asset_balances SET amount = COALESCE(amount,0) + ? WHERE user_id = ? AND UPPER(asset) = ?"
+  ).bind(q, userId, a).run();
+  const upd = await bump();
+  if (Number(upd && upd.meta && upd.meta.changes) > 0) return true;
+  try {
+    await env.DB.prepare(
+      "INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)"
+    ).bind(userId, a, q).run();
+  } catch (e) {
+    const again = await bump();
+    if (!(Number(again && again.meta && again.meta.changes) > 0)) throw e;
+  }
+  return true;
+}
+__name(creditAssetUnits, "creditAssetUnits");
+function ledgerStamp(value) {
+  if (!value) return 0;
+  const t = new Date(String(value).replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00")).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+__name(ledgerStamp, "ledgerStamp");
+async function depositAlreadyCredited(env, dep, usdValue) {
+  try {
+    const plain = depositNoteText(dep, usdValue);
+    const tagged = `${plain} \u00b7 #${dep.id}`;
+    const hit = await env.DB.prepare(
+      "SELECT id FROM ledger WHERE user_id = ? AND kind = 'deposit_note' AND note = ? LIMIT 1"
+    ).bind(dep.user_id, tagged).first();
+    if (hit) return true;
+    /* older approvals wrote the note without the id — accept one only when it
+       was created within ten minutes of this deposit being reviewed */
+    const { results } = await env.DB.prepare(
+      "SELECT id, created_at FROM ledger WHERE user_id = ? AND kind = 'deposit_note' AND note = ? ORDER BY id DESC LIMIT 5"
+    ).bind(dep.user_id, plain).all().catch(() => ({ results: [] }));
+    const around = ledgerStamp(dep.reviewed_at || dep.created_at);
+    for (const row of results || []) {
+      const at = ledgerStamp(row.created_at);
+      if (around && at && Math.abs(at - around) <= 10 * 6e4) return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+__name(depositAlreadyCredited, "depositAlreadyCredited");
+
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
   if (path === "/api/admin/deposits" && method === "GET") {
+    await ensureDepositCreditSchema(env).catch(() => {
+    });
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
       `SELECT d.*, u.full_name, u.username, u.email, u.tier, u.first_deposit_at
@@ -9676,17 +9749,22 @@ async function featureAdminRoutes(ctx) {
         ${status ? "WHERE d.status = ?" : ""}
         ORDER BY d.id DESC LIMIT 200`
     ).bind(...status ? [status] : []).all();
-    const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'processing'").first().catch(() => null);
-    return json4({ ok: true, deposits: results || [], pending_count: Number(pend && pend.n) || 0 });
+    const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
+    const pendingCount = Number(pend && pend.n) || 0;
+    return json4({ ok: true, deposits: results || [], pending_count: pendingCount, awaiting_review: pendingCount });
   }
   if (path === "/api/admin/deposits/review" && method === "POST") {
     const id = +body.id;
     const action = n(body.action, 20);
     const note = n(body.note, 300) || null;
-    if (!["approve", "reject"].includes(action)) return bad2("Action must be approve or reject.");
+    if (!["approve", "reject", "credit"].includes(action)) return bad2("Action must be approve, reject or credit.");
+    await ensureDepositCreditSchema(env).catch(() => {
+    });
     const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
     if (!dep) return bad2("Deposit not found.", 404);
-    if (dep.status !== "processing") return bad2(`This deposit is already ${dep.status}.`, 409);
+    if (action !== "credit" && dep.status !== "processing" && dep.status !== "approved") {
+      return bad2(`This deposit is already ${dep.status}.`, 409);
+    }
     const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(dep.user_id).first();
     if (action === "reject") {
       await env.DB.prepare(
@@ -9710,78 +9788,137 @@ async function featureAdminRoutes(ctx) {
       return json4({ ok: true, message: "Deposit declined and the user was notified." });
     }
     const price = Number(dep.price) || 0;
-    const usd3 = money2(dep.amount * price);
-    const stmts = [
-      env.DB.prepare(
-        `UPDATE deposits SET status = 'approved', usd_value = ?, review_note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?`
-      ).bind(usd3, note, admin.username || admin.email, id),
-      env.DB.prepare(
-        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)
-         ON CONFLICT(user_id, asset) DO UPDATE SET amount = amount + excluded.amount`
-      ).bind(dep.user_id, dep.asset, dep.amount),
-      post2(env, dep.user_id, {
-        bucket: "capital",
-        kind: "deposit_note",
-        amount: 0,
-        asset: dep.asset,
-        note: `Deposit approved \u2014 ${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)})`
-      })
-    ];
-    await env.DB.batch(stmts);
-    if (!target.first_deposit_at) {
-      await env.DB.prepare(`UPDATE users SET first_deposit_at = datetime('now') WHERE id = ?`).bind(target.id).run();
-      await post2(env, target.id, { bucket: "bonus", kind: "welcome_bonus", amount: 10, note: "Welcome bonus" }).run();
-      await notify2(env, target.id, { title: "Welcome bonus credited", body: "$10 was added to your Bonus balance.", kind: "success", action_url: "/dashboard", action_lbl: "Open dashboard" });
-      if (target.referred_by) {
-        const pct2 = Number(await setting4(env, "referral_pct", "8.5")) || 8.5;
-        const commission = money2(usd3 * (pct2 / 100));
-        const ref = await env.DB.prepare("SELECT id, email, full_name FROM users WHERE id = ?").bind(target.referred_by).first();
-        if (ref) {
-          await post2(env, ref.id, {
-            bucket: "bonus",
-            kind: "referral",
-            amount: commission,
-            note: `Referral bonus \u2014 ${pct2}% of ${target.username || target.full_name}'s first deposit ($${usd3.toFixed(2)})`
-          }).run();
-          await notify2(env, ref.id, {
-            title: "Referral bonus credited",
-            body: `${pct2}% of your referral's first deposit ($${usd3.toFixed(2)}) \u2192 $${commission.toFixed(2)} in your Bonus balance.`,
-            kind: "success",
-            action_url: "/referrals",
-            action_lbl: "View referrals"
-          });
-          await mail2(env, {
-            to: ref.email,
-            toName: ref.full_name,
-            userId: ref.id,
-            template: "referral_bonus",
-            subject: "You earned a referral bonus",
-            html: ctx.shell("Referral bonus credited", `<p style="font-size:13px;line-height:1.65;color:#4b5563">$${commission.toFixed(2)} (${pct2}% of your referral's first deposit) was credited to your Bonus balance.</p>${ctx.btn(`${await ctx.siteUrl()}/referrals`, "Open referrals")}`)
-          });
+    /* a fiat / gift-card deposit has no coin price — its USD value is the
+       amount the investor entered, never zero */
+    const usd3 = price > 0 ? money2(Number(dep.amount) * price) : money2(Number(dep.usd_value) || Number(dep.amount) || 0);
+    const creditAsset = String(dep.asset || "USDT").toUpperCase();
+    const creditUnits = dep.asset ? (Number(dep.amount) || 0) : usd3;
+    const noteText = depositNoteText(dep, usd3);
+    const alreadyCredited = !!dep.credited_at || await depositAlreadyCredited(env, dep, usd3);
+    if (action === "credit" && dep.status !== "approved") {
+      return bad2("Only an approved deposit can be credited. Approve it first.", 409);
+    }
+    if (action !== "credit" && dep.status === "approved" && alreadyCredited) {
+      return bad2("This deposit is already approved and credited.", 409);
+    }
+    if (!alreadyCredited && dep.status === "processing" && action === "credit") {
+      return bad2("Approve this deposit to credit it.", 409);
+    }
+    let claimed = false;
+    if (!alreadyCredited) {
+      /* Claim the credit first so a retried approval can never credit twice. */
+      const claim = await env.DB.prepare(
+        `UPDATE deposits SET status = 'approved', usd_value = ?, review_note = ?, reviewed_by = ?,
+                reviewed_at = COALESCE(reviewed_at, datetime('now')), credited_at = datetime('now')
+          WHERE id = ? AND credited_at IS NULL`
+      ).bind(usd3, note, admin.username || admin.email, id).run();
+      claimed = Number(claim && claim.meta && claim.meta.changes) > 0;
+      if (!claimed) {
+        const fresh = await env.DB.prepare("SELECT status, credited_at FROM deposits WHERE id = ?").bind(id).first().catch(() => null);
+        if (fresh && fresh.credited_at) {
+          claimed = false;
+        } else {
+          return bad2("The deposit could not be marked for crediting. Please try again.", 500);
         }
       }
+    } else if (!dep.credited_at) {
+      await env.DB.prepare("UPDATE deposits SET credited_at = datetime('now'), status = 'approved' WHERE id = ? AND credited_at IS NULL").bind(id).run().catch(() => {
+      });
     }
-    await notify2(env, target.id, {
-      title: "Deposit approved",
-      body: `${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) was credited to your deposit balance.`,
-      kind: "success",
-      action_url: "/dashboard",
-      action_lbl: "Open dashboard"
-    });
-    await mail2(env, {
-      to: target.email,
-      toName: target.full_name,
-      userId: target.id,
-      template: "deposit_approved",
-      subject: "Your deposit was approved \u2014 Assetpulse",
-      html: ctx.shell("Deposit approved", `<p style="font-size:13px;line-height:1.65;color:#4b5563">${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) has been credited to your deposit balance.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my dashboard")}`)
-    });
-    try {
-      const { renewSlots: renewSlots2 } = await Promise.resolve().then(() => (init_payout(), payout_exports));
-      await renewSlots2(env, dep.user_id, { kind: "deposit", amount: usd3, note: `Deposit #${dep.id} approved` });
-    } catch (_) {
+    let credited = false;
+    if (claimed) {
+      try {
+        await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
+        credited = true;
+      } catch (err) {
+        await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run().catch(() => {
+        });
+        return bad2(`The deposit could not be added to the balance (${String(err && err.message || err).slice(0, 140)}). It is still approved — press Credit to try again.`, 500);
+      }
+      /* the history note is informational only — the credit above is the money */
+      try {
+        await post2(env, dep.user_id, {
+          bucket: "capital",
+          kind: "deposit_note",
+          amount: 0,
+          asset: dep.asset,
+          note: `${noteText} \u00b7 #${dep.id}`
+        }).run();
+      } catch (_) {
+      }
     }
-    return json4({ ok: true, message: "Deposit approved and credited." });
+    if (!target) return json4({ ok: true, credited, message: credited ? "Deposit approved and credited." : "Deposit approved." });
+    if (credited) {
+      try {
+        if (!target.first_deposit_at) {
+          await env.DB.prepare(`UPDATE users SET first_deposit_at = datetime('now') WHERE id = ?`).bind(target.id).run();
+          await post2(env, target.id, { bucket: "bonus", kind: "welcome_bonus", amount: 10, note: "Welcome bonus" }).run();
+          await notify2(env, target.id, { title: "Welcome bonus credited", body: "$10 was added to your Bonus balance.", kind: "success", action_url: "/dashboard", action_lbl: "Open dashboard" });
+          if (target.referred_by) {
+            const pct2 = Number(await setting4(env, "referral_pct", "8.5")) || 8.5;
+            const commission = money2(usd3 * (pct2 / 100));
+            const ref = await env.DB.prepare("SELECT id, email, full_name FROM users WHERE id = ?").bind(target.referred_by).first();
+            if (ref) {
+              await post2(env, ref.id, {
+                bucket: "bonus",
+                kind: "referral",
+                amount: commission,
+                note: `Referral bonus \u2014 ${pct2}% of ${target.username || target.full_name}'s first deposit ($${usd3.toFixed(2)})`
+              }).run();
+              await notify2(env, ref.id, {
+                title: "Referral bonus credited",
+                body: `${pct2}% of your referral's first deposit ($${usd3.toFixed(2)}) \u2192 $${commission.toFixed(2)} in your Bonus balance.`,
+                kind: "success",
+                action_url: "/referrals",
+                action_lbl: "View referrals"
+              });
+              await mail2(env, {
+                to: ref.email,
+                toName: ref.full_name,
+                userId: ref.id,
+                template: "referral_bonus",
+                subject: "You earned a referral bonus",
+                html: ctx.shell("Referral bonus credited", `<p style="font-size:13px;line-height:1.65;color:#4b5563">$${commission.toFixed(2)} (${pct2}% of your referral's first deposit) was credited to your Bonus balance.</p>${ctx.btn(`${await ctx.siteUrl()}/referrals`, "Open referrals")}`)
+              });
+            }
+          }
+        }
+      } catch (_) {
+      }
+      try {
+        await notify2(env, target.id, {
+          title: "Deposit approved",
+          body: `${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) was credited to your deposit balance.`,
+          kind: "success",
+          action_url: "/dashboard",
+          action_lbl: "Open dashboard"
+        });
+      } catch (_) {
+      }
+      try {
+        await mail2(env, {
+          to: target.email,
+          toName: target.full_name,
+          userId: target.id,
+          template: "deposit_approved",
+          subject: "Your deposit was approved \u2014 Assetpulse",
+          html: ctx.shell("Deposit approved", `<p style="font-size:13px;line-height:1.65;color:#4b5563">${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) has been credited to your deposit balance.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my dashboard")}`)
+        });
+      } catch (_) {
+      }
+      try {
+        const { renewSlots: renewSlots2 } = await Promise.resolve().then(() => (init_payout(), payout_exports));
+        await renewSlots2(env, dep.user_id, { kind: "deposit", amount: usd3, note: `Deposit #${dep.id} approved` });
+      } catch (_) {
+      }
+    }
+    return json4({
+      ok: true,
+      credited,
+      message: credited
+        ? "Deposit approved — the amount was credited to the user's balance and the notifications were sent."
+        : "This deposit was already credited — nothing was added twice."
+    });
   }
   if (path === "/api/admin/withdrawals" && method === "GET") {
     const status = n(ctx.url.searchParams.get("status"), 20);
@@ -18191,7 +18328,10 @@ async function balances(env, userId) {
     if (snap) return { ...snap, stale: true };
   }
   const units = { BTC: 0, ETH: 0, USDT: 0, BNB: 0 };
-  for (const r of assets || []) units[r.asset] = Number(r.amount) || 0;
+  for (const r of assets || []) {
+    const key = String(r.asset || "").toUpperCase();
+    if (key in units) units[key] = (Number(units[key]) || 0) + (Number(r.amount) || 0);
+  }
   const bucket = { capital: 0, wab: 0, bonus: 0 };
   for (const r of sums || []) if (r.bucket in bucket) bucket[r.bucket] = Number(r.total) || 0;
   const depositUsd = ASSETS.reduce((s2, a) => s2 + units[a] * (px[a] || 0), 0);
@@ -19482,7 +19622,7 @@ async function api(request, env, url) {
     }
     const b = await balances(env, user2.id);
     const { results: investments } = await env.DB.prepare(
-      `SELECT i.id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
+      `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
               i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
               p.name AS plan, p.risk, p.slug, p.payout_multiplier_bp
          FROM investments i JOIN plans p ON p.id = i.plan_id
@@ -19500,6 +19640,11 @@ async function api(request, env, url) {
     const refEarned = await env.DB.prepare(
       `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND kind = 'referral'`
     ).bind(user2.id).first();
+    /* only deposits the investor actually submitted and that are still waiting
+       for an admin decision are "pending" — declined drafts never count */
+    const pendDep = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM deposits WHERE user_id = ? AND status IN ('processing','pending')"
+    ).bind(user2.id).first().catch(() => null);
     const active = (investments || []).filter((i) => i.status === "active");
     const engine = await engineState(env, user2.id).catch(() => null);
     const perSecond = (Number(engine?.live?.today_estimate) || 0) / 86400;
@@ -19560,6 +19705,7 @@ async function api(request, env, url) {
       todayEstimate: Number(engine?.live?.today_estimate) || 0,
       perSecond: +perSecond.toFixed(10),
       activeCount: active.length,
+      pendingDeposits: Number(pendDep && pendDep.n) || 0,
       investments: investments || [],
       ledger: ledger || [],
       notifications: notes || [],
@@ -19619,9 +19765,25 @@ async function api(request, env, url) {
   if (path === "/api/prefs" && method === "POST") {
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
-    const { autoReinvest } = await body();
-    await env.DB.prepare("UPDATE users SET auto_reinvest = ? WHERE id = ?").bind(autoReinvest ? 1 : 0, user2.id).run();
-    return json3({ ok: true, autoReinvest: !!autoReinvest });
+    const b = await body();
+    const raw = b && b.autoReinvest;
+    const on = raw === true || raw === 1 || raw === "1" || raw === "true" || raw === "on";
+    const candidates = [on ? 1 : 0, on, on ? "1" : "0"];
+    let saved = false;
+    let lastErr = null;
+    for (const val of candidates) {
+      try {
+        await env.DB.prepare("UPDATE users SET auto_reinvest = ? WHERE id = ?").bind(val, user2.id).run();
+        saved = true;
+        break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (!saved) return bad2(`Could not save your setting (${String(lastErr && lastErr.message || lastErr).slice(0, 120)}).`, 500);
+    const check = await env.DB.prepare("SELECT auto_reinvest FROM users WHERE id = ?").bind(user2.id).first().catch(() => null);
+    const now = check ? u_bool(check.auto_reinvest) : on;
+    return json3({ ok: true, autoReinvest: now });
   }
   {
     const au = await requireUser(request, env);
@@ -21026,7 +21188,9 @@ ${reply.body}` };
         total_withdrawn: Number(wd && wd.s) || 0,
         total_profit: Number(pf && pf.s) || 0,
         active_investments: Number(inv && inv.n) || 0,
-        assets: { USDT: Number(bal.units && bal.units.USDT) || 0, BTC: Number(bal.units && bal.units.BTC) || 0, ETH: Number(bal.units && bal.units.ETH) || 0, TRX: Number(bal.units && bal.units.TRX) || 0 },
+        assets: { USDT: (Number(bal.units && bal.units.USDT) || 0) * (Number(bal.prices && bal.prices.USDT) || 1), BTC: (Number(bal.units && bal.units.BTC) || 0) * (Number(bal.prices && bal.prices.BTC) || 0), ETH: (Number(bal.units && bal.units.ETH) || 0) * (Number(bal.prices && bal.prices.ETH) || 0), TRX: (Number(bal.units && bal.units.TRX) || 0) * (Number(bal.prices && bal.prices.TRX) || 0) },
+        units: { USDT: Number(bal.units && bal.units.USDT) || 0, BTC: Number(bal.units && bal.units.BTC) || 0, ETH: Number(bal.units && bal.units.ETH) || 0, TRX: Number(bal.units && bal.units.TRX) || 0 },
+        prices: bal.prices || {},
         capital: Number(bal.capital) || 0, wab: Number(bal.wab) || 0, bonus: Number(bal.bonus) || 0,
       },
       progress: {
@@ -22002,7 +22166,7 @@ ${reply.body}` };
       }
       sql += " ORDER BY d.id DESC LIMIT 200";
       const { results } = await env.DB.prepare(sql).bind(...args).all();
-      const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'processing'").first().catch(() => null);
+      const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
       return json3({ ok: true, deposits: results || [], pending_count: Number(pend && pend.n) || 0 });
     }
     if (path === "/api/admin/ledger" && method === "POST") {

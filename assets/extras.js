@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=52';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=53';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -1711,8 +1711,14 @@ export const EXTRA_ADMIN_TABS = {
   },
 
   deposits: async (panel) => {
-    const { deposits } = await api('/api/admin/deposits');
-    panel.innerHTML = `<div class="card p-4"><div class="flex items-center justify-between"><h2 class="display text-[13.5px] font-bold">Deposits</h2><span class="badge-on">${deposits.length} records</span></div>
+    const res = await api('/api/admin/deposits');
+    const deposits = res.deposits || [];
+    /* the count on the Deposits tab is only what the investor actually
+       submitted and that still waits for approval — declined deposits and
+       drafts never count */
+    const pending = Number(res.pending_count) || deposits.filter((d) => ['processing', 'pending'].includes(String(d.status))).length;
+    panel.innerHTML = `<div class="card p-4"><div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Deposits</h2>
+      <span class="flex items-center gap-1.5"><span class="badge-on">${pending} awaiting approval</span><span class="text-[10px] text-muted">${deposits.length} total</span></span></div>
       <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Amount</th><th>USD</th><th>Method</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${deposits.map((x) => `<tr>
         <td><b>${esc(x.full_name)}</b><div class="text-[10px] text-muted">${esc(x.email)}</div></td>
@@ -1720,7 +1726,7 @@ export const EXTRA_ADMIN_TABS = {
         <td>${esc(x.method || 'crypto')}</td>
         <td>${x.slip ? `<button class="btn btn-ghost btn-sm" data-slip="${x.id}">view slip</button>` : '—'}</td>
         <td>${badge(x.status)}</td>
-        <td>${x.status === 'processing' ? `<div class="flex gap-1"><button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button></div>` : '—'}</td>
+        <td>${['processing', 'pending'].includes(String(x.status)) ? `<div class="flex gap-1"><button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button></div>` : x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : '—'}</td>
       </tr>`).join('')}
       </tbody></table></div></div>`;
     panel.querySelectorAll('[data-slip]').forEach((b) => (b.onclick = () => {
@@ -1739,12 +1745,20 @@ export const EXTRA_ADMIN_TABS = {
       document.body.appendChild(box);
       box.addEventListener('click', (e) => { if (e.target === box || e.target.hasAttribute('data-slip-close')) box.remove(); });
     }));
-    panel.querySelectorAll('[data-dep-ok]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depOk, 'approve')));
-    panel.querySelectorAll('[data-dep-no]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depNo, 'reject')));
-    async function reviewDeposit(id, action) {
+    panel.querySelectorAll('[data-dep-ok]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depOk, 'approve', b)));
+    panel.querySelectorAll('[data-dep-no]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depNo, 'reject', b)));
+    panel.querySelectorAll('[data-dep-credit]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depCredit, 'credit', b)));
+    async function reviewDeposit(id, action, btn) {
       const note = action === 'reject' ? prompt('Reason for declining (optional)') || '' : '';
-      try { const r = await api('/api/admin/deposits/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) }); toast(r.message); EXTRA_ADMIN_TABS.deposits(panel); }
-      catch (err) { toast(err.message, 'err'); }
+      if (btn) { btn.disabled = true; btn.textContent = action === 'reject' ? 'Declining…' : action === 'credit' ? 'Crediting…' : 'Approving…'; }
+      try {
+        const r = await api('/api/admin/deposits/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) });
+        toast(r.message || 'Done.');
+        EXTRA_ADMIN_TABS.deposits(panel);
+      } catch (err) {
+        toast(err.message || 'That action failed — please try again.', 'err');
+        if (btn) { btn.disabled = false; btn.textContent = action === 'reject' ? 'Decline' : action === 'credit' ? 'Credit balance' : 'Approve'; }
+      }
     }
   },
 

@@ -3,7 +3,7 @@
  * /api/admin/book/*, which the Worker guards with requireAdmin(). Reads and
  * writes the separate BOOK_DB database. No investor balances are involved. */
 
-import { api, toast, esc, fmtUSD, fmtNum, dateShort } from './app.js?v=47';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort } from './app.js?v=48';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];

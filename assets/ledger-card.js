@@ -16,7 +16,7 @@
    that the user is reading without flicker.
    ========================================================================= */
 
-import { api, esc, fmtUSD, compact } from './app.js?v=47';
+import { api, esc, fmtUSD, compact } from './app.js?v=48';
 
 const NUM = (v) => Number(v) || 0;
 
@@ -309,7 +309,9 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
   const series = rev.series || [];
   const upDays = series.filter((d) => NUM(d.net_return) >= 0).length;
   const bestDay = series.reduce((best, d) => (!best || NUM(d.net_return) > NUM(best.net_return) ? d : best), null);
-  const plans = ((me && me.investments) || []).filter((i) => i.status === 'active');
+  /* only the signed-in investor's own plans — never another account's */
+  const uid = me && me.user && me.user.id;
+  const plans = ((me && me.investments) || []).filter((i) => i.status === 'active' && (i.user_id == null || uid == null || Number(i.user_id) === Number(uid)));
   const today = rev.today || null;
 
   const total = NUM(me && me.todayEstimate);
@@ -359,7 +361,7 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
     ${showPlans ? `
     <div class="aprev-plans">
       <div class="aprev-plans-h">
-        <span>Active investment plans (<b data-plan-count>${plans.length}</b>)</span>
+        <span>My active investment plans (<b data-plan-count>${plans.length}</b>)</span>
         <a href="/active-plans">Manage</a>
       </div>
       <div data-plan-list>
