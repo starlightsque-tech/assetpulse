@@ -706,7 +706,7 @@ async function ensureInvestmentStart(env) {
   }
 }
 __name(ensureInvestmentStart, "ensureInvestmentStart");
-async function engineState(env, userId) {
+async function engineState(env, userId, opts = {}) {
   await ensureEngine(env);
   const slots = await slotsState(env, userId);
   const pool = await env.DB.prepare(
@@ -765,6 +765,56 @@ async function engineState(env, userId) {
     };
   });
   const todayEstimate = money((Number(totals?.weighted) || 0) * todayRate);
+  /* today's settlement: the desk writes a settlement run at the 23:00 UTC
+     close, and the investor pool row is posted from it. Until then both the
+     PnL cycle and the pool are open / running. */
+  let cycle = null;
+  if (opts && opts.cycle) {
+    const dayKey = nowIso.slice(0, 10);
+    const nextKey = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    let settled = false;
+    let runPnl = 0;
+    let closedAt = null;
+    let livePnl = 0;
+    if (env.BOOK_DB) {
+      try {
+        const run = await env.BOOK_DB.prepare(
+          "SELECT cycle_date, status, net_pnl, investor_pool_amt, created_at FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1"
+        ).bind(dayKey).first();
+        if (run && String(run.status || "") !== "open") {
+          settled = true;
+          runPnl = Number(run.net_pnl) || 0;
+          closedAt = run.created_at || null;
+        }
+      } catch (_) {
+      }
+      try {
+        const t2 = await env.BOOK_DB.prepare(
+          `SELECT COALESCE(SUM(CASE WHEN amount > 0 AND source != 'fee' THEN amount ELSE 0 END),0) AS gross,
+                  COALESCE(SUM(CASE WHEN amount < 0 AND source != 'fee' THEN -amount ELSE 0 END),0) AS losses,
+                  COALESCE(SUM(CASE WHEN source = 'fee' THEN ABS(amount) ELSE 0 END),0) AS fees
+             FROM daily_turnup WHERE cycle_date = ?`
+        ).bind(dayKey).first();
+        livePnl = money2((Number(t2?.gross) || 0) - (Number(t2?.losses) || 0) - (Number(t2?.fees) || 0));
+      } catch (_) {
+      }
+    }
+    const todayPool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(dayKey).first().catch(() => null);
+    cycle = {
+      day: dayKey,
+      next_day: nextKey,
+      closes_utc: "23:00",
+      settled,
+      status: settled ? "closed" : "open",
+      closed_at: closedAt,
+      pnl: settled ? money2(runPnl) : money2(livePnl),
+      pnl_final: settled,
+      pool_posted: !!todayPool,
+      investor_pool: Number(todayPool?.investor_pool) || 0,
+      pool_rate: Number(todayPool?.pool_rate) || 0,
+      distributed: Number(todayPool?.distributed) === 1
+    };
+  }
   return {
     pool: {
       day: pool ? String(pool.day || "").slice(0, 10) || null : null,
@@ -788,6 +838,7 @@ async function engineState(env, userId) {
       distributed: Number(r.distributed) === 1
     })),
     today: nowIso.slice(0, 10),
+    cycle,
     live: {
       active_plans: Number(totals?.plans) || 0,
       active_capital: Number(totals?.capital) || 0,
@@ -18978,7 +19029,7 @@ async function api(request, env, url) {
     }
     await ensureInvestmentStart(env).catch(() => {
     });
-    const state = await engineState(env, user2.id);
+    const state = await engineState(env, user2.id, { cycle: true });
     const gate = await canActivate(env, user2.id);
     const { results: plans } = await env.DB.prepare(
       `SELECT slug, name, risk, duration_days, min_deposit, max_deposit, payout_multiplier_bp, sort_order
@@ -19221,7 +19272,14 @@ async function api(request, env, url) {
         const run = await env.BOOK_DB.prepare(
           "SELECT cycle_date, status FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1"
         ).bind(todayKey).first();
-        cycle = { day: todayKey, settled: !!run && String(run.status || "") !== "open", status: run ? String(run.status || "closed") : "open", closes_utc: "23:00" };
+        const isClosed2 = !!run && String(run.status || "") !== "open";
+        cycle = {
+          day: todayKey,
+          settled: isClosed2,
+          status: isClosed2 ? "closed" : "open",
+          closes_utc: "23:00",
+          label: `${todayKey} settlement run: ${isClosed2 ? "closed" : "open"} \u00b7 closes 23:00 UTC`
+        };
       } catch (_) {
       }
     }
@@ -21984,6 +22042,26 @@ ${reply.body}` };
           coverage: obligation > 0 ? 100 : 0,
           source: day?.source || null,
           heartbeat: out.jobs.daily_payout || null
+        };
+      } catch (_) {
+      }
+      try {
+        const dayK = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+        let srun = null;
+        if (env.BOOK_DB) {
+          srun = await env.BOOK_DB.prepare(
+            "SELECT cycle_date, status, net_pnl, investor_pool_amt, created_at FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1"
+          ).bind(dayK).first().catch(() => null);
+        }
+        const isClosed = !!srun && String(srun.status || "") !== "open";
+        out.settlement = {
+          day: dayK,
+          closes_utc: "23:00",
+          status: isClosed ? "closed" : "open",
+          closed_at: srun?.created_at || null,
+          net_pnl: srun ? Number(srun.net_pnl) || 0 : null,
+          investor_pool: srun ? Number(srun.investor_pool_amt) || 0 : null,
+          label: `${dayK} settlement run: ${isClosed ? "closed" : "open"} \u00b7 closes 23:00 UTC`
         };
       } catch (_) {
       }

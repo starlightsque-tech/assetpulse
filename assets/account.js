@@ -2,7 +2,7 @@ import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=53';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=34';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=50';
 import { renderBook } from './book.js?v=28';
@@ -2869,6 +2869,10 @@ const healthTone = (ageSecs, limitSecs) => (ageSecs === null || ageSecs === unde
 ADMIN_TABS.engine = async (panel) => {
   const paint = async () => {
     const h = await api('/api/admin/engine-health');
+    const settle = h.settlement || null;
+    const settleClosed = settle && String(settle.status) === 'closed';
+    const settleDay = settle ? String(settle.day || '') : '';
+    const settleNice = /^\d{4}-\d{2}-\d{2}$/.test(settleDay) ? `${settleDay.slice(8, 10)}-${settleDay.slice(5, 7)}-${settleDay.slice(0, 4)}` : settleDay || '—';
     const price = h.price || {};
     const desk = h.desk || {};
     const pool = h.pool || {};
@@ -2880,6 +2884,22 @@ ADMIN_TABS.engine = async (panel) => {
     const last = desk.last_cycle || null;
 
     panel.innerHTML = `<div class="grid gap-3 sm:grid-cols-2">
+      <div class="card p-4 sm:col-span-2">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div class="label-xs text-blue">Settlement · closes 23:00 UTC</div>
+            <h3 class="display mt-1 text-[14px] font-bold">Today's cycle · ${esc(settleNice)}</h3>
+          </div>
+          <span class="${settleClosed ? 'badge-live' : 'risk-pill high'}">${settle ? (settleClosed ? 'closed' : 'open') : 'unknown'}</span>
+        </div>
+        <div class="mt-2 text-[12px] text-muted">${settle
+          ? (settleClosed
+            ? `Settlement run closed${settle.closed_at ? ` at ${esc(String(settle.closed_at).slice(11, 16))} UTC` : ''} · net P&amp;L ${fmtUSD(settle.net_pnl || 0)} · investor pool ${fmtUSD(settle.investor_pool || 0)}`
+            : `The desk is still trading today. The run closes at <b class="text-ink">23:00 UTC</b>, then the investor pool is posted and the next day's cycle starts.`)
+          : 'Settlement status is unavailable right now.'}</div>
+        <div class="mt-1 text-[11px] text-muted">${esc(settle?.label || '')}</div>
+      </div>
+
       <div class="card p-4">
         <div class="flex items-start justify-between gap-2">
           <div><div class="label-xs text-blue">Cron · every 5 minutes</div><h3 class="display mt-1 text-[14px] font-bold">Last price tick</h3></div>

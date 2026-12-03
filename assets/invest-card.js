@@ -94,6 +94,55 @@ export function tilesHtml(state) {
       </div>`;
 }
 
+/** Calendar day as DD-MM-YYYY, the way the cycle card talks about a day. */
+export function fmtNumDate(v) {
+  const k = dayKey(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(v || '—');
+}
+
+/** Today's cycle: the PnL run and the investor pool, live or recorded. */
+export function cycleHtml(cycle) {
+  const c = cycle || {};
+  const day = c.day || '';
+  const settled = !!c.settled;
+  const posted = !!c.pool_posted;
+  const pnl = Number(c.pnl) || 0;
+  const pool = Number(c.investor_pool) || 0;
+  const rate = Number(c.pool_rate) || 0;
+  const close = c.closes_utc || '23:00';
+  const rows = [];
+  if (settled) {
+    rows.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(day)} PnL cycle: closed &amp; recorded \u2713</b>
+      <span class="ap-cycle-sub">net result ${pnl >= 0 ? '+' : '\u2212'}${money(Math.abs(pnl))}${c.closed_at ? ` \u00b7 closed ${esc(String(c.closed_at).slice(11, 16))} UTC` : ''}</span>
+    </span></div>`);
+  } else {
+    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(day)} PnL cycle: open &amp; still running\u2026</b>
+      <span class="ap-cycle-sub">${money(pnl)} realised so far \u00b7 closes ${esc(close)} UTC</span>
+    </span></div>`);
+  }
+  if (settled && posted) {
+    rows.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(day)} investors pool: shared &amp; credited \u2713</b>
+      <span class="ap-cycle-sub">${money(pool)} shared across the active plans \u00b7 pool rate ${pct(rate * 100, 3)}</span>
+    </span></div>`);
+  } else if (posted) {
+    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(day)} investors pool: running\u2026</b>
+      <span class="ap-cycle-sub">${money(pool)} pooled \u00b7 shared when today's cycle closes at ${esc(close)} UTC</span>
+    </span></div>`);
+  } else {
+    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(day)} investors pool: running\u2026</b>
+      <span class="ap-cycle-sub">posts the moment the desk closes today's cycle at ${esc(close)} UTC</span>
+    </span></div>`);
+  }
+  rows.push(`<div class="ap-cycle-next">Next: <b>${fmtNumDate(c.next_day || '')}</b> cycle starts automatically once this one closes and the funds are shared.</div>`);
+  return `<div class="ap-cycle-head">Cycle status \u00b7 today</div>${rows.join('')}`;
+}
+
 export function planSelectHtml(plans) {
   if (!plans.length) return '<div class="text-[12px] text-muted">No plans are open right now.</div>';
   const first = plans[0];
@@ -151,6 +200,8 @@ export async function renderInvestCard(host, { onActivated } = {}) {
     </div>
 
     <div class="ap-live mt-3" data-live-tiles>${tilesHtml(state)}</div>
+
+    <div class="ap-cycle mt-3" data-cycle-status>${cycleHtml(state.cycle)}</div>
 
     <div class="ap-pool-hist mt-3" data-pool-history>${poolHistoryHtml(state.poolHistory, state.today)}</div>
 
@@ -336,6 +387,18 @@ export function injectStyles() {
   const st = document.createElement('style');
   st.id = 'ap-invest-style';
   st.textContent = `
+  .ap-cycle{border:1px solid #e6e8ee;border-radius:12px;background:#fbfcfe;padding:11px 12px}
+  .ap-cycle-head{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#8b93a1;font-weight:700;margin-bottom:7px}
+  .ap-cycle-row{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px dashed #edf0f5}
+  .ap-cycle-row:last-of-type{border-bottom:0}
+  .ap-cycle-dot{width:7px;height:7px;border-radius:99px;margin-top:5px;flex:none;background:#f0b429;box-shadow:0 0 0 3px rgba(240,180,41,.16)}
+  .ap-cycle-row.done .ap-cycle-dot{background:#10b981;box-shadow:0 0 0 3px rgba(16,185,129,.16)}
+  .ap-cycle-row.live .ap-cycle-dot{animation:apCyclePulse 1.8s infinite}
+  @keyframes apCyclePulse{0%{box-shadow:0 0 0 0 rgba(240,180,41,.35)}70%{box-shadow:0 0 0 6px rgba(240,180,41,0)}100%{box-shadow:0 0 0 0 rgba(240,180,41,0)}}
+  .ap-cycle-text{display:flex;flex-direction:column;min-width:0}
+  .ap-cycle-text b{font-size:12px;color:#0f172a;font-weight:700}
+  .ap-cycle-sub{font-size:10.5px;color:#6b7280;margin-top:1px;line-height:1.45}
+  .ap-cycle-next{font-size:10px;color:#8b93a1;margin-top:7px}
   .ap-select{position:relative}
   .ap-select-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;border:1px solid #e6e8ee;border-radius:12px;background:#fff;text-align:left}
   .ap-select.open .ap-select-btn{border-color:#1a6def;box-shadow:0 0 0 3px rgba(26,109,239,.10)}
