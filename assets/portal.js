@@ -114,15 +114,29 @@
       }
       return;
     }
-    if (lineChart) lineChart.destroy();
-    ctx.style.width = '100%';
-    ctx.style.height = '190px';
-    lineChart = new Chart(ctx, {
-      type: 'line',
-      data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) } } }, scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } }, beginAtZero: true } } }
-    });
-    if (donut) donut.destroy();
+
+    /* Charts live inside fixed-height boxes and are updated in place. Rebuilding
+       them (or letting the canvas size its own parent) made the card grow a
+       little on every 30-second refresh — the "auto stretching" bug. */
+    if (!lineChart) {
+      lineChart = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          resizeDelay: 120,
+          animation: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) } } },
+          scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } }, beginAtZero: true } }
+        }
+      });
+    } else {
+      lineChart.data.labels = labels;
+      lineChart.data.datasets[0].data = data;
+      lineChart.update('none');
+    }
+
     const keys = Object.keys(assets || {});
     const vals = keys.map((k) => Math.max(0, Number(assets[k]) || 0));
     const totalAlloc = vals.reduce((a, b) => a + b, 0);
@@ -158,24 +172,28 @@
       if (note) note.style.display = 'none';
     }
     dctx.style.display = '';
-    dctx.style.width = '100%';
-    dctx.style.height = '190px';
-    donut = new Chart(dctx, {
-      type: 'doughnut',
-      data: {
-        labels: keys.map((k) => k + ' · ' + fmt(assets[k])),
-        datasets: [{ data: vals, backgroundColor: ['#1a6def', '#f0b429', '#10b981', '#8b5cf6', '#ef4444'], borderWidth: 0 }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { position: 'bottom', labels: { font: { size: 9 }, boxWidth: 10 } },
-          tooltip: { callbacks: { label: (c) => `${c.label} · ${totalAlloc ? Math.round((c.parsed / totalAlloc) * 100) : 0}%` } }
-        },
-        cutout: '62%'
-      }
-    });
+    const donutData = keys.map((k) => k + ' · ' + fmt(assets[k]));
+    if (!donut) {
+      donut = new Chart(dctx, {
+        type: 'doughnut',
+        data: { labels: donutData, datasets: [{ data: vals, backgroundColor: ['#1a6def', '#f0b429', '#10b981', '#8b5cf6', '#ef4444'], borderWidth: 0 }] },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          resizeDelay: 120,
+          animation: false,
+          plugins: {
+            legend: { position: 'bottom', labels: { font: { size: 9 }, boxWidth: 10 } },
+            tooltip: { callbacks: { label: (c) => `${c.label} · ${totalAlloc ? Math.round((c.parsed / totalAlloc) * 100) : 0}%` } }
+          },
+          cutout: '62%'
+        }
+      });
+    } else {
+      donut.data.labels = donutData;
+      donut.data.datasets[0].data = vals;
+      donut.update('none');
+    }
   }
 
   async function load(keepPage) {
