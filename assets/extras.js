@@ -181,6 +181,12 @@ export async function card() {
           <div class="tier-card supreme">
             <div class="tier-head"><span class="tier-name">Physical card</span><span class="badge-on">${fmtUSD(d.prices?.physical || 25)}</span></div>
             <p class="text-[11.5px] text-muted">For investment payments, ATM withdrawals, crypto payments and online purchases.</p>
+            <div class="mt-3">
+              <div class="label-xs mb-1">How your card looks</div>
+              <img src="/assets/card/card-base.png" alt="Assetpulse physical card sample" loading="lazy"
+                   style="display:block;width:100%;aspect-ratio:560/357;object-fit:cover;border-radius:12px;box-shadow:0 12px 26px -16px rgba(0,0,0,.55)" />
+              <div class="mt-1 text-[10px] text-muted">Sample card — your name, card number and expiry date are printed on yours.</div>
+            </div>
             <button class="btn btn-dark btn-sm mt-3 w-full" data-apply="physical">Apply for Assetpulse physical card</button>
           </div>
         </div>
