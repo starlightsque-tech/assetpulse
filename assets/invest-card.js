@@ -11,6 +11,18 @@ import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=48';
 
 const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
 
+/* Pool and revenue rows carry a calendar day. Postgres can hand it back as a
+   full timestamp, so compare on YYYY-MM-DD only and always print the real
+   date the figure belongs to. */
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const dayKey = (v) => String(v || '').slice(0, 10);
+export function fmtDay(v) {
+  const k = dayKey(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
+  if (!m) return String(v || '—');
+  return `${m[3]} ${MONTHS[Number(m[2]) - 1] || m[2]} ${m[1]}`;
+}
+
 /** A signed daily result: green for a profitable day, red for a loss. */
 const pnlClass = (v) => (Number(v) < 0 ? 'ap-neg' : Number(v) > 0 ? 'ap-pos' : '');
 const pnlText = (v) => {
@@ -26,18 +38,18 @@ export function poolHistoryHtml(history, today) {
   if (!rows.length) {
     return `<div class="ap-pool-empty">The first pool result appears when the trade centre closes today's cycle.</div>`;
   }
-  const hasToday = rows.some((r) => String(r.day) === String(todayStr));
+  const hasToday = rows.some((r) => dayKey(r.day) === dayKey(todayStr));
   return `
     <div class="ap-pool-head">
       <span>Investor pool results by day</span>
-      <span class="ap-pool-today">${hasToday ? `today ${esc(todayStr)}` : `latest closed cycle ${esc(String(rows[0].day || '').slice(5))}`}</span>
+      <span class="ap-pool-today">${hasToday ? `today · ${fmtDay(todayStr)}` : `latest closed cycle · ${fmtDay(rows[0].day)}`}</span>
     </div>
     <div class="ap-pool-list">
       ${rows.map((r) => {
-        const isToday = String(r.day) === String(todayStr);
+        const isToday = dayKey(r.day) === dayKey(todayStr);
         const live = isToday && Number(r.distributed) === 0;
         return `<div class="ap-pool-row${isToday ? ' is-today' : ''}">
-          <span class="ap-pool-day">${esc(String(r.day || '').slice(5))}${live ? ' · live' : isToday ? ' · today' : ''}</span>
+          <span class="ap-pool-day">${fmtDay(r.day)}${live ? ' · live' : isToday ? ' · today' : ''}</span>
           <span class="ap-pool-amt numeric">${money(r.investor_pool)}</span>
           <span class="ap-pool-pnl numeric ${pnlClass(r.net_pnl)}">${pnlText(r.net_pnl)}</span>
           <span class="ap-pool-rate numeric">${pct((r.pool_rate || 0) * 100, 3)}</span>
@@ -45,7 +57,7 @@ export function poolHistoryHtml(history, today) {
       }).join('')}
     </div>
     <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>daily P&amp;L</span><span>rate</span></div>
-    ${hasToday ? '' : `<div class="ap-pool-open">Today ${esc(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
+    ${hasToday ? '' : `<div class="ap-pool-open">Today ${fmtDay(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
 }
 
 /** The four tiles above the plan picker, rebuilt on refresh so the date, the
@@ -55,7 +67,7 @@ export function tilesHtml(state) {
   const live = (state && state.live) || {};
   const day = pool.day || (state && state.today) || null;
   const todayStr = (state && state.today) || new Date().toISOString().slice(0, 10);
-  const isToday = String(day || '') === String(todayStr);
+  const isToday = !!day && dayKey(day) === dayKey(todayStr);
   return `
       <div class="ap-live-tile">
         <div class="lbl">Live earnings</div>
@@ -65,12 +77,12 @@ export function tilesHtml(state) {
       <div class="ap-live-tile">
         <div class="lbl">${isToday ? "Today's daily P&amp;L" : 'Latest daily P&amp;L'}</div>
         <div class="val numeric ${pnlClass(pool.net_pnl)}" data-live-pnl>${pnlText(pool.net_pnl)}</div>
-        <div class="hint">${isToday ? 'live result · ' : 'verified net result · '}${esc(day || 'awaiting close')}</div>
+        <div class="hint">${isToday ? 'live result · ' : 'verified net result · '}${day ? fmtDay(day) : 'awaiting close'}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">Investor pool</div>
         <div class="val numeric" data-live-pool>${money(pool.investor_pool || 0)}</div>
-        <div class="hint">pool for ${esc(day || 'today')} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? ' · live' : ''}</div>
+        <div class="hint">pool for ${day ? fmtDay(day) : 'today'} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? ' · live' : ''}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">My active plans</div>

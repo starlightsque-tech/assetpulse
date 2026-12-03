@@ -84,7 +84,7 @@ export function revenueChartSvg(series, { up = true, target = 0, height = 208 } 
     : '';
 
   return `<svg class="aprev-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
-      aria-label="Company revenue from ${esc(first.day)} to ${esc(final.day)}${up ? ', up for the day' : ', down for the day'}">
+      aria-label="Company revenue from ${esc(fmtDay(first.day))} to ${esc(fmtDay(final.day))}${up ? ', up for the day' : ', down for the day'}">
     <defs>
       <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="${color}" stop-opacity="0.28"/>
@@ -99,8 +99,8 @@ export function revenueChartSvg(series, { up = true, target = 0, height = 208 } 
       <animate attributeName="opacity" values="0.28;0;0.28" dur="2.4s" repeatCount="indefinite"/>
     </circle>
     <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.6" fill="${color}"/>
-    <text x="${pad.l}" y="${H - 5}" font-size="10" fill="#9ca3af">${esc(String(first.day).slice(5))}</text>
-    <text x="${W - pad.r}" y="${H - 5}" text-anchor="end" font-size="10" fill="#9ca3af">${esc(String(final.day).slice(5))}</text>
+    <text x="${pad.l}" y="${H - 5}" font-size="10" fill="#9ca3af">${esc(fmtDay(first.day))}</text>
+    <text x="${W - pad.r}" y="${H - 5}" text-anchor="end" font-size="10" fill="#9ca3af">${esc(fmtDay(final.day))}</text>
   </svg>`;
 }
 
@@ -117,6 +117,16 @@ export function countdown(ms) {
 }
 
 const roiText = (v) => `+${fmtUSD(v, 4)}`;
+
+/* a cycle day is a calendar date; print it as one whatever shape it arrives in */
+const DAY_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const dayKey = (v) => String(v || '').slice(0, 10);
+export function fmtDay(v) {
+  const k = dayKey(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
+  if (!m) return String(v || '—');
+  return `${m[3]} ${DAY_MONTHS[Number(m[2]) - 1] || m[2]} ${m[1]}`;
+}
 
 /* ---------------------------------------------------------------- markup */
 
@@ -312,7 +322,10 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
   /* only the signed-in investor's own plans — never another account's */
   const uid = me && me.user && me.user.id;
   const plans = ((me && me.investments) || []).filter((i) => i.status === 'active' && (i.user_id == null || uid == null || Number(i.user_id) === Number(uid)));
+  const latest = rev.latest || rev.today || null;
   const today = rev.today || null;
+  const shown = today || latest;
+  const dayLabel = today ? "Today's revenue" : (latest ? `Latest revenue · ${fmtDay(latest.day)}` : 'Latest revenue');
 
   const total = NUM(me && me.todayEstimate);
   const perSecond = NUM(me && me.perSecond);
@@ -325,8 +338,8 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
         <div class="aprev-total numeric" data-rev-total>${fmtUSD(rev.total, 2)}</div>
         <div class="aprev-total-lbl">cumulative revenue · last ${rev.series.length || days} days</div>
       </div>
-      <span class="aprev-badge" title="${up ? 'The trade desk is in profit for the day' : 'The day is closing at a loss'}">
-        <i class="aprev-live-dot"></i>${up ? 'Profit today' : 'Loss today'}
+      <span class="aprev-badge" title="${today ? (up ? 'The trade desk is in profit for the day' : 'The day is closing at a loss') : (latest ? `Latest closed cycle · ${fmtDay(latest.day)}` : 'No cycle has closed yet')}">
+        <i class="aprev-live-dot"></i>${today ? (up ? 'Profit today' : 'Loss today') : (latest ? (up ? 'Latest cycle in profit' : 'Latest cycle at a loss') : 'Awaiting cycle')}
       </span>
     </div>
 
@@ -334,12 +347,12 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
 
     <div class="aprev-strip">
       <div class="aprev-strip-tile">
-        <span class="aprev-strip-lbl">Today's revenue</span>
-        <b class="numeric">${today ? fmtUSD(today.revenue, 0) : '—'}</b>
+        <span class="aprev-strip-lbl">${dayLabel}</span>
+        <b class="numeric">${shown ? fmtUSD(shown.revenue, 0) : '—'}</b>
       </div>
       <div class="aprev-strip-tile">
-        <span class="aprev-strip-lbl">Day result</span>
-        <b class="numeric ${today && NUM(today.net_return) < 0 ? 'aprev-neg' : 'aprev-pos'}">${today ? `${NUM(today.net_return) >= 0 ? '+' : ''}${NUM(today.net_return).toFixed(2)}%` : '—'}</b>
+        <span class="aprev-strip-lbl">${today ? 'Day result' : 'Latest day result'}</span>
+        <b class="numeric ${shown && NUM(shown.net_return) < 0 ? 'aprev-neg' : 'aprev-pos'}">${shown ? `${NUM(shown.net_return) >= 0 ? '+' : ''}${NUM(shown.net_return).toFixed(2)}%` : '—'}</b>
       </div>
       ${publicView ? `<div class="aprev-strip-tile">
         <span class="aprev-strip-lbl">Best day</span>

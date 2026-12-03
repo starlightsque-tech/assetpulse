@@ -1728,7 +1728,7 @@ export const EXTRA_ADMIN_TABS = {
       </div></div>
       <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Amount</th><th>USD</th><th>Method</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${deposits.map((x) => `<tr>
-        <td><b>${esc(x.full_name)}</b><div class="text-[10px] text-muted">${esc(x.email)}</div></td>
+        <td><b>${esc(x.full_name || x.email || 'user #' + x.user_id)}</b><div class="text-[10px] text-muted">${esc(x.email || 'no email')} · <span class="ap-id" style="font-family:ui-monospace,Menlo,monospace">#${esc(String(x.id))}</span></div></td>
         <td>${esc(x.asset)}</td><td class="numeric">${fmtNum(x.amount, x.asset === 'USDT' ? 2 : 6)}</td><td class="numeric">${fmtUSD(x.usd_value)}</td>
         <td>${esc(x.method || 'crypto')}</td>
         <td>${x.slip ? `<button class="btn btn-ghost btn-sm" data-slip="${x.id}">view slip</button>` : '—'}</td>
@@ -1736,6 +1736,7 @@ export const EXTRA_ADMIN_TABS = {
         <td><div class="flex flex-wrap gap-1">
           ${['processing', 'pending'].includes(String(x.status)) ? `<button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button>` : ''}
           ${x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : ''}
+          <button class="btn btn-ghost btn-sm" data-dep-amt="${x.id}" data-dep-usd="${Number(x.usd_value) || 0}" data-dep-asset="${esc(String(x.asset || 'USDT'))}" title="Correct the amount stored on this deposit">Fix amount</button>
           <button class="btn btn-ghost btn-sm" data-dep-del="${x.id}" data-dep-label="${esc(String(x.amount))} ${esc(String(x.asset || 'USDT'))} · ${esc(String(x.status))}" style="color:#b42318;border-color:#f2c9c9" title="Delete this deposit record">Delete</button>
         </div></td>
       </tr>`).join('')}
@@ -1760,6 +1761,23 @@ export const EXTRA_ADMIN_TABS = {
     panel.querySelectorAll('[data-dep-no]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depNo, 'reject', b)));
     panel.querySelectorAll('[data-dep-credit]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depCredit, 'credit', b)));
     panel.querySelectorAll('[data-dep-del]').forEach((b) => (b.onclick = () => deleteDeposit(b.dataset.depDel, b)));
+    panel.querySelectorAll('[data-dep-amt]').forEach((b) => (b.onclick = () => fixAmount(b.dataset.depAmt, b.dataset.depUsd, b.dataset.depAsset, b)));
+    async function fixAmount(id, current, asset, btn) {
+      const value = prompt(`Deposit #${id} — enter the USD value stored for this deposit (${asset || 'USDT'}).`, String(current || ''));
+      if (value === null) return;
+      const usd = Number(String(value).replace(/[$,]/g, ''));
+      if (!(usd > 0)) return toast('Enter a USD value greater than 0.', 'err');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+      try {
+        const r = await api('/api/admin/deposits/amount', { method: 'POST', body: JSON.stringify({ id: +id, usd }) });
+        toast(r.message || `Deposit #${id} amount updated.`);
+        refreshDepositBadge();
+        EXTRA_ADMIN_TABS.deposits(panel);
+      } catch (err) {
+        toast(err.message || 'The amount could not be saved.', 'err');
+        if (btn) { btn.disabled = false; btn.textContent = 'Fix amount'; }
+      }
+    }
     const bulkBtn = panel.querySelector('[data-dep-del-declined]');
     if (bulkBtn) bulkBtn.onclick = async () => {
       const n = deposits.filter((d) => String(d.status) === 'declined').length;

@@ -767,7 +767,7 @@ async function engineState(env, userId) {
   const todayEstimate = money((Number(totals?.weighted) || 0) * todayRate);
   return {
     pool: {
-      day: pool?.day || null,
+      day: pool ? String(pool.day || "").slice(0, 10) || null : null,
       investor_pool: Number(pool?.investor_pool) || 0,
       active_capital: Number(pool?.active_capital) || 0,
       pool_rate: todayRate,
@@ -780,7 +780,7 @@ async function engineState(env, userId) {
       updated_at: pool?.created_at || null
     },
     poolHistory: (poolHistory || []).map((r) => ({
-      day: r.day,
+      day: String(r.day || "").slice(0, 10),
       net_pnl: Number(r.net_pnl) || 0,
       investor_pool: Number(r.investor_pool) || 0,
       active_capital: Number(r.active_capital) || 0,
@@ -9865,7 +9865,7 @@ async function featureAdminRoutes(ctx) {
       } catch (err) {
         await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run().catch(() => {
         });
-        return bad2(`The deposit could not be added to the balance (${String(err && err.message || err).slice(0, 140)}). It is still approved — press Credit to try again.`, 500);
+        return bad2(`Deposit #${dep.id} could not be added to the balance (${String(err && err.message || err).slice(0, 140)}). It is still approved — press Credit balance to try again.`, 500);
       }
       /* the history note is informational only — the credit above is the money */
       try {
@@ -9944,14 +9944,49 @@ async function featureAdminRoutes(ctx) {
       } catch (_) {
       }
     }
+    const money = `$${usd3.toFixed(2)}`;
+    const stored = `amount ${dep.amount == null ? "—" : dep.amount} ${dep.asset || "USDT"} · USD ${usdRow.toFixed(2)}`;
     return json4({
       ok: true,
+      id: dep.id,
       credited,
+      credit_asset: creditAsset,
+      credit_units: creditUnits,
+      usd_value: usd3,
+      amount: dep.amount,
       message: credited
-        ? "Deposit approved — the amount was credited to the user's balance and the notifications were sent."
+        ? `Deposit #${dep.id} approved — ${money} credited to the investor's balance and the notifications were sent.`
         : (claimed
-          ? "Deposit approved, but this record has no amount recorded (0), so there was nothing to credit. Delete it if it is a test row."
-          : "This deposit was already credited — nothing was added twice.")
+          ? `Deposit #${dep.id} approved, but this deposit has no amount stored (${stored}) — nothing was credited. Press "Fix amount" to set the USD value, then "Credit balance".`
+          : `Deposit #${dep.id} was already credited — nothing was added twice.`)
+    });
+  }
+  if (path === "/api/admin/deposits/amount" && method === "POST") {
+    const id = +body.id;
+    const usd = money2(Number(body.usd));
+    if (!id) return bad2("Choose a deposit to correct.");
+    if (!(usd > 0)) return bad2("Enter the USD value of this deposit (greater than 0).");
+    await ensureDepositCreditSchema(env).catch(() => {
+    });
+    const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
+    if (!dep) return bad2("Deposit not found — it may have been deleted.", 404);
+    const asset = String(dep.asset || "USDT").toUpperCase();
+    const price = Number(dep.price) || (asset === "USDT" ? 1 : 0);
+    const units = asset === "USDT" || !(price > 0) ? usd : +(usd / price).toFixed(8);
+    try {
+      await env.DB.prepare(
+        "UPDATE deposits SET usd_value = ?, amount = ?, price = ? WHERE id = ?"
+      ).bind(usd, units, price, id).run();
+    } catch (err) {
+      return bad2(`The amount could not be saved (${String(err && err.message || err).slice(0, 140)}).`, 500);
+    }
+    return json4({
+      ok: true,
+      id,
+      usd_value: usd,
+      amount: units,
+      credit_asset: asset,
+      message: `Deposit #${id} updated — $${usd.toFixed(2)} (${units} ${asset}). ${dep.status === "approved" && !dep.credited_at ? 'Press "Credit balance" to add it to the investor\u2019s balance.' : ""}`.trim()
     });
   }
   if (path === "/api/admin/deposits/delete-declined" && method === "POST") {
@@ -19120,7 +19155,7 @@ async function api(request, env, url) {
     const { results } = await env.DB.prepare(
       `SELECT day, tvl, active_mining, payouts, investors, net_return FROM perf_daily ORDER BY day DESC LIMIT ?`
     ).bind(days).all();
-    return json3({ ok: true, series: (results || []).reverse() });
+    return json3({ ok: true, series: (results || []).reverse().map((r) => ({ ...r, day: String(r.day || "").slice(0, 10) })) });
   }
   if (path === "/api/revenue/series" && method === "GET") {
     const days = Math.min(Math.max(+url.searchParams.get("days") || 30, 7), 180);
@@ -19135,7 +19170,7 @@ async function api(request, env, url) {
       const revenue = Math.max(0, delta);
       cumulative += revenue;
       series.push({
-        day: rows[i].day,
+        day: String(rows[i].day || "").slice(0, 10),
         revenue: +revenue.toFixed(2),
         cumulative: +cumulative.toFixed(2),
         net_return: Number(rows[i].net_return) || 0
@@ -19177,15 +19212,21 @@ async function api(request, env, url) {
         live = null;
       }
     }
-    const today4 = series.length ? series[series.length - 1] : null;
+    const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const latest = series.length ? series[series.length - 1] : null;
+    /* "today" is only today's own cycle — a closed yesterday is never
+       presented as today's revenue or today's P&L */
+    const today4 = latest && String(latest.day) === todayKey ? latest : null;
     const floor = series.length ? Math.min(...series.map((d) => d.revenue)) : 0;
     return json3({
       ok: true,
       series,
       today: today4,
+      latest,
+      today_key: todayKey,
       live,
       // green while the day is profitable, red when it closes at a loss
-      up: today4 ? Number(today4.net_return) >= 0 : true,
+      up: (today4 || latest) ? Number((today4 || latest).net_return) >= 0 : true,
       total: +cumulative.toFixed(2),
       daily_goal: Math.round(floor),
       target: Math.round(floor * series.length)
