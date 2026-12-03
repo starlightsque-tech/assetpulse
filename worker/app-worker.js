@@ -9896,6 +9896,125 @@ async function depositAlreadyCredited(env, dep, usdValue) {
 }
 __name(depositAlreadyCredited, "depositAlreadyCredited");
 
+/* ---- reminders: segments, copy and channel fallback (telegram → email → app) */
+function reminderSegmentSql(seg) {
+  if (seg === "unverified") {
+    return {
+      label: "Registered but not verified",
+      sql: `SELECT id, full_name, username, email, avatar, tier, telegram_chat_id, email_verified FROM users
+             WHERE role != 'admin' AND status = 'active' AND email_verified = 0 AND password_hash != '!'
+             ORDER BY id DESC LIMIT 500`
+    };
+  }
+  if (seg === "dormant") {
+    return {
+      label: "Inactive / dormant investors",
+      sql: `SELECT u.id, u.full_name, u.username, u.email, u.avatar, u.tier, u.telegram_chat_id, u.email_verified
+              FROM users u
+             WHERE u.role != 'admin' AND u.status = 'active'
+               AND EXISTS (SELECT 1 FROM investments i WHERE i.user_id = u.id AND i.status = 'active')
+               AND (u.last_seen IS NULL OR u.last_seen < datetime('now','-14 days'))
+             ORDER BY u.last_seen NULLS FIRST LIMIT 500`
+    };
+  }
+  if (seg === "pending_deposit") {
+    return {
+      label: "Unfinished deposits",
+      sql: `SELECT u.id, u.full_name, u.username, u.email, u.avatar, u.tier, u.telegram_chat_id, u.email_verified,
+                   (SELECT MAX(amount) FROM deposit_drafts d WHERE d.user_id = u.id AND d.status = 'draft') AS draft_amount
+              FROM users u
+             WHERE u.role != 'admin' AND EXISTS (SELECT 1 FROM deposit_drafts d WHERE d.user_id = u.id AND d.status = 'draft')
+             ORDER BY u.id DESC LIMIT 500`,
+      detail: (u) => (u.draft_amount ? `draft ${u.draft_amount}` : null)
+    };
+  }
+  if (seg === "support_return") {
+    return {
+      label: "Left the support chat",
+      sql: `SELECT u.id, u.full_name, u.username, u.email, u.avatar, u.tier, u.telegram_chat_id, u.email_verified
+              FROM users u
+             WHERE u.role != 'admin' AND EXISTS (
+               SELECT 1 FROM chat_threads t
+                WHERE t.user_id = u.id AND t.status != 'closed'
+                  AND t.updated_at < datetime('now','-1 day'))
+             ORDER BY u.id DESC LIMIT 500`
+    };
+  }
+  if (seg === "slots_exhausted") {
+    return {
+      label: "Reinvestment slots exhausted",
+      sql: `SELECT id, full_name, username, email, avatar, tier, telegram_chat_id, email_verified, reinvest_used, reinvest_slots
+              FROM users
+             WHERE role != 'admin' AND status = 'active' AND reinvest_slots > 0 AND reinvest_used >= reinvest_slots
+             ORDER BY id DESC LIMIT 500`
+    };
+  }
+  return null;
+}
+__name(reminderSegmentSql, "reminderSegmentSql");
+function reminderCopy(seg) {
+  const S2 = "https://assetpulse-app.pages.dev";
+  if (seg === "unverified") return {
+    title: "Finish verifying your Assetpulse account",
+    body: "Your account is registered but not verified yet. Verify with Telegram or email — it takes a minute — and deposits, withdrawals and plans unlock straight away.",
+    action_url: S2 + "/settings", action_lbl: "Verify my account"
+  };
+  if (seg === "dormant") return {
+    title: "Your portfolio has been quiet",
+    body: "We noticed your Assetpulse account has been inactive for a while. Resume your investment activity to keep growing your portfolio — accounts left dormant for a long time can be frozen for inactivity.",
+    action_url: S2 + "/invest", action_lbl: "Resume investing"
+  };
+  if (seg === "pending_deposit") return {
+    title: "You have an unfinished deposit",
+    body: "You started a deposit but did not finish it. Sign in and complete it so your balance is credited — your progress is saved.",
+    action_url: S2 + "/deposit?resume=1", action_lbl: "Finish my deposit"
+  };
+  if (seg === "support_return") return {
+    title: "Your support chat is still open",
+    body: "You were chatting with our support team and did not come back. Sign in and continue the conversation — your case is still open.",
+    action_url: S2 + "/chat", action_lbl: "Continue the chat"
+  };
+  return {
+    title: "Your reinvestment slots are used up",
+    body: "All of your reinvestment slots have been used. Fund your account (deposit or transfer) to renew them and keep your portfolio growing.",
+    action_url: S2 + "/invest", action_lbl: "Renew my slots"
+  };
+}
+__name(reminderCopy, "reminderCopy");
+async function sendReminder(env, u, copy) {
+  const done = [];
+  if (u.telegram_chat_id) {
+    const r = await sendTgMessage(env, String(u.telegram_chat_id), {
+      text: `<b>${esc3(copy.title)}</b>
+
+${esc3(copy.body)}`,
+      keyboard: copy.action_url ? [[{ text: copy.action_lbl || "Open Assetpulse", url: copy.action_url }]] : void 0
+    }).catch(() => ({ ok: false }));
+    if (r && r.ok) done.push("telegram");
+  }
+  if (!done.length && u.email_verified && u.email) {
+    try {
+      await mail(env, {
+        to: u.email,
+        toName: u.full_name,
+        userId: u.id,
+        template: "reminder",
+        subject: copy.title,
+        html: shell(copy.title, `<p style="font-size:13px;line-height:1.65;color:#4b5563">${escText(copy.body)}</p>${btn(copy.action_url, copy.action_lbl || "Open Assetpulse")}`)
+      });
+      done.push("email");
+    } catch (_) {
+    }
+  }
+  try {
+    await notify(env, u.id, { title: copy.title, body: copy.body, kind: "info", action_url: copy.action_url, action_lbl: copy.action_lbl });
+    done.push("app");
+  } catch (_) {
+  }
+  return done;
+}
+__name(sendReminder, "sendReminder");
+
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -10211,6 +10330,56 @@ async function featureAdminRoutes(ctx) {
       remaining,
       message: `${Math.max(0, count - remaining) || deleted} declined deposit${(Math.max(0, count - remaining) || deleted) === 1 ? "" : "s"} deleted.`
     });
+  }
+  if (path === "/api/admin/reminders" && method === "GET") {
+    const seg = n(ctx.url.searchParams.get("segment"), 30) || "unverified";
+    const segs = reminderSegmentSql(seg);
+    if (!segs) return bad2("Unknown reminder segment.");
+    const { results } = await env.DB.prepare(segs.sql).bind(...segs.binds || []).all().catch(() => ({ results: [] }));
+    const rows = (results || []).map((u) => ({
+      id: u.id, name: u.full_name || u.username || u.email, email: u.email, tier: u.tier,
+      avatar: u.avatar || null, telegram: !!u.telegram_chat_id, verified: !!u.email_verified,
+      slots_used: Number(u.reinvest_used) || 0, slots_total: slotsForTier(u.tier), detail: segs.detail ? segs.detail(u) : null
+    }));
+    return json4({ ok: true, segment: seg, label: segs.label, count: rows.length, users: rows });
+  }
+  if (path === "/api/admin/reminders/send" && method === "POST") {
+    const seg = n(body.segment, 30) || "unverified";
+    const segs = reminderSegmentSql(seg);
+    if (!segs) return bad2("Unknown reminder segment.");
+    const ids = Array.isArray(body.userIds) ? body.userIds.map((x) => Number(x)).filter(Boolean) : [];
+    const { results } = await env.DB.prepare(segs.sql).bind(...segs.binds || []).all().catch(() => ({ results: [] }));
+    let targets = results || [];
+    if (ids.length) targets = targets.filter((u) => ids.includes(Number(u.id)));
+    if (!targets.length) return bad2("No users match that reminder.");
+    const copy = reminderCopy(seg);
+    let tg = 0, mail2c = 0, appOnly = 0;
+    for (const u of targets) {
+      const sent = await sendReminder(env, u, copy);
+      if (sent.includes("telegram")) tg += 1;
+      else if (sent.includes("email")) mail2c += 1;
+      else appOnly += 1;
+    }
+    return json4({
+      ok: true,
+      sent: targets.length,
+      telegram: tg,
+      email: mail2c,
+      in_app: appOnly,
+      message: `Reminder sent to ${targets.length} user${targets.length === 1 ? "" : "s"} — ${tg} by Telegram, ${mail2c} by email, ${appOnly} in-app only.`
+    });
+  }
+  if (path === "/api/admin/slot-exhausted" && method === "GET") {
+    const { results } = await env.DB.prepare(
+      `SELECT id, full_name, username, email, avatar, tier, reinvest_used, reinvest_slots, reinvest_armed
+         FROM users WHERE role != 'admin' AND status = 'active' AND reinvest_used >= reinvest_slots AND reinvest_slots > 0
+        ORDER BY reinvest_used DESC, id DESC LIMIT 50`
+    ).all().catch(() => ({ results: [] }));
+    const users = (results || []).map((u) => ({
+      id: u.id, name: u.full_name || u.username || u.email, email: u.email, avatar: u.avatar || null,
+      tier: u.tier, slots_used: Number(u.reinvest_used) || 0, slots_total: slotsForTier(u.tier)
+    }));
+    return json4({ ok: true, count: users.length, users });
   }
   if (path === "/api/admin/slots/history" && method === "GET") {
     const targetId = Number(ctx.url.searchParams.get("userId"));

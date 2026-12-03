@@ -196,3 +196,17 @@ current allowance, rendered as a **Reinvestment slot history** card on
 - **Webhook self-repair**: the first `/api/*` request of each isolate re-registers
   the Telegram webhook (throttled to 6 h via `settings.tg_webhook_at`) on top of
   the hourly cron, so a stale webhook can no longer silence the bot for long.
+
+## 2026-12-03 — reminder engine + slot-exhausted alert
+
+- `GET /api/admin/reminders?segment=…` and `POST /api/admin/reminders/send` with
+  five segments: `unverified`, `dormant`, `pending_deposit`, `support_return`,
+  `slots_exhausted`. Audience is everyone matching or an explicit `userIds` list.
+  Delivery per user: **Telegram if the chat is linked → else email if verified →
+  else an in-app notification** with a button (always recorded in-app).
+- Admin tab **Reminders**: each segment shows its count, "Send to all" and a
+  selectable user list ("Send to selected").
+- Admin overview: **Reinvestment slots exhausted** alert with the investor's
+  avatar, name, tier and `used/total`, each row with a one-click reminder.
+- Telegram webhook verified live with `getWebhookInfo`: url
+  `https://assetpulse-app.pages.dev/api/telegram/webhook`, 0 pending, no last error.

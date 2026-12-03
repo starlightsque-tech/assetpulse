@@ -2245,7 +2245,7 @@ VIEWS.admin = async () => {
   if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
 
   const tabs = [
-    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'],
+    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'], ['reminders', 'Reminders'],
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
@@ -2511,6 +2511,14 @@ ADMIN_TABS.overview = async (panel) => {
         </tbody></table></div>
       </div>`;
     })()}
+    <div class="card mt-3 p-4" data-slot-alert>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div><h2 class="display text-[13.5px] font-bold">Reinvestment slots exhausted</h2>
+        <p class="mt-0.5 text-[10.5px] text-muted">Investors who have used every slot on their tier — send them a reminder to fund the account and renew.</p></div>
+        <span class="badge-warn" data-slot-alert-count>…</span>
+      </div>
+      <div class="mt-2 divide-y divide-line" data-slot-alert-list><div class="text-[11.5px] text-muted py-2">Loading…</div></div>
+    </div>
     <div class="card mt-3 p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="display text-[13.5px] font-bold">Email delivery</h2>
@@ -3132,6 +3140,32 @@ ADMIN_TABS.engine = async (panel) => {
   panel.innerHTML = '<div class="h-40 skeleton"></div>';
   await paint();
 };
+
+  api('/api/admin/slot-exhausted').then((d) => {
+    const list = $('[data-slot-alert-list]');
+    const count = $('[data-slot-alert-count]');
+    if (count) count.textContent = `${d.count} investor${d.count === 1 ? '' : 's'}`;
+    if (!list) return;
+    list.innerHTML = (d.users || []).length
+      ? d.users.map((u) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2">
+          <div class="flex items-center gap-2 min-w-0">${avatarHtml({ full_name: u.name, avatar: u.avatar }, 28)}
+            <div class="min-w-0"><b class="text-[11.5px]">${esc(u.name)}</b>
+            <div class="text-[10px] text-muted">${esc(u.tier)} · ${u.slots_used}/${u.slots_total} slots used</div></div></div>
+          <button class="btn btn-ghost btn-sm" data-remind="${u.id}">Send reminder</button>
+        </div>`).join('')
+      : '<div class="py-2 text-[11.5px] text-muted">Nobody has exhausted their slots right now.</div>';
+    list.querySelectorAll('[data-remind]').forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api('/api/admin/reminders/send', { method: 'POST', body: JSON.stringify({ segment: 'slots_exhausted', userIds: [+b.dataset.remind] }) });
+        toast(r.message || 'Reminder sent.');
+      } catch (err) { toast(err.message, 'err'); }
+      b.disabled = false;
+    }));
+  }).catch(() => {
+    const list = $('[data-slot-alert-list]');
+    if (list) list.innerHTML = '<div class="py-2 text-[11.5px] text-muted">Slot alerts are unavailable right now.</div>';
+  });
 
 ADMIN_TABS.users = async (panel) => {
   panel.innerHTML = `<div class="card p-4">
@@ -5039,4 +5073,67 @@ ADMIN_TABS.telegram = async (panel) => {
       await ADMIN_TABS.telegram(panel);
     } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
   };
+};
+
+/* ------------------------------------------------------------ reminders */
+ADMIN_TABS.reminders = async (panel) => {
+  const SEGS = [
+    ['unverified', 'Registered but not verified'],
+    ['dormant', 'Inactive / dormant investors'],
+    ['pending_deposit', 'Unfinished deposits'],
+    ['support_return', 'Left the support chat'],
+    ['slots_exhausted', 'Reinvestment slots exhausted'],
+  ];
+  panel.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Reminder messages</h2>
+    <p class="mt-1 text-[11px] text-muted">Each reminder goes by Telegram when the account is linked, otherwise by email, otherwise it lands in the app as a notification with a button.</p></div>
+    <div class="mt-3 space-y-3" data-segs>${SEGS.map(([k, l]) => `<div class="card p-4" data-seg="${k}"><div class="flex flex-wrap items-center justify-between gap-2">
+      <div><b class="text-[12.5px]">${l}</b><div class="text-[10.5px] text-muted" data-count="${k}">Loading…</div></div>
+      <div class="flex flex-wrap gap-1"><button class="btn btn-dark btn-sm" data-all="${k}">Send to all</button>
+      <button class="btn btn-ghost btn-sm" data-pick="${k}">Select users</button></div></div>
+      <div class="mt-2 hidden" data-list="${k}"></div></div>`).join('')}</div>`;
+
+  const loadSeg = async (k) => {
+    const d = await api(`/api/admin/reminders?segment=${k}`).catch(() => null);
+    const c = panel.querySelector(`[data-count="${k}"]`);
+    if (c) c.textContent = d ? `${d.count} user${d.count === 1 ? '' : 's'} · ${d.label}` : 'unavailable';
+    return d;
+  };
+  const send = async (k, ids) => {
+    try {
+      const r = await api('/api/admin/reminders/send', { method: 'POST', body: JSON.stringify(ids && ids.length ? { segment: k, userIds: ids } : { segment: k }) });
+      toast(r.message || 'Reminders sent.');
+      const box = panel.querySelector(`[data-list="${k}"]`);
+      if (box) box.classList.add('hidden');
+      await loadSeg(k);
+    } catch (err) { toast(err.message, 'err'); }
+  };
+
+  SEGS.forEach(([k]) => {
+    loadSeg(k);
+    panel.querySelector(`[data-all="${k}"]`).onclick = (e) => {
+      const btn = e.currentTarget;
+      if (!confirm('Send this reminder to every matching user?\n\n' + btn.closest('[data-seg]').querySelector('b').textContent)) return;
+      btn.disabled = true; btn.textContent = 'Sending…';
+      send(k).finally(() => { btn.disabled = false; btn.textContent = 'Send to all'; });
+    };
+    panel.querySelector(`[data-pick="${k}"]`).onclick = async (e) => {
+      const box = panel.querySelector(`[data-list="${k}"]`);
+      if (!box.classList.contains('hidden')) { box.classList.add('hidden'); return; }
+      const d = await loadSeg(k);
+      box.classList.remove('hidden');
+      box.innerHTML = (d && d.users.length)
+        ? `<div class="max-h-[260px] overflow-auto rounded-lg bg-page p-2">${d.users.map((u) => `<label class="flex items-center gap-2 py-1 text-[11.5px]">
+            <input type="checkbox" data-u="${u.id}" style="accent-color:#1a6def" />
+            <span class="flex-1 min-w-0"><b>${esc(u.name)}</b> <span class="text-muted">· ${esc(u.tier)}${u.telegram ? ' · TG' : u.verified ? ' · email' : ' · app only'}</span></span>
+          </label>`).join('')}</div>
+          <button class="btn btn-dark btn-sm mt-2" data-send-picked="${k}">Send to selected</button>`
+        : '<div class="text-[11.5px] text-muted">Nobody matches this reminder right now.</div>';
+      const btn = box.querySelector('[data-send-picked]');
+      if (btn) btn.onclick = () => {
+        const ids = [...box.querySelectorAll('[data-u]:checked')].map((x) => Number(x.dataset.u));
+        if (!ids.length) return toast('Select at least one user.', 'err');
+        send(k, ids);
+      };
+    };
+  });
 };
