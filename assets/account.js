@@ -2086,6 +2086,15 @@ VIEWS.faq = async () => {
       <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
       <h1 class="display text-[18px] font-bold">FAQ &amp; knowledge base</h1>
     </div>
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">Get the Assetpulse app</h2>
+          <p class="mt-0.5 text-[11px] text-muted">Android downloads and installs the signed Assetpulse package; iPhone and desktop add it to the home screen.</p>
+        </div>
+        <button class="btn btn-dark btn-sm" data-install>Install the app</button>
+      </div>
+    </div>
     <div class="card overflow-hidden">
       <div class="flex items-start justify-between gap-3 p-4 pb-2">
         <div>

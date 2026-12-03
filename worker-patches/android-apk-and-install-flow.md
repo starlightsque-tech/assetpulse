@@ -46,3 +46,21 @@ curl -s https://assetpulse-app.pages.dev/api/public-config | grep apk
   key (`android/keys/assetpulse-release.keystore`), so it installs over 1.0.0.
 - Note: 1.0.0 has no update checker, so this release has to be installed once by
   hand (site Install button / APK). Every release after it is offered in-app.
+
+## 2026-12-03 — 1.1.1: every install button → the signed APK, always the latest
+
+- **One flow everywhere.** Dashboard tile, Settings card (`settings-extra.js` used
+  to run its own `beforeinstallprompt`-only handler and dead-ended on "open the
+  browser menu"), the Legal page button, the FAQ card (new) and the pop-up
+  banner all call `window.installAssetPulse()`.
+- **Always the newest build.** `install.js` now reads
+  `/download/assetpulse-version.json` (cache-busted) at load: it takes the
+  published `versionName` / `versionCode`, appends `?v=<versionCode>` to the APK
+  URL and saves the file as `Assetpulse-<version>.apk`. A cached copy of an old
+  APK can no longer be handed out, and the install sheet names the version and
+  its release notes.
+- Installed users keep the native updater (`versionCode` comparison, launch /
+  resume, max every 6 h, "Update available" → DownloadManager), so publishing a
+  new build prompts them in-app.
+- Version 1.1.0 → **1.1.1**, versionCode `202612032` → `202612033`, same signing
+  key; sha256 `7118d8b7…06170` matches file, manifest and the served copy.

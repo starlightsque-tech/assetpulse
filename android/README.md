@@ -56,3 +56,51 @@ The APK is a normal file in the repository, so `tools/publish.sh` (or
 `wrangler pages deploy .`) uploads it with the site. Cloudflare serves it as
 `application/vnd.android.package-archive`, and `assets/install.js` probes that
 before offering the download.
+
+## Signing key — read this before every release
+
+`android/keys/assetpulse-release.keystore` is the **only** key that can update
+the installed app.
+
+- Alias `assetpulse`, store password and key password `assetpulse2026`.
+- Certificate SHA-256 `8397cfba9c1ccd36446b5e3cd0ef2df87b3cb4ccfc9815d9c1f4c0d2136926b0`.
+- Android refuses an update signed by a different key, so losing this file means
+  every user must uninstall the app before installing the new one.
+- Never regenerate it, never rotate it casually, and keep a backup outside the
+  repository. Treat it as a production credential even though the app is a
+  WebView shell.
+
+## Release checklist
+
+1. **Bump the version in both places** — they must match, or the app will offer
+   itself an update it already has:
+   - `android/AndroidManifest.xml`: `android:versionCode` (monotonic, e.g.
+     `202612033`) and `android:versionName` (e.g. `1.1.1`).
+   - `android/src/com/assetpulse/app/MainActivity.java`: `VERSION_CODE` and
+     `VERSION_NAME` — same values.
+2. **Rebuild and sign:**
+   `ANDROID_HOME=/path/to/android-sdk JDK=/path/to/jdk-17 ./android/build.sh`
+   It writes `download/assetpulse-latest.apk` and regenerates
+   `download/assetpulse-version.json`. Confirm `apksigner verify` prints the same
+   certificate SHA-256 as above.
+3. **Verify the published manifest against the file** — the sha256 and size in
+   `download/assetpulse-version.json` must be that of the APK you just built
+   (and after deploy, of the file the CDN serves):
+   ```bash
+   sha256sum download/assetpulse-latest.apk
+   python3 -c "import json;print(json.load(open('download/assetpulse-version.json'))['sha256'])"
+   curl -s https://assetpulse-app.pages.dev/download/assetpulse-version.json | grep sha256
+   ```
+   The three values must be identical, and `versionCode` must be **greater** than
+   the previous release.
+4. **Deploy:** `tools/publish.sh` (or `wrangler pages deploy . --project-name
+   assetpulse-app`) — the APK, the manifest and the site go out together, so the
+   install buttons and the in-app updater always see the new build.
+5. **Check the update path:** open the app with the previous build installed —
+   the "Update available" dialog must appear within one resume, then
+   "Download update" must fetch `Assetpulse-<version>.apk`.
+
+Installed users get the in-app prompt automatically (launch / resume, at most
+every 6 hours). Browser users always download the latest package because the
+install button resolves `/download/assetpulse-version.json` first and appends its
+`versionCode` to the download URL.

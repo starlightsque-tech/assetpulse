@@ -129,6 +129,9 @@
     container.appendChild(host);
     var btn = host.querySelector('[data-ap-install]');
     btn.onclick = function () {
+      /* one install flow for the whole site: native prompt, then the signed
+         APK download, then the store, then per-device instructions */
+      if (typeof window.installAssetPulse === 'function') { window.installAssetPulse(); return; }
       var ev = window.__apDeferredInstall;
       if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
         btn.textContent = 'App installed ✓';

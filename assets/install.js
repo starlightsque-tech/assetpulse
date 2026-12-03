@@ -29,6 +29,10 @@
   var STORE_URL = '';
   var STORE_NAME = 'the store';
   var APK_READY = null;      // null = not probed, true = real package, false = missing
+  var APK_VERSION = '';      // published versionName, from the update manifest
+  var APK_CODE = 0;          // published versionCode
+  var APK_NOTES = '';
+  var MANIFEST = '/download/assetpulse-version.json';
   var DISMISS_KEY = 'ap_install_banner_dismissed_at';
   var STARTED_KEY = 'ap_install_started_at';
   var INSTALLED_KEY = 'ap_app_installed_at';
@@ -83,8 +87,26 @@
 
   /* ---------------------------------------------------------- apk config */
 
+  /* Always resolve the newest published package: the version manifest is
+     cache-busted and its versionCode is appended to the download URL, so a
+     cached copy can never hand out an old build. */
+  function readManifest() {
+    return fetch(MANIFEST + '?t=' + Date.now(), { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (m) {
+        if (!m) return null;
+        APK_VERSION = String(m.versionName || '');
+        APK_CODE = Number(m.versionCode) || 0;
+        APK_NOTES = String(m.notes || '');
+        if (m.url) APK = String(m.url);
+        return m;
+      })
+      .catch(function () { return null; });
+  }
+
   function loadConfig() {
     try {
+      var meta = readManifest();
       return fetch('/api/public-config', { credentials: 'same-origin', cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (c) {
@@ -93,9 +115,9 @@
           if (apk.name) APK_NAME = String(apk.name);
           var store = (c && c.store) || {};
           if (store.url) { STORE_URL = String(store.url); STORE_NAME = String(store.name || 'the store'); }
-          return probeApk();
+          return meta.then(function () { return probeApk(); });
         })
-        .catch(function () { return probeApk(); });
+        .catch(function () { return meta.then(function () { return probeApk(); }); });
     } catch (_) { return Promise.resolve(false); }
   }
 
@@ -121,10 +143,20 @@
       .then(function (ok) { APK_READY = !!ok; return APK_READY; });
   }
 
+  function apkHref() {
+    if (!APK_CODE) return APK;
+    return APK + (APK.indexOf('?') >= 0 ? '&' : '?') + 'v=' + APK_CODE;
+  }
+
+  function downloadName() {
+    if (APK_VERSION) return 'Assetpulse-' + APK_VERSION + '.apk';
+    return APK_NAME || 'Assetpulse.apk';
+  }
+
   function startApkDownload() {
     var a = document.createElement('a');
-    a.href = APK;
-    a.download = APK_NAME;
+    a.href = apkHref();
+    a.download = downloadName();
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
@@ -141,9 +173,10 @@
       '<div style="width:100%;max-width:420px;background:#fff;border-radius:16px;padding:20px">' +
         '<div style="font:700 15px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#0f172a">Installing Assetpulse</div>' +
         '<p style="margin:8px 0 0;font:400 11.5px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#64748b">' +
-          'Your phone is downloading <b>' + APK_NAME + '</b>. When it finishes, open the file and tap <b>Install</b>. ' +
+          'Your phone is downloading <b>' + downloadName() + '</b>' + (APK_VERSION ? ' (version ' + APK_VERSION + ')' : '') + '. When it finishes, open the file and tap <b>Install</b>. ' +
           'If Android asks, allow installs from this browser — that permission is only for this one file.' +
         '</p>' +
+        (APK_NOTES ? '<p style="margin:6px 0 0;font:400 11px/1.55 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#94a3b8">' + APK_NOTES + '</p>' : '') +
         '<button type="button" data-again style="display:block;width:100%;margin-top:14px;background:#1b2330;color:#fff;border:0;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;cursor:pointer">Download again</button>' +
         '<button type="button" data-x style="display:block;width:100%;margin-top:8px;background:transparent;border:0;color:#64748b;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:11px;cursor:pointer">Close</button>' +
       '</div>';
@@ -228,7 +261,7 @@
               : 'Use the install icon in your browser’s address bar to add Assetpulse to your device.') +
         '</p>' +
         (isAndroid() && APK_READY !== false
-          ? '<a href="' + APK + '" download="' + APK_NAME + '" data-apk style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Install the Android app (.apk)</a>'
+          ? '<a href="' + apkHref() + '" download="' + downloadName() + '" data-apk style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Install the Android app' + (APK_VERSION ? ' (' + APK_VERSION + ')' : ' (.apk)') + '</a>'
           : (isAndroid() && STORE_URL
             ? '<a href="' + STORE_URL + '" target="_blank" rel="noopener" style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Get it from ' + STORE_NAME + '</a>'
             : '')) +
