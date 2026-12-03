@@ -1023,6 +1023,18 @@ VIEWS['active-plans'] = async () => {
       <h1 class="display text-[18px] font-bold">Active plans</h1>
     </div>
     <div id="ap-ledger"><div class="card p-4"><div class="h-[208px] skeleton"></div></div></div>
+
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13px] font-bold">Reinvestment slot history</h2>
+          <p class="mt-0.5 text-[10.5px] text-muted">Every time a deposit renews your slots or a matured plan auto-reinvests and uses one.</p>
+        </div>
+        <span class="badge-on" data-slot-total>—</span>
+      </div>
+      <div class="mt-2 divide-y divide-line" data-slot-history><div class="text-[11.5px] text-muted py-2">Loading…</div></div>
+    </div>
+
     <h2 class="display px-1 text-[13px] font-bold">Plan detail</h2>
     ${active.length ? active.map((i) => {
       /* The day of the cycle is the calendar, counted from the day the plan was
@@ -1063,6 +1075,29 @@ VIEWS['active-plans'] = async () => {
     const plan = active.find((x) => String(x.id) === el.dataset.milestones);
     if (plan) renderMilestonePanel(el, plan);
   });
+  api('/api/slots/history').then((h) => {
+    const box = $('[data-slot-history]');
+    const total = $('[data-slot-total]');
+    if (total && h.slots) total.textContent = `${h.slots.used}/${h.slots.total} used`;
+    if (!box) return;
+    const LAB = {
+      renew: ['Slots renewed', 'text-green'],
+      auto_reinvest: ['Auto-reinvest used a slot', 'text-blue'],
+      admin: ['Operator update', 'text-muted']
+    };
+    const rows = (h.events || []).map((e) => {
+      const pair = LAB[e.kind] || [e.kind, 'text-muted'];
+      return `<div class="flex flex-wrap items-start justify-between gap-2 py-2 text-[11.5px]">
+        <div class="min-w-0"><b>${esc(pair[0])}</b><div class="text-[10.5px] text-muted">${esc(e.note || '')}</div></div>
+        <div class="text-right shrink-0"><div class="${pair[1]} font-semibold numeric">${Number(e.used_after) || 0}/${Number(e.slots_total) || 0}</div><div class="text-[10px] text-muted">${dateShort(e.created_at)}</div></div>
+      </div>`;
+    }).join('');
+    box.innerHTML = rows || '<div class="py-2 text-[11.5px] text-muted">No slot activity yet — a deposit renews your slots, and a matured plan that auto-reinvests uses one.</div>';
+  }).catch(() => {
+    const box = $('[data-slot-history]');
+    if (box) box.innerHTML = '<div class="py-2 text-[11.5px] text-muted">Slot history is unavailable right now.</div>';
+  });
+
   renderLedgerCard($('#ap-ledger'), { days: 30 }).catch((err) => {
     const el = $('#ap-ledger');
     if (el) el.innerHTML = `<div class="card p-4 text-[11.5px] text-muted">The revenue ledger is unavailable right now — ${esc(err.message)}</div>`;

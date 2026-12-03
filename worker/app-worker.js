@@ -553,6 +553,11 @@ async function settleMatured(env, userId = null) {
           note: `Auto-reinvest \u2014 ${planName} #${inv.id} principal redeployed`
         });
         await env.DB.prepare("UPDATE investments SET reinvested = 1 WHERE id = ?").bind(inv.id).run();
+        await logSlotEvent(env, inv.user_id, "auto_reinvest", {
+          slotsTotal: slots,
+          usedAfter: used + 1,
+          note: `${planName} #${inv.id} matured and rolled $${money(inv.principal).toFixed(2)} into a new cycle`
+        });
         await env.DB.prepare(
           `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
            VALUES (?, 'Auto-reinvest started', ?, 'info', '/active-plans', 'View active plans')`
@@ -656,6 +661,35 @@ async function payoutPoolReport(env, limit = 30) {
     }
   };
 }
+var slotAuditReady = false;
+async function ensureSlotAudit(env) {
+  if (slotAuditReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS slot_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         kind TEXT NOT NULL,
+         slots_total INTEGER NOT NULL DEFAULT 0,
+         used_after INTEGER NOT NULL DEFAULT 0,
+         note TEXT,
+         created_at TEXT NOT NULL DEFAULT (datetime('now')))`
+    ).run();
+  } catch (_) {
+  }
+  slotAuditReady = true;
+}
+__name(ensureSlotAudit, "ensureSlotAudit");
+async function logSlotEvent(env, userId, kind, { slotsTotal = 0, usedAfter = 0, note = null } = {}) {
+  try {
+    await ensureSlotAudit(env);
+    await env.DB.prepare(
+      `INSERT INTO slot_events (user_id, kind, slots_total, used_after, note) VALUES (?, ?, ?, ?, ?)`
+    ).bind(userId, String(kind).slice(0, 24), Number(slotsTotal) || 0, Number(usedAfter) || 0, note ? String(note).slice(0, 240) : null).run();
+  } catch (_) {
+  }
+}
+__name(logSlotEvent, "logSlotEvent");
 async function slotsState(env, userId) {
   const u = await env.DB.prepare(
     "SELECT tier, reinvest_slots, reinvest_used, reinvest_armed, auto_reinvest FROM users WHERE id = ?"
@@ -687,6 +721,12 @@ async function renewSlots(env, userId, { kind = "deposit", amount = 0, note = nu
     ).bind(userId, kind, money(amount), note),
     env.DB.prepare(`UPDATE users SET reinvest_used = 0, reinvest_armed = 1 WHERE id = ?`).bind(userId)
   ]);
+  const s2 = await slotsState(env, userId).catch(() => null);
+  await logSlotEvent(env, userId, "renew", {
+    slotsTotal: s2 ? s2.total : 0,
+    usedAfter: 0,
+    note: note || `${kind === "deposit" ? "Deposit" : kind === "admin" ? "Admin top-up" : "Transfer"} renewed the slots${amount ? ` ($${money(amount).toFixed(2)})` : ""}`
+  });
 }
 async function canActivate(env, userId) {
   const s2 = await slotsState(env, userId);
@@ -15383,6 +15423,14 @@ async function tgSupportCallback(env, { chatId, from = {}, data, callbackId }) {
     const m = menuOut();
     return { toast: "Menu", messages: [m] };
   }
+  if (d === "g:next") {
+    const step = await guideTurn(env, thread, { text: "next", attachment: null }).catch(() => null);
+    if (step && step.meta && step.meta.flow) {
+      const out = guideOut(siteUrl2, step.meta);
+      return { toast: `Step ${step.meta.step}`, messages: [out] };
+    }
+    return { toast: "No walkthrough running", messages: [menuOut()] };
+  }
   if (d === "g:stop") {
     await guideTurn(env, thread, { text: "stop", attachment: null }).catch(() => null);
     return {
@@ -15615,6 +15663,75 @@ async function handleTelegramUpdate(env, update = {}) {
   const fromUser = msg2.from || {};
   const username = fromUser.username ? String(fromUser.username) : null;
   const text = String(msg2.text || "").trim();
+
+  /* a screenshot is a guide request: store it, then answer with the exact step
+     for that screen and a link that opens the page with the circle on it */
+  const shot = (Array.isArray(msg2.photo) && msg2.photo.length)
+    ? msg2.photo[msg2.photo.length - 1]
+    : (msg2.document && /^image\//i.test(String(msg2.document.mime_type || "")) ? msg2.document : null);
+  if (shot) {
+    await ensureTgSupport(env).catch(() => {
+    });
+    const { thread, user: shotUser } = await threadFor(env, chatId, fromUser).catch(() => ({ thread: null, user: null }));
+    let saved = null;
+    try {
+      const info = await tgCall(env, "getFile", { file_id: shot.file_id });
+      const filePath = info && info.ok && info.result && info.result.file_path;
+      const token = botToken(env).token;
+      if (filePath && token && thread) {
+        const res = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+        if (res.ok) {
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let bin = "";
+          for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+          saved = await saveAttachment(env, {
+            threadId: thread.id,
+            userId: shotUser && shotUser.id,
+            role: "user",
+            mime: shot.mime_type || "image/jpeg",
+            filename: String(filePath).split("/").pop() || "screenshot.jpg",
+            data: btoa(bin)
+          }).catch(() => null);
+        }
+      }
+    } catch (_) {
+    }
+    const caption = String(msg2.caption || "").trim();
+    const guided = thread
+      ? await guideTurn(env, thread, {
+          text: caption,
+          attachment: saved ? { id: saved.id, mime: saved.mime } : null,
+          page: "",
+          anchor: null,
+          found: false
+        }).catch(() => null)
+      : null;
+    if (guided && guided.meta && guided.meta.flow) {
+      const meta = guided.meta;
+      const out = guideOut(await site(env), meta);
+      const stepLabel = meta.step && meta.step.label ? meta.step.label : "the highlighted control";
+      out.text = `${out.text}
+
+\u{1F4F1} <i>I have your screenshot. Open the page below and the app draws the circle around <b>${esc3(stepLabel)}</b> on that same screen \u2014 tap it, then send me the next screenshot or say \u201Cnext\u201D.</i>`;
+      if (saved) {
+        out.keyboard = [
+          ...(out.keyboard || []),
+          [{ text: "\u23ED Next step", callback_data: "g:next" }, { text: "\u{1F4CB} Menu", callback_data: "m:menu" }]
+        ];
+      } else {
+        out.keyboard = [...(out.keyboard || []), [{ text: "\u{1F4CB} Menu", callback_data: "m:menu" }]];
+      }
+      await sendTgMessage(env, chatId, out).catch(() => null);
+      return { ok: true, handled: "screenshot_guide", flow: meta.flow, step: meta.step && meta.step.id };
+    }
+    /* no walkthrough is running: ask which task the screenshot belongs to */
+    const ask = menuOut();
+    ask.text = `\u{1F5BC} <b>I have your screenshot</b>
+
+Tell me which task it is for and I will circle the exact control on that screen, step by step.`;
+    await sendTgMessage(env, chatId, ask).catch(() => null);
+    return { ok: true, handled: "screenshot_no_flow", saved: !!(saved && saved.id) };
+  }
   const base = await site2(env);
   const send2 = /* @__PURE__ */ __name(async (body, extra = {}) => {
     const out = await tgCall(env, "sendMessage", {
@@ -20095,6 +20212,17 @@ async function api(request, env, url) {
     await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
     return json3({ ok: true, message: "Profile updated." });
   }
+  if (path === "/api/slots/history" && method === "GET") {
+    const { user: su, error: se } = await requireUser(request, env);
+    if (se) return se;
+    await ensureSlotAudit(env).catch(() => {
+    });
+    const { results } = await env.DB.prepare(
+      "SELECT id, kind, slots_total, used_after, note, created_at FROM slot_events WHERE user_id = ? ORDER BY id DESC LIMIT 40"
+    ).bind(su.id).all().catch(() => ({ results: [] }));
+    const slots = await slotsState(env, su.id).catch(() => null);
+    return json3({ ok: true, events: results || [], slots });
+  }
   if (path === "/api/prefs" && method === "POST") {
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
@@ -22125,6 +22253,11 @@ ${reply.body}` };
         await env.DB.prepare(
           `UPDATE users SET reinvest_slots = ?${resetUsed ? ", reinvest_used = 0" : ""}, reinvest_armed = 1 WHERE id = ?`
         ).bind(total, targetId).run();
+        await logSlotEvent(env, targetId, "admin", {
+          slotsTotal: total,
+          usedAfter: resetUsed ? 0 : Number(target.reinvest_used) || 0,
+          note: `Operator set the allowance to ${total}${resetUsed ? " and reset the usage" : ""}`
+        });
         await notify(env, targetId, {
           title: "Reinvestment slots updated",
           body: `Your account now has ${total} reinvestment slot${total === 1 ? "" : "s"}.`,
@@ -23887,6 +24020,21 @@ var worker = {
         await beat(env, "telegram_news_desk", { ok: false, detail: { error: String(e && e.message || e).slice(0, 300) } });
       }
       return;
+    }
+    /* keep the support bot's webhook pointed at this deployment. Telegram
+       silently stops delivering after a domain or route change, which makes the
+       bot look dead — re-register at most once every six hours. */
+    if (hourly || daily) {
+      try {
+        const last = Number(await st3(env, "tg_webhook_at", "0")) || 0;
+        if (Date.now() - last > 6 * 3600 * 1000) {
+          const reg = await registerWebhook(env);
+          if (reg.ok) await set(env, "tg_webhook_at", String(Date.now()));
+          await beat(env, "telegram_webhook", { ok: !!reg.ok, detail: { url: reg.url || null, error: reg.error || null } });
+        }
+      } catch (e) {
+        await beat(env, "telegram_webhook", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+      }
     }
     if (hourly || daily) {
       try {

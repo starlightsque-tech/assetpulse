@@ -134,3 +134,29 @@ published manifest carries the new sha256.
 same number), `tierLimits()` returns `slots` so the upgrade page prints it on each
 tier card, and the admin reinvest-slots tool can lower but never exceed the tier
 allowance. Dashboard and Settings show "Your <tier> tier includes N slots".
+
+## 2026-12-03 — Telegram support: screenshots, self-healing webhook; slot audit
+
+**Telegram.** `handleTelegramUpdate` now accepts a **photo or image document**:
+it downloads the file with `getFile`, stores it as a `chat_attachments` row, runs
+the same `guideTurn()` engine the in-app Emran uses, and answers with the exact
+step for that screen (`guideOut`), the “Open <page>” button and **Next step /
+Menu** inline buttons (`g:next` was added to the callback handler). With no
+walkthrough running it asks which task the screenshot is for. Text questions keep
+going through `tgSupportTurn` (knowledge + rules + flows).
+
+The webhook is now **re-registered automatically** by the hourly/daily cron (at
+most every 6 h) — Telegram stops delivering silently when the route or domain
+changes, which is what makes a bot look dead.
+
+Platform limit, stated plainly: a Worker has no raster library, so the circle
+cannot be burned into the JPEG itself. The bot sends the real screenshot back as
+context and the app draws the circle on that same screen via the Open button —
+the same highlight Emran uses.
+
+**Slot audit.** New `slot_events` table (user, kind, slots_total, used_after,
+note, created_at) written by `renewSlots()` (deposit/transfer/admin top-up
+renews), the auto-reinvest branch of `settleMatured()` (a slot consumed) and the
+admin slot tool. `GET /api/slots/history` returns the last 40 events plus the
+current allowance, rendered as a **Reinvestment slot history** card on
+`/active-plans` with `used/total` and the date of each entry.
