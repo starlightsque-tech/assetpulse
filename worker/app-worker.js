@@ -9888,7 +9888,7 @@ async function featureAdminRoutes(ctx) {
       });
       return json4({ ok: true, message: "Deposit declined and the user was notified." });
     }
-    const price = Number(dep.price) || 0;
+    let price = Number(dep.price) || 0;
     const amountRow = Number(dep.amount) || 0;
     const usdRow = Number(dep.usd_value) || 0;
     /* the USD value is what the investor entered; older rows only carry
@@ -9897,14 +9897,26 @@ async function featureAdminRoutes(ctx) {
       ? money2(amountRow * price)
       : money2(usdRow || amountRow || (price > 0 ? amountRow * price : 0));
     let creditAsset = String(dep.asset || "USDT").toUpperCase();
+    /* the row may carry no coin amount and no price (older deposits store only
+       the USD value) — use the live market price so 199.97 USD becomes
+       0.002083 BTC, never 199.97 BTC */
+    let px = price;
+    if (!(px > 0) && creditAsset !== "USDT") {
+      try {
+        const market = await prices(env);
+        px = Number(market && market[creditAsset]) || 0;
+      } catch (_) {
+      }
+    }
     let creditUnits = amountRow > 0
       ? amountRow
-      : (price > 0 ? +(usd3 / price).toFixed(8) : usd3);
+      : (px > 0 ? +(usd3 / px).toFixed(8) : (creditAsset === "USDT" ? usd3 : 0));
     if (!(creditUnits > 0) && usd3 > 0) {
-      /* no coin amount on the record: credit the USD value as USDT */
+      /* still no price for that coin: credit the USD value as USDT */
       creditAsset = "USDT";
       creditUnits = usd3;
     }
+    if (px > 0 && !(price > 0)) price = px;
     const noteText = depositNoteText(dep, usd3);
     const alreadyCredited = !!dep.credited_at || await depositAlreadyCredited(env, dep, usd3);
     if ((action === "credit" || action === "force-credit") && dep.status !== "approved") {
@@ -9959,7 +9971,7 @@ async function featureAdminRoutes(ctx) {
            every later read (history, support, admin) agrees with the balance */
         if (!(amountRow > 0)) {
           await env.DB.prepare("UPDATE deposits SET amount = ?, usd_value = ?, price = ? WHERE id = ?")
-            .bind(creditUnits, usd3, price, id).run().catch(() => {
+            .bind(creditUnits, usd3, px > 0 ? px : price, id).run().catch(() => {
             });
         }
       } catch (err) {
