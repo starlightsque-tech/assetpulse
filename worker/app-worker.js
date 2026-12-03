@@ -19561,6 +19561,14 @@ async function api(request, env, url) {
         url: storeUrl,
         name: await setting3(env, "app_store_name", "Aptoide")
       },
+      /* the Android package itself: set app_apk_url to the hosted .apk (or
+         upload one to /download/assetpulse-latest.apk) and every Install
+         button downloads and installs that file directly */
+      apk: {
+        url: String(await setting3(env, "app_apk_url", "/download/assetpulse-latest.apk") || "").trim(),
+        name: String(await setting3(env, "app_apk_name", "Assetpulse.apk") || "Assetpulse.apk").trim(),
+        version: String(await setting3(env, "app_apk_version", "") || "").trim()
+      },
       tawk: {
         property: await setting3(env, "tawk_property", ""),
         visible: await setting3(env, "tawk_visible", "1") !== "0",
@@ -22803,6 +22811,9 @@ ${reply.body}` };
         "company_founded",
         "app_store_url",
         "app_store_name",
+        "app_apk_url",
+        "app_apk_name",
+        "app_apk_version",
         "reversal_fee_pct",
         "reversal_agent_url",
         "button_links",

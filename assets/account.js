@@ -3455,7 +3455,7 @@ ADMIN_TABS.email = async (panel) => {
 };
 
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
-  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
+  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
   const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
   panel.innerHTML = `<div class="card p-4">
     <h2 class="display text-[13.5px] font-bold">Application settings</h2>

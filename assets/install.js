@@ -22,7 +22,13 @@
   window.__apInstallBooted = true;
 
   var BANNER_ID = 'ap-install-banner';
+  /* the Android package + the store fallback, both from /api/public-config so
+     an operator can point them at a new build without a code change */
   var APK = '/download/assetpulse-latest.apk';
+  var APK_NAME = 'Assetpulse.apk';
+  var STORE_URL = '';
+  var STORE_NAME = 'the store';
+  var APK_READY = null;      // null = not probed, true = real package, false = missing
   var DISMISS_KEY = 'ap_install_banner_dismissed_at';
   var STARTED_KEY = 'ap_install_started_at';
   var INSTALLED_KEY = 'ap_app_installed_at';
@@ -74,6 +80,78 @@
   }
 
   function isAndroid() { return /Android/i.test(navigator.userAgent || ''); }
+
+  /* ---------------------------------------------------------- apk config */
+
+  function loadConfig() {
+    try {
+      return fetch('/api/public-config', { credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) { return r.json(); })
+        .then(function (c) {
+          var apk = (c && c.apk) || {};
+          if (apk.url) APK = String(apk.url);
+          if (apk.name) APK_NAME = String(apk.name);
+          var store = (c && c.store) || {};
+          if (store.url) { STORE_URL = String(store.url); STORE_NAME = String(store.name || 'the store'); }
+          return probeApk();
+        })
+        .catch(function () { return probeApk(); });
+    } catch (_) { return Promise.resolve(false); }
+  }
+
+  /* A missing file used to be served as the app's HTML page, so the "download"
+     opened a web page instead of installing anything. Probe once and only offer
+     the APK when it really is a package. */
+  function probeApk() {
+    if (APK_READY !== null) return Promise.resolve(APK_READY);
+    if (!APK) { APK_READY = false; return Promise.resolve(false); }
+    return fetch(APK, { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) return false;
+        var ct = String(r.headers.get('content-type') || '').toLowerCase();
+        var len = Number(r.headers.get('content-length') || 0);
+        if (/android|apk|octet-stream|zip/.test(ct)) return true;
+        if (len > 400 * 1024) return true;
+        return false;
+      })
+      .catch(function () {
+        /* a cross-origin host may refuse HEAD — trust the operator's URL */
+        return /^https?:\/\//i.test(APK) && APK.indexOf(location.origin) !== 0;
+      })
+      .then(function (ok) { APK_READY = !!ok; return APK_READY; });
+  }
+
+  function startApkDownload() {
+    var a = document.createElement('a');
+    a.href = APK;
+    a.download = APK_NAME;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  /* explain what the phone is about to do, so nobody is surprised by the
+     "install unknown apps" prompt */
+  function apkSheet() {
+    var box = document.createElement('div');
+    box.setAttribute('data-ap-install-help', '');
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:grid;place-items:center;background:rgba(15,23,42,.55);padding:16px';
+    box.innerHTML =
+      '<div style="width:100%;max-width:420px;background:#fff;border-radius:16px;padding:20px">' +
+        '<div style="font:700 15px/1.3 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#0f172a">Installing Assetpulse</div>' +
+        '<p style="margin:8px 0 0;font:400 11.5px/1.6 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;color:#64748b">' +
+          'Your phone is downloading <b>' + APK_NAME + '</b>. When it finishes, open the file and tap <b>Install</b>. ' +
+          'If Android asks, allow installs from this browser — that permission is only for this one file.' +
+        '</p>' +
+        '<button type="button" data-again style="display:block;width:100%;margin-top:14px;background:#1b2330;color:#fff;border:0;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;cursor:pointer">Download again</button>' +
+        '<button type="button" data-x style="display:block;width:100%;margin-top:8px;background:transparent;border:0;color:#64748b;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:11px;cursor:pointer">Close</button>' +
+      '</div>';
+    document.body.appendChild(box);
+    box.querySelector('[data-x]').onclick = function () { box.remove(); };
+    box.querySelector('[data-again]').onclick = function () { startApkDownload(); };
+    box.onclick = function (e) { if (e.target === box) box.remove(); };
+  }
   function isIOS() { return /iPhone|iPad|iPod/i.test(navigator.userAgent || ''); }
 
   /* -------------------------------------------------------------- banners */
@@ -116,9 +194,17 @@
       return;
     }
 
-    /* No native prompt yet (Safari, Firefox, some in-app browsers). On Android
-       the APK is the only way to a home-screen icon, so offer it behind a
-       clear second tap instead of starting a download nobody asked for. */
+    /* No native prompt (Safari, Firefox, some in-app browsers). On Android the
+       package is the way to a home-screen icon: download the real APK when it
+       is hosted, otherwise send the visitor to the store listing. */
+    if (isAndroid()) {
+      probeApk().then(function (ready) {
+        if (ready) { startApkDownload(); apkSheet(); }
+        else if (STORE_URL) window.open(STORE_URL, '_blank', 'noopener');
+        else instructions();
+      });
+      return;
+    }
     instructions();
   };
 
@@ -141,7 +227,11 @@
               ? 'This browser cannot add Assetpulse to the home screen directly. Open the page in <b>Chrome</b> and tap the install icon in the address bar, or install the Android package below.'
               : 'Use the install icon in your browser’s address bar to add Assetpulse to your device.') +
         '</p>' +
-        (isAndroid() ? '<a href="' + APK + '" download style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Install the Android app (.apk)</a>' : '') +
+        (isAndroid() && APK_READY !== false
+          ? '<a href="' + APK + '" download="' + APK_NAME + '" data-apk style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Install the Android app (.apk)</a>'
+          : (isAndroid() && STORE_URL
+            ? '<a href="' + STORE_URL + '" target="_blank" rel="noopener" style="display:block;margin-top:14px;background:#1b2330;color:#fff;border-radius:12px;padding:11px;text-align:center;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;text-decoration:none">Get it from ' + STORE_NAME + '</a>'
+            : '')) +
         '<button type="button" data-x style="display:block;width:100%;margin-top:8px;background:transparent;border:0;color:#64748b;font:600 12px/1 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;padding:11px;cursor:pointer">Close</button>' +
       '</div>';
     document.body.appendChild(box);
@@ -234,6 +324,7 @@
   });
 
   function boot() {
+    loadConfig();
     crossCheckInstalled().then(function (installed) {
       if (installed) { dropBanners(); return; }
       /* give beforeinstallprompt a moment to arrive, then decide */
