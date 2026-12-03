@@ -77,7 +77,14 @@
 
   <div class="ap-charts">
     <div class="ap-card"><div class="ap-k">My balance over time</div><canvas data-line height="150"></canvas></div>
-    <div class="ap-card"><div class="ap-k">My asset allocation</div><canvas data-donut height="150"></canvas></div>
+    <div class="ap-card">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+        <div class="ap-k">My asset allocation</div>
+        <div class="numeric" style="font-size:12px;font-weight:800" data-alloc-total>—</div>
+      </div>
+      <canvas data-donut height="150"></canvas>
+      <div data-alloc-rows style="margin-top:6px"></div>
+    </div>
   </div>
   <div style="height:20px"></div>
 </div>
@@ -87,7 +94,7 @@
   <div data-detail style="margin-top:10px;font-size:12px"></div>
 </div></div>
 
-<script src="/assets/portal.js?v=8" defer></script>
+<script src="/assets/portal.js?v=9" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" async onload="window.dispatchEvent(new Event('ap-chart-ready'))"></script>
 </body>
 </html>

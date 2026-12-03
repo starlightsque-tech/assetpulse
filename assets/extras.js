@@ -1718,7 +1718,7 @@ export const EXTRA_ADMIN_TABS = {
        drafts never count */
     const pending = Number(res.pending_count) || deposits.filter((d) => ['processing', 'pending'].includes(String(d.status))).length;
     panel.innerHTML = `<div class="card p-4"><div class="flex items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Deposits</h2>
-      <span class="flex items-center gap-1.5"><span class="badge-on">${pending} awaiting approval</span><span class="text-[10px] text-muted">${deposits.length} total</span></span></div>
+      <span class="badge-on" title="Only deposits submitted by investors that are still waiting for approval are counted">${pending} awaiting approval</span></div>
       <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Amount</th><th>USD</th><th>Method</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${deposits.map((x) => `<tr>
         <td><b>${esc(x.full_name)}</b><div class="text-[10px] text-muted">${esc(x.email)}</div></td>

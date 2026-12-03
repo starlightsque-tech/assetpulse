@@ -127,6 +127,27 @@
     const vals = keys.map((k) => Math.max(0, Number(assets[k]) || 0));
     const totalAlloc = vals.reduce((a, b) => a + b, 0);
     const host = dctx.parentElement;
+
+    /* the analysis strip under the ring: value, share and a bar per asset */
+    const rowsHost = $('[data-alloc-rows]');
+    const totalHost = $('[data-alloc-total]');
+    if (totalHost) totalHost.textContent = totalAlloc > 0 ? fmt(totalAlloc) : '—';
+    if (rowsHost) {
+      const colours = { USDT: '#1a6def', BTC: '#f0b429', ETH: '#10b981', TRX: '#8b5cf6', BNB: '#ef4444' };
+      rowsHost.innerHTML = totalAlloc > 0
+        ? keys.map((k, i) => {
+            const share = totalAlloc ? (vals[i] / totalAlloc) * 100 : 0;
+            return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
+              <span style="width:8px;height:8px;border-radius:99px;background:${colours[k] || '#94a3b8'};flex:none"></span>
+              <b style="width:42px">${esc(k)}</b>
+              <span style="flex:1;height:5px;border-radius:99px;background:#eef2f8;overflow:hidden"><span style="display:block;height:100%;width:${share.toFixed(1)}%;background:${colours[k] || '#94a3b8'}"></span></span>
+              <span class="numeric" style="width:52px;text-align:right;color:#374151">${fmt(vals[i])}</span>
+              <span class="numeric" style="width:36px;text-align:right;color:#6b7280">${share.toFixed(1)}%</span>
+            </div>`;
+          }).join('')
+        : '<div style="font-size:10.5px;color:#6b7280;padding-top:4px">No crypto balance yet — the analysis appears when an approved deposit is credited.</div>';
+    }
+
     if (!(totalAlloc > 0)) {
       dctx.style.display = 'none';
       allocationNote(host);
