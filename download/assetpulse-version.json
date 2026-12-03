@@ -1,9 +1,9 @@
 {
-  "versionCode": 202612035,
-  "versionName": "1.2.1",
+  "versionCode": 202612036,
+  "versionName": "1.2.2",
   "url": "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk",
   "size": 608332,
-  "sha256": "74b1f6f5814c9a9dcad6382c4bf36c44ae1b716b51e6d5b8e2595f77479a1c95",
-  "published_at": "2026-12-03T14:46:47Z",
-  "notes": "Install buttons fixed, update prompt retries when offline, latest version in the banner."
+  "sha256": "003cfa0a833ff1649f00cc66ad5547187e7678730a22cf4a5af3f6b41768d5ca",
+  "published_at": "2026-12-03T14:50:32Z",
+  "notes": "One-tap Update now installs the new build automatically."
 }

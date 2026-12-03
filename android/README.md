@@ -7,9 +7,9 @@ page, fix and deploy of the web app shows up in the app immediately.
 | Field | Value |
 |---|---|
 | Package | `com.assetpulse.app` |
-| Version | 1.2.1 (versionCode `202612035`) |
+| Version | 1.2.2 (versionCode `202612036`) |
 | Min / target SDK | 23 / 34 |
-| Permissions | `INTERNET` only |
+| Permissions | `INTERNET`, `REQUEST_INSTALL_PACKAGES` |
 | Served at | `/download/assetpulse-latest.apk` |
 | Update manifest | `/download/assetpulse-version.json` |
 | Signing key | `android/keys/assetpulse-release.keystore` (alias `assetpulse`, store & key password `assetpulse2026`) |
@@ -29,8 +29,16 @@ page, fix and deploy of the web app shows up in the app immediately.
   than the one compiled into the running app, it shows an "Update available"
   dialog with the version, notes and a **Download update** button. The download
   goes through Android's DownloadManager into `Downloads/Assetpulse-<version>.apk`
-  with a completion notification; tapping that notification installs it. "Later"
-  remembers the skipped code so it is not asked again for that version.
+  with a completion notification. **Update now** is one tap: the download starts,
+  a broadcast receiver waits for it, and when it lands the app opens Android's
+  installer itself (APK handed over through a small `ApkProvider`, the
+  framework-only equivalent of androidx FileProvider) — no notification tapping.
+  If Android has not allowed installs from Assetpulse yet, the app sends the
+  operator to that one setting, then the next tap installs. "Later" remembers the
+  skipped code so it is not asked again for that version.
+- The user agent ends with `AssetpulseApp/<versionName> (<versionCode>)`, so the
+  site can show the running build (Admin → Settings prints it next to the live
+  package line and can compare it with the published one).
 - The install banner on the website shows the published version
   (`Latest version 1.2.1`, from `/download/assetpulse-version.json`) before the
   visitor taps Install.

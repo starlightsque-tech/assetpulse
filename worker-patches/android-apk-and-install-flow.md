@@ -106,3 +106,22 @@ launch with no signal no longer silences the prompt for six hours.
 
 Version 1.2.0 → **1.2.1**, versionCode `202612034` → `202612035`, same key; the
 published manifest carries the new sha256.
+
+## 2026-12-03 — 1.2.2: one-tap "Update now"
+
+- The update dialog's positive button is now **Update now**: it enqueues the APK
+  in DownloadManager to the app's external files dir and a context-registered
+  `ACTION_DOWNLOAD_COMPLETE` receiver opens the system installer as soon as the
+  file lands. The APK is shared through a tiny `ApkProvider`
+  (`content://com.assetpulse.app.apkprovider/…`, `grantUriPermissions`,
+  not exported) because `file://` throws on API 24+ and AndroidX FileProvider is
+  not linked.
+- `REQUEST_INSTALL_PACKAGES` declared. If the user has not allowed installs from
+  Assetpulse, `canRequestPackageInstalls()` fails and the app opens
+  `ACTION_MANAGE_UNKNOWN_APP_SOURCES` for its own package instead of failing
+  silently.
+- The user agent now carries the version code (`AssetpulseApp/1.2.2 (202612036)`),
+  so Admin → Settings shows *This device: Assetpulse app v1.2.2 (202612036)* and a
+  **Check for updates** button that compares it with the published manifest.
+- Version 1.2.1 → **1.2.2**, versionCode `202612035` → `202612036`; sha256
+  `003cfa0a833ff164…` identical in the file, the manifest and the CDN copy.

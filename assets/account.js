@@ -3489,15 +3489,31 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <button class="btn btn-dark mt-4" data-save>Save settings</button>
   </div>`;
-  /* the operator can see exactly which package is live without leaving the tab */
+  /* the operator can see exactly which package is live, and which build the
+     device running this page has installed (the app puts its version in the UA) */
   const apkLive = panel.querySelector('[data-apk-live]');
   if (apkLive) {
+    const deviceVersion = () => {
+      const ua = navigator.userAgent || '';
+      const m = /AssetpulseApp\/([^\s()]+)(?:\s*\((\d+)\))?/.exec(ua);
+      return m ? { name: m[1], code: Number(m[2] || 0) } : null;
+    };
+    const readLive = async () => {
+      const r = await fetch('/download/assetpulse-version.json?t=' + Date.now(), { cache: 'no-store' });
+      const m = await r.json();
+      if (!m || !m.versionName) throw new Error('no version in the manifest');
+      return m;
+    };
+    const deviceLine = () => {
+      const dev = deviceVersion();
+      return dev
+        ? `<div class="mt-1" data-apk-device>This device: <b class="text-ink">Assetpulse app v${esc(dev.name)}</b>${dev.code ? ` (${dev.code})` : ''}</div>`
+        : '<div class="mt-1" data-apk-device>This page is running in a browser — the installed app version is only readable inside the app.</div>';
+    };
     const paintApk = async () => {
       apkLive.innerHTML = 'Reading <b>/download/assetpulse-version.json</b>…';
       try {
-        const r = await fetch('/download/assetpulse-version.json?t=' + Date.now(), { cache: 'no-store' });
-        const m = await r.json();
-        if (!m || !m.versionName) throw new Error('no version in the manifest');
+        const m = await readLive();
         const when = m.published_at ? new Date(m.published_at) : null;
         const stamp = when && !isNaN(when.getTime())
           ? when.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' UTC'
@@ -3506,9 +3522,31 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
         apkLive.innerHTML = `<span class="text-ink font-semibold">Live package: v${esc(m.versionName)}</span> ` +
           `(${esc(String(m.versionCode || ''))}) · built ${esc(stamp)} · ${kb} KB · ` +
           `sha ${esc(String(m.sha256 || '').slice(0, 12))}… ` +
-          `<button type="button" class="text-blue font-semibold" data-apk-recheck style="background:none;border:0;padding:0;cursor:pointer">Refresh</button>`;
+          `<button type="button" class="text-blue font-semibold" data-apk-recheck style="background:none;border:0;padding:0;cursor:pointer">Refresh</button>` +
+          deviceLine() +
+          `<div class="mt-1"><button type="button" class="btn btn-ghost btn-sm" data-apk-check>Check for updates</button> <span data-apk-result class="text-[10px]"></span></div>`;
         const again = apkLive.querySelector('[data-apk-recheck]');
         if (again) again.onclick = paintApk;
+        const check = apkLive.querySelector('[data-apk-check]');
+        if (check) check.onclick = async () => {
+          const out = apkLive.querySelector('[data-apk-result]');
+          const dev = deviceVersion();
+          check.disabled = true;
+          try {
+            const m = await readLive();
+            if (!dev) {
+              out.innerHTML = 'Run this inside the app to compare versions.';
+            } else if (dev.code && Number(m.versionCode) > dev.code) {
+              out.innerHTML = `<span class="text-[#b26a00] font-semibold">Update available: v${esc(m.versionName)}</span> — the app will offer it on next open.`;
+            } else {
+              out.innerHTML = `<span class="text-green font-semibold">Up to date</span> (v${esc(m.versionName)}).`;
+            }
+          } catch (e) {
+            out.innerHTML = 'Could not read the published version.';
+          } finally {
+            check.disabled = false;
+          }
+        };
       } catch (err) {
         apkLive.innerHTML = `No published package found at <b>/download/assetpulse-version.json</b> — ${esc(err.message || 'read failed')}`;
       }
