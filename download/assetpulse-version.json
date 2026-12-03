@@ -1,0 +1,9 @@
+{
+  "versionCode": 202612032,
+  "versionName": "1.1.0",
+  "url": "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk",
+  "size": 608332,
+  "sha256": "7effe46398dc46a30db7d41886e91b3cb2ea12fd46fbe42979fc7deab635902a",
+  "published_at": "2026-12-03T14:26:15Z",
+  "notes": "Faster start, proper launcher icon and splash screen, in-app update check."
+}

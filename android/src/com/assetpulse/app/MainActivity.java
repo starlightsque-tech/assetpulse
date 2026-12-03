@@ -1,14 +1,23 @@
 package com.assetpulse.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.AlphaAnimation;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -18,22 +27,41 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /**
- * Assetpulse - thin, secure wrapper around the published web app.
- * Loads https://assetpulse-app.pages.dev and keeps the session cookie, file
- * uploads (payment slips, avatars) and back navigation working like a browser.
+ * Assetpulse - thin, secure wrapper around the published web app, with an
+ * in-app update check against the published package.
  */
 public class MainActivity extends Activity {
 
     private static final String START_URL = "https://assetpulse-app.pages.dev/";
+    private static final String UPDATE_MANIFEST =
+            "https://assetpulse-app.pages.dev/download/assetpulse-version.json";
     private static final String[] INTERNAL_HOSTS = {
-        "assetpulse-app.pages.dev", "assetpulse.com", "www.assetpulse.com"
+            "assetpulse-app.pages.dev", "assetpulse.com", "www.assetpulse.com"
     };
 
+    /* keep these in step with android/AndroidManifest.xml */
+    private static final int VERSION_CODE = 202612032;
+    private static final String VERSION_NAME = "1.1.0";
+
+    private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
+
     private WebView web;
+    private ImageView splash;
     private ValueCallback<Uri[]> filePathCallback;
     private static final int FILE_CHOOSER = 1101;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean updateDialogOpen = false;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -43,6 +71,14 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        splash = new ImageView(this);
+        splash.setImageResource(R.drawable.splash_logo);
+        splash.setBackgroundColor(0xFFF6F7F9);
+        splash.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        root.addView(splash, sp);
         setContentView(root);
 
         WebSettings s = web.getSettings();
@@ -56,7 +92,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " AssetpulseApp/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " AssetpulseApp/" + VERSION_NAME);
         if (Build.VERSION.SDK_INT >= 21) {
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         }
@@ -73,6 +109,11 @@ public class MainActivity extends Activity {
             @SuppressWarnings("deprecation")
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return openExternally(Uri.parse(url));
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                hideSplash();
             }
         });
 
@@ -105,6 +146,25 @@ public class MainActivity extends Activity {
         } else {
             web.loadUrl(START_URL);
         }
+        /* never let the splash outlive a slow first paint */
+        ui.postDelayed(new Runnable() {
+            public void run() { hideSplash(); }
+        }, 7000);
+
+        checkForUpdate(false);
+    }
+
+    private void hideSplash() {
+        if (splash == null || splash.getVisibility() != View.VISIBLE) return;
+        AlphaAnimation fade = new AlphaAnimation(1f, 0f);
+        fade.setDuration(260);
+        fade.setFillAfter(true);
+        splash.startAnimation(fade);
+        ui.postDelayed(new Runnable() {
+            public void run() {
+                if (splash != null) splash.setVisibility(View.GONE);
+            }
+        }, 280);
     }
 
     /** Keep the app's own pages inside; open everything else in the browser. */
@@ -131,6 +191,124 @@ public class MainActivity extends Activity {
             return true;
         }
         return false;
+    }
+
+    /* ------------------------------------------------------------ updates */
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences("assetpulse", Context.MODE_PRIVATE);
+    }
+
+    private void checkForUpdate(boolean manual) {
+        long last = prefs().getLong("last_check", 0);
+        if (!manual && System.currentTimeMillis() - last < CHECK_EVERY_MS) return;
+        prefs().edit().putLong("last_check", System.currentTimeMillis()).apply();
+        new Thread(new Runnable() {
+            public void run() {
+                final JSONObject info = fetchManifest();
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (info == null) {
+                            if (manual) Toast.makeText(MainActivity.this,
+                                    "Could not check for updates right now.", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        int code = info.optInt("versionCode", 0);
+                        if (code <= VERSION_CODE) {
+                            if (manual) Toast.makeText(MainActivity.this,
+                                    "Assetpulse is up to date (" + VERSION_NAME + ").", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (!manual && prefs().getInt("skipped", 0) >= code) return;
+                        showUpdateDialog(info, code);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private JSONObject fetchManifest() {
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL(UPDATE_MANIFEST + "?t=" + System.currentTimeMillis());
+            c = (HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("Cache-Control", "no-cache");
+            c.setRequestProperty("Accept", "application/json");
+            if (c.getResponseCode() != 200) return null;
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            r.close();
+            return new JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private void showUpdateDialog(final JSONObject info, final int code) {
+        if (updateDialogOpen || isFinishing()) return;
+        updateDialogOpen = true;
+        final String version = info.optString("versionName", String.valueOf(code));
+        final String notes = info.optString("notes", "");
+        final String url = info.optString("url", "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk");
+        String msg = "A newer Assetpulse is available (version " + version + ").\n\nYou have " + VERSION_NAME + "."
+                + (notes.length() > 0 ? "\n\n" + notes : "")
+                + "\n\nDownload the update, then open the finished download to install it.";
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Update available")
+                .setMessage(msg)
+                .setPositiveButton("Download update", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        updateDialogOpen = false;
+                        downloadUpdate(url, version);
+                    }
+                })
+                .setNegativeButton("Later", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        updateDialogOpen = false;
+                        prefs().edit().putInt("skipped", code).apply();
+                    }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    public void onCancel(DialogInterface d) {
+                        updateDialogOpen = false;
+                    }
+                })
+                .show();
+    }
+
+    private void downloadUpdate(String url, String version) {
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            req.setTitle("Assetpulse " + version);
+            req.setDescription("Downloading the latest Assetpulse app");
+            req.setMimeType("application/vnd.android.package-archive");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
+                    "Assetpulse-" + version + ".apk");
+            dm.enqueue(req);
+            Toast.makeText(this, "Downloading Assetpulse " + version
+                    + ". Open the notification when it finishes to install.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException ignored) {
+                Toast.makeText(this, "Could not start the download.", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkForUpdate(false);
     }
 
     @Override
