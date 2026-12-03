@@ -111,6 +111,14 @@
 
   api('/api/me').then((d) => {
     if (!d.user) return location.replace('/login');
+    const wantType = (new URLSearchParams(location.search).get('type') || '').toLowerCase();
+    if (['deposit','withdraw','invest','profit','bonus','referral','swap','transfer'].includes(wantType)) {
+      state.type = wantType;
+      const tab = document.querySelector('[data-type="' + (wantType === 'transfer' ? 'all' : wantType) + '"]');
+      if (tab) { document.querySelectorAll('[data-type]').forEach((x) => x.classList.remove('on')); tab.classList.add('on'); }
+    }
+    const deep = new URLSearchParams(location.search).get('tx');
+    if (deep) openDetail(deep).catch(() => {});
     load().catch((e) => { $('[data-rows]').innerHTML = '<p style="padding:14px;color:#b42318;font-size:12px">' + esc(e.message) + '</p>'; });
     setInterval(() => { if (!document.hidden) load(true).catch(() => {}); }, 30000);
   }).catch(() => location.replace('/login'));

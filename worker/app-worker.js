@@ -9150,7 +9150,7 @@ async function featureRoutes(ctx) {
   }
   if (path === "/api/withdrawals" && method === "GET") {
     const { results } = await env.DB.prepare(
-      `SELECT id, amount, network, address, status, review_note, created_at, reviewed_at
+      `SELECT id, amount, network, address, status, review_note, created_at, reviewed_at, ledger_id
          FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
     ).bind(user2.id).all();
     return json4({ ok: true, withdrawals: results || [] });
@@ -9590,7 +9590,7 @@ function apInternalId(id) { return "AP-" + String(id).padStart(6, "0"); }
 function sanitizeForUser(row) {
   const amount = Number(row.amount) || 0;
   return {
-    id: apInternalId(row.id),
+    id: (row.src === "D" ? "AP-D" + String(row.id).padStart(6, "0") : apInternalId(row.id)),
     type: apType(row.kind),
     asset: String(row.asset || "USDT").toUpperCase(),
     amount: Math.abs(amount),
@@ -9626,18 +9626,36 @@ async function apUserLedger(env, userId, q) {
   const limit = Math.min(20, Math.max(1, Number(q.limit) || 20));
   const page = Math.max(1, Number(q.page) || 1);
   const offset = (page - 1) * limit;
-  const where = ["user_id = ?"];
-  const args = [userId];
-  if (q.type && q.type !== "all") { where.push("kind ILIKE ?"); args.push("%" + q.type + "%"); }
-  if (q.asset && q.asset !== "all") { where.push("COALESCE(asset,'USDT') = ?"); args.push(String(q.asset).toUpperCase()); }
-  if (q.after) { where.push("created_at >= ?"); args.push(q.after + " 00:00:00"); }
-  if (q.before) { where.push("created_at <= ?"); args.push(q.before + " 23:59:59"); }
-  if (q.q) { where.push("(note ILIKE ? OR CAST(id AS TEXT) = ?)"); args.push("%" + q.q + "%", String(q.q).replace(/\D/g, "")); }
-  const w = where.join(" AND ");
+  const conds = [];
+  const args = [];
+  if (q.type && q.type !== "all") { conds.push("x.kind ILIKE ?"); args.push("%" + q.type + "%"); }
+  if (q.asset && q.asset !== "all") { conds.push("COALESCE(x.asset,'USDT') = ?"); args.push(String(q.asset).toUpperCase()); }
+  if (q.after) { conds.push("x.created_at >= ?"); args.push(q.after + " 00:00:00"); }
+  if (q.before) { conds.push("x.created_at <= ?"); args.push(q.before + " 23:59:59"); }
+  if (q.q) {
+    const raw = String(q.q).trim();
+    const m = raw.match(/^AP-([Dd])?(\d+)$/);
+    if (m) {
+      if (m[1]) { conds.push("x.src = 'D' AND x.id = ?"); args.push(Number(m[2])); }
+      else { conds.push("x.src = 'L' AND x.id = ?"); args.push(Number(m[2])); }
+    } else {
+      conds.push("(x.note ILIKE ? OR CAST(x.id AS TEXT) = ?)");
+      args.push("%" + raw + "%", raw.replace(/\D/g, ""));
+    }
+  }
+  const w = conds.length ? "WHERE " + conds.join(" AND ") : "";
+  /* ledger rows + approved deposits (deposits do not create an amount ledger row) */
+  const union = `(
+      SELECT 'L' AS src, id, kind, asset, amount, note, created_at FROM ledger WHERE user_id = ?
+      UNION ALL
+      SELECT 'D' AS src, id, 'deposit' AS kind, asset, usd_value AS amount,
+             ('Deposit approved · ' || COALESCE(method,'crypto')) AS note, created_at
+        FROM deposits WHERE user_id = ? AND status = 'approved'
+    ) x`;
   const rows = await env.DB.prepare(
-    `SELECT id, kind, asset, amount, note, created_at FROM ledger WHERE ${w} ORDER BY id DESC LIMIT ? OFFSET ?`
-  ).bind(...args, limit, offset).all();
-  const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ledger WHERE ${w}`).bind(...args).first();
+    `SELECT x.* FROM ${union} ${w} ORDER BY x.created_at DESC LIMIT ? OFFSET ?`
+  ).bind(userId, userId, ...args, limit, offset).all();
+  const total = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${union} ${w}`).bind(userId, userId, ...args).first();
   return {
     transactions: (rows.results || []).map(sanitizeForUser),
     page, per_page: limit, total: Number(total && total.n) || 0,
@@ -19717,6 +19735,10 @@ async function api(request, env, url) {
         `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
          VALUES (?, 'Deposit submitted', ?, 'info', '/deposit', 'View deposit status')`
       ).bind(user2.id, `Your $${usd3.toFixed(2)} ${methodLabel} deposit is processing. Our team will review it shortly.`),
+      env.DB.prepare(
+        `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
+         SELECT id, 'New deposit to review', ?, 'warning', '/admin?tab=deposits', 'Review deposit' FROM users WHERE role = 'admin'`
+      ).bind(`${user2.full_name || user2.email} submitted a $${usd3.toFixed(2)} ${methodLabel} deposit.`),
       env.DB.prepare(`UPDATE deposit_drafts SET status = 'completed' WHERE user_id = ? AND status = 'draft'`).bind(user2.id)
     ]);
     return json3({ ok: true, message: `Deposit submitted \u2014 $${usd3.toFixed(2)} is now processing.`, status: "processing", usd: usd3 });
@@ -21026,9 +21048,19 @@ ${reply.body}` };
   if (path.startsWith("/api/portal/transaction/") && method === "GET") {
     const { user: pu3, error: pe3 } = await requireUser(request, env);
     if (pe3) return pe3;
-    const raw = path.split("/").pop().replace(/^AP-/i, "");
-    const rid = Number(String(raw).replace(/\D/g, ""));
-    const row = await env.DB.prepare("SELECT id, kind, asset, amount, note, created_at FROM ledger WHERE id = ? AND user_id = ?").bind(rid, pu3.id).first();
+    const token = path.split("/").pop();
+    const dm = String(token).match(/^AP-([Dd])?(\d+)$/);
+    if (!dm) return bad("Transaction not found.", 404);
+    const rid = Number(dm[2]);
+    let row = null;
+    if (dm[1]) {
+      const dep = await env.DB.prepare(
+        "SELECT id, asset, usd_value, method, created_at FROM deposits WHERE id = ? AND user_id = ? AND status = 'approved'"
+      ).bind(rid, pu3.id).first();
+      if (dep) row = { src: "D", id: dep.id, kind: "deposit", asset: dep.asset, amount: dep.usd_value, note: "Deposit approved · " + (dep.method || "crypto"), created_at: dep.created_at };
+    } else {
+      row = await env.DB.prepare("SELECT 'L' AS src, id, kind, asset, amount, note, created_at FROM ledger WHERE id = ? AND user_id = ?").bind(rid, pu3.id).first();
+    }
     if (!row) return bad("Transaction not found.", 404);
     await apAudit(env, pu3.id, "portal.transaction", String(rid));
     return json3({ ok: true, transaction: sanitizeForUser(row) });
@@ -21967,7 +21999,8 @@ ${reply.body}` };
       }
       sql += " ORDER BY d.id DESC LIMIT 200";
       const { results } = await env.DB.prepare(sql).bind(...args).all();
-      return json3({ ok: true, deposits: results || [] });
+      const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'processing'").first().catch(() => null);
+      return json3({ ok: true, deposits: results || [], pending_count: Number(pend && pend.n) || 0 });
     }
     if (path === "/api/admin/ledger" && method === "POST") {
       const auth2 = await requireAdmin(request, env);
@@ -22459,6 +22492,8 @@ ${reply.body}` };
     }
     if (path === "/api/admin/chat" && method === "GET") {
       await touchSupportPresence(env, auth.user.id);
+      const st = String(url.searchParams.get("status") || "open").toLowerCase();
+      const filt = st === "all" ? "" : "WHERE t.status = ?";
       const { results } = await env.DB.prepare(
         `SELECT t.id, t.case_id, t.case_name, t.status, t.created_at, t.updated_at, t.resolved_at, t.resolved_by,
                 u.username, u.full_name, u.email,
@@ -22467,9 +22502,13 @@ ${reply.body}` };
                 (SELECT body FROM chat_messages m WHERE m.thread_id = t.id ORDER BY id DESC LIMIT 1) AS last_message,
                 (SELECT body FROM chat_messages m WHERE m.thread_id = t.id AND m.role = 'user' ORDER BY id DESC LIMIT 1) AS last_user_message
            FROM chat_threads t JOIN users u ON u.id = t.user_id
-          ORDER BY CASE t.status WHEN 'open' THEN 0 ELSE 1 END, t.updated_at DESC LIMIT 100`
-      ).all();
-      return json3({ ok: true, threads: results || [] });
+          ${filt}
+          ORDER BY t.updated_at DESC LIMIT 100`
+      ).bind(...(st === "all" ? [] : [st])).all();
+      const counts = await env.DB.prepare(
+        `SELECT COUNT(*) FILTER (WHERE status = 'open') AS open, COUNT(*) FILTER (WHERE status != 'open') AS archived FROM chat_threads`
+      ).first().catch(() => null);
+      return json3({ ok: true, threads: results || [], counts: { open: Number(counts && counts.open) || 0, archived: Number(counts && counts.archived) || 0 } });
     }
     if (path === "/api/admin/reversals" && method === "GET") {
       await ensureReversals(env);

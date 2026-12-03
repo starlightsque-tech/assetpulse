@@ -2451,7 +2451,7 @@ export async function withdraw() {
       <span class="badge-live">approved</span>
     </div>
     <p class="mt-1 text-[10.5px] text-[#0f6b4f]">Assets have been sent to your exchange wallet address.</p>
-    <div class="mt-2 flex flex-wrap gap-2"><button class="btn btn-ghost btn-sm" data-wd-details="${x.id}">View withdrawal details</button><button class="btn btn-ghost btn-sm" data-support>Support</button></div>
+    <div class="mt-2 flex flex-wrap gap-2"><button class="btn btn-ghost btn-sm" data-wd-details="${x.id}">View withdrawal details</button><a class="btn btn-ghost btn-sm" href="/portal?tx=AP-${String(x.ledger_id || 0).padStart(6, '0')}">Track in Asset Portal ↗</a><button class="btn btn-ghost btn-sm" data-support>Support</button></div>
     <div id="wd-det-${x.id}" hidden class="mt-2 rounded-lg bg-white/70 p-3 text-[11.5px]">
       <div class="flex justify-between py-0.5"><span class="text-muted">Amount</span><b>${fmtUSD(x.amount)} USDT</b></div>
       <div class="flex justify-between py-0.5"><span class="text-muted">Network</span><b>${esc(x.network || '—')}</b></div>
@@ -2513,7 +2513,7 @@ ${frozen ? verifyCard(ver) : formCard}    <div class="card p-4"><h2 class="displ
       ${rows.length ? rows.slice(0, 20).map((x) => x.status === 'pending' || x.status === 'processing' ? pendingCard(x) : x.status === 'approved' || x.status === 'sent' ? approvedCard(x) : `<div class="rounded-xl border border-warn-line bg-warn-bg p-3">
         <div class="flex items-center justify-between gap-2"><b class="text-[12px] text-[#5b4a17]">${fmtUSD(x.amount)} USDT · declined</b>${badge('declined')}</div>
         <p class="mt-1 text-[11px] text-[#6d5a1d]">Sorry, your withdrawal was declined. ${esc(x.review_note || '')} <b>Try again!</b> Or need help/assistance?</p>
-        <div class="mt-2 flex gap-2"><button class="btn btn-blue btn-sm" data-wd-retry>Try again</button><button class="btn btn-ghost btn-sm" data-support>Support</button></div>
+        <div class="mt-2 flex gap-2"><button class="btn btn-blue btn-sm" data-wd-retry>Try again</button><a class="btn btn-ghost btn-sm" href="/portal?tx=AP-${String(x.ledger_id || 0).padStart(6, '0')}">Track ↗</a><button class="btn btn-ghost btn-sm" data-support>Support</button></div>
       </div>`).join('') : '<p class="py-2 text-[11.5px] text-muted">No withdrawals yet.</p>'}
     </div>
   </div>`);

@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=52';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=30';
 import { renderPortal } from './portal-admin.js?v=28';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=43';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=45';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=29';
 
@@ -580,10 +580,10 @@ VIEWS.deposit = async () => {
       ${recent.length ? `<div class="card p-4">
         <h2 class="display text-[13.5px] font-bold">Recent deposits</h2>
         <div class="mt-2 divide-y divide-line">
-          ${recent.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
-            <div><b>${fmtUSD(x.usd_value || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span></div>
+          ${recent.map((x) => `<a class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]" href="${x.status === 'approved' ? '/portal?tx=AP-D' + String(x.id).padStart(6, '0') : '/portal'}" style="text-decoration:none">
+            <div><b>${fmtUSD(x.usd_value || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span>${x.status === 'approved' ? '<span class="text-blue" style="margin-left:6px">Track ↗</span>' : ''}</div>
             <span class="${x.status === 'approved' ? 'badge-live' : x.status === 'declined' ? 'badge-warn' : 'badge-on'}">${esc(x.status)}</span>
-          </div>`).join('')}
+          </a>`).join('')}
         </div>
       </div>` : ''}`, 1));
 
@@ -897,7 +897,7 @@ VIEWS.invest = async () => {
   view(`<div class="mx-auto max-w-[900px] space-y-3">
     <div class="flex flex-wrap items-center gap-2">
       <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
-      <h1 class="display text-[18px] font-bold">Invest</h1>
+      <h1 class="display text-[18px] font-bold">Invest</h1><a class="btn btn-ghost btn-sm ml-auto" href="/portal?type=invest">Track in Asset Portal ↗</a>
     </div>
     <div id="ap-invest-host"><div class="card p-4"><div class="h-[220px] skeleton"></div></div></div>
     <a class="card flex items-center gap-3 p-3.5" href="/stocks">
@@ -1194,7 +1194,7 @@ VIEWS.convert = async () => {
   if (!d.user) return gate();
   const b = d.balances;
   view(`<div class="mx-auto max-w-[620px] space-y-3">
-    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Convert / Swap</h1></div>
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Convert / Swap</h1><a class="btn btn-ghost btn-sm ml-auto" href="/portal?type=swap">Track in Asset Portal ↗</a></div>
     <div class="card p-4">
       <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
         ${['BTC', 'ETH', 'USDT', 'BNB'].map((a) => `<div class="rounded-xl bg-page p-3"><div class="label-xs">${a}</div><div class="numeric mt-1 text-[12.5px] font-bold">${fmtNum(b.units[a] || 0, a === 'USDT' ? 2 : 6)}</div><div class="text-[10px] text-muted">${fmtUSD((b.units[a] || 0) * (b.prices[a] || 0))}</div></div>`).join('')}
@@ -1232,7 +1232,7 @@ VIEWS.transfer = async () => {
   const b = d.balances;
   const pairs = [['capital', 'wab'], ['wab', 'capital'], ['bonus', 'capital'], ['bonus', 'wab']];
   view(`<div class="mx-auto max-w-[620px] space-y-3">
-    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Transfer</h1></div>
+    <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Transfer</h1><a class="btn btn-ghost btn-sm ml-auto" href="/portal?type=transfer">Track in Asset Portal ↗</a></div>
     <div class="grid grid-cols-3 gap-2">
       <div class="card p-3"><div class="label-xs">Capital</div><div class="numeric mt-1 text-[14px] font-bold">${fmtUSD(b.capital)}</div></div>
       <div class="card p-3"><div class="label-xs">WAB</div><div class="numeric mt-1 text-[14px] font-bold">${fmtUSD(b.wab)}</div></div>
@@ -2165,6 +2165,33 @@ VIEWS.admin = async () => {
   const first = readTab();
   await setTab(tabs.some(([id]) => id === first) ? first : 'overview');
 
+  /* Pending deposits: badge on the Deposits tab + a device notification. */
+  try {
+    const depTab = $('[data-tab="deposits"]');
+    if (depTab) {
+      try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (_) {}
+      const paint = async (first) => {
+        const d = await api('/api/admin/deposits').catch(() => null);
+        if (!d) return;
+        const n = Number(d.pending_count) || 0;
+        let b = depTab.querySelector('[data-dep-badge]');
+        if (n > 0) {
+          if (!b) { b = document.createElement('span'); b.setAttribute('data-dep-badge', '1'); b.style.cssText = 'display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:5px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font:700 10px/17px Inter,sans-serif'; depTab.appendChild(b); }
+          b.textContent = n > 9 ? '9+' : String(n);
+        } else if (b) b.remove();
+        if (!first && window.__apDepCount != null && n > window.__apDepCount) {
+          try { if (window.Notification && Notification.permission === 'granted') new Notification('New deposit submitted', { body: n + ' deposit(s) waiting for review', icon: '/assets/icon-192.png' }); } catch (_) {}
+          toast('New deposit submitted — review it in Deposits.', 'err');
+        }
+        window.__apDepCount = n;
+      };
+      paint(true);
+      clearInterval(window.__apDepTimer);
+      window.__apDepTimer = setInterval(() => { if (!document.hidden) paint(false); }, 30000);
+    }
+  } catch (_) {}
+
+
   /* new user messages must reach the operator without a refresh, on any tab */
   clearInterval(window.__apAdminAlertTimer);
   const checkAdminChat = async () => {
@@ -2461,9 +2488,13 @@ function apPaintBadge(n) {
   b.textContent = n > 9 ? '9+' : String(n);
 }
 
-ADMIN_TABS.chat = async (panel) => {
+let AP_CHAT_VIEW = 'open';
+ADMIN_TABS.chat = async (panel, view = AP_CHAT_VIEW) => {
+  AP_CHAT_VIEW = view;
   panel.innerHTML = '<div class="h-40 skeleton"></div>';
-  const { threads } = await api('/api/admin/chat');
+  const { threads, counts } = await api('/api/admin/chat?status=' + encodeURIComponent(view));
+  const openCount = Number(counts && counts.open) || 0;
+  const archCount = Number(counts && counts.archived) || 0;
   const unread = apUnreadTotal(threads);
   apPaintBadge(unread);
   if (window.__apChatUnread != null && unread > window.__apChatUnread) apBeep();
@@ -2479,6 +2510,10 @@ ADMIN_TABS.chat = async (panel) => {
         <button class="btn btn-dark btn-sm" data-resolve-selected disabled>Resolve Selected (0)</button>
         <button class="btn btn-ghost btn-sm" data-resolve-all ${threads.some((t) => t.status === 'open') ? '' : 'disabled'}>Resolve All Active</button>
       </div>
+    </div>
+    <div class="mt-2 flex gap-1.5" data-chat-tabs>
+      <button class="btn ${view === 'open' ? 'btn-dark' : 'btn-ghost'} btn-sm" data-chat-view="open">Active (${openCount})</button>
+      <button class="btn ${view === 'resolved' ? 'btn-dark' : 'btn-ghost'} btn-sm" data-chat-view="resolved">Archive (${archCount})</button>
     </div>
     <div class="mt-3" data-worker-slot></div>
     <div class="mt-3 space-y-2">
@@ -2496,14 +2531,24 @@ ADMIN_TABS.chat = async (panel) => {
             ${(t.user_msgs || 0) - apSeen(t.id) > 0 ? `<span class="badge-live" style="background:#ef4444;color:#fff">${Math.min(99, (t.user_msgs || 0) - apSeen(t.id))} new</span>` : ''}
             <span class="${t.status === 'open' ? 'badge-live' : 'badge-warn'}">${esc(t.status)}</span>
             <button class="btn btn-ghost btn-sm" data-open="${t.id}">Open</button>
+            ${t.status !== 'open' ? `<button class="btn btn-ghost btn-sm" data-reopen-one="${t.id}">Reopen</button>` : ''}
           </div>
         </div>
         <div class="mt-1 truncate text-[10.5px] text-muted">${esc((t.last_message || '').slice(0, 90))}</div>
         <div class="mt-2 hidden" data-thread="${t.id}"></div>
-      </div>`).join('') : '<p class="text-[12px] text-muted">No support cases yet.</p>'}
+      </div>`).join('') : `<p class="text-[12px] text-muted">${view === 'open' ? 'No active chats — everything is archived.' : 'No archived chats yet.'}</p>`}
     </div>
   </div>`;
 
+  panel.querySelectorAll('[data-chat-view]').forEach((b) => (b.onclick = () => ADMIN_TABS.chat(panel, b.dataset.chatView)));
+  panel.querySelectorAll('[data-reopen-one]').forEach((b) => (b.onclick = async () => {
+    try {
+      const row = threads.find((x) => String(x.id) === String(b.dataset.reopenOne));
+      const r = await api('/api/admin/chat/resolve', { method: 'POST', body: JSON.stringify({ caseId: row.case_id, resolved: false }) });
+      toast(r.message || 'Reopened.');
+      await ADMIN_TABS.chat(panel, 'open');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
   panel.querySelectorAll('[data-open]').forEach((btn) => (btn.onclick = async () => {
     const id = btn.dataset.open;
     try { sessionStorage.setItem('ap_admin_case', id); } catch (_) {}
@@ -2657,6 +2702,8 @@ ADMIN_TABS.chat = async (panel) => {
       };
       host.querySelector(`[data-resolve="${id}"]`).onclick = async () => {
         try {
+          const row = (threads || []).find((x) => String(x.id) === String(id));
+          if (row) apMarkSeen(id, row.user_msgs || 0);
           const r = await api('/api/admin/chat/resolve', { method: 'POST', body: JSON.stringify({ threadId: +id }) });
           toast(r.message || 'Resolved.');
           await ADMIN_TABS.chat(panel);
