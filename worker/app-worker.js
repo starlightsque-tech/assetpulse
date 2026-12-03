@@ -23165,7 +23165,9 @@ ${outBody}`,
 }
 __name(api, "api");
 function u_bool(v) {
-  return v === true || v === 1 || v === "1";
+  if (v === true || v === 1) return true;
+  const t2 = String(v ?? "").trim().toLowerCase();
+  return t2 === "1" || t2 === "true" || t2 === "t" || t2 === "yes" || t2 === "on";
 }
 __name(u_bool, "u_bool");
 var PAGES = {
