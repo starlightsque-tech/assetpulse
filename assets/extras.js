@@ -183,7 +183,7 @@ export async function card() {
             <p class="text-[11.5px] text-muted">For investment payments, ATM withdrawals, crypto payments and online purchases.</p>
             <div class="mt-3">
               <div class="label-xs mb-1">How your card looks</div>
-              <img src="/assets/card/card-base.png" alt="Assetpulse physical card sample" loading="lazy"
+              <img src="/assets/card/card-base.png?v=2" alt="Assetpulse physical card sample" loading="lazy"
                    style="display:block;width:100%;aspect-ratio:560/357;object-fit:cover;border-radius:12px;box-shadow:0 12px 26px -16px rgba(0,0,0,.55)" />
               <div class="mt-1 text-[10px] text-muted">Sample card — your name, card number and expiry date are printed on yours.</div>
             </div>
@@ -292,19 +292,14 @@ function renderCard(c) {
   }
 
   return `<div class="space-y-3">
-    <div class="ap-cardface" style="position:relative;border-radius:16px;overflow:hidden;aspect-ratio:560/357;box-shadow:0 16px 34px -18px rgba(0,0,0,.55);background:#111 url('/assets/card/card-base.png') center/cover no-repeat">
-      <div style="position:absolute;left:6.5%;top:44%;font:600 clamp(13px,4.3vw,22px)/1 'Inter',monospace;letter-spacing:.09em;color:#e9edf4;text-shadow:0 1px 2px rgba(0,0,0,.6)">${esc(c.card_number || '•••• •••• •••• ••••')}</div>
-      <div style="position:absolute;left:6.5%;bottom:13%;font:600 clamp(9px,2.7vw,13px)/1.2 'Inter',sans-serif;letter-spacing:.10em;text-transform:uppercase;color:#e9edf4;text-shadow:0 1px 2px rgba(0,0,0,.6)">${esc(c.card_holder || 'CARD HOLDER')}</div>
-      <div style="position:absolute;left:52%;bottom:18%;text-align:center;color:#cfd6e2">
-        <div style="font:600 clamp(6px,1.9vw,9px)/1 'Inter',sans-serif;letter-spacing:.10em">VALID THRU</div>
-        <div style="font:600 clamp(10px,3vw,15px)/1.3 'Inter',sans-serif;letter-spacing:.06em;text-shadow:0 1px 2px rgba(0,0,0,.6)">${esc(c.card_expiry || '00/00')}</div>
+    <div class="ap-cardface" style="position:relative;border-radius:16px;overflow:hidden;aspect-ratio:560/357;box-shadow:0 16px 34px -18px rgba(0,0,0,.55);background:#111 url('/assets/card/card-live.png?v=2') center/cover no-repeat">
+      <div style="position:absolute;left:7%;top:49.5%;font:600 clamp(12px,4.2vw,23px)/1 'Inter',monospace;letter-spacing:.085em;color:#eef2f8;text-shadow:0 1px 3px rgba(0,0,0,.85)">${esc(c.card_number || '•••• •••• •••• ••••')}</div>
+      <div style="position:absolute;left:7%;bottom:12%;font:600 clamp(9px,2.6vw,13px)/1.2 'Inter',sans-serif;letter-spacing:.10em;text-transform:uppercase;color:#e9edf4;text-shadow:0 1px 3px rgba(0,0,0,.85)">${esc(c.card_holder || 'CARD HOLDER')}</div>
+      <div style="position:absolute;left:53%;bottom:12.5%;text-align:left;color:#cfd6e2">
+        <div style="font:600 clamp(6px,1.8vw,8.5px)/1 'Inter',sans-serif;letter-spacing:.10em;text-shadow:0 1px 2px rgba(0,0,0,.8)">VALID THRU</div>
+        <div style="font:600 clamp(10px,2.9vw,15px)/1.3 'Inter',sans-serif;letter-spacing:.06em;text-shadow:0 1px 3px rgba(0,0,0,.85)">${esc(c.card_expiry || '00/00')}</div>
       </div>
-      <div style="position:absolute;right:6.5%;top:9%;text-align:right;color:#dfe6f1">
-        <div style="font:700 clamp(8px,2.4vw,11px)/1 'Inter',sans-serif;letter-spacing:.16em">ASSETPULSE</div>
-        <div style="font:500 clamp(6px,1.8vw,8.5px)/1.5 'Inter',sans-serif;letter-spacing:.12em;opacity:.75">${esc(String(c.type || 'physical').toUpperCase())} CARD</div>
-      </div>
-      <div style="position:absolute;left:6.5%;top:12%;width:11%;aspect-ratio:1.45/1;border-radius:6px;background:linear-gradient(135deg,#e7c66a,#b98f2e 55%,#f4e2a4);box-shadow:inset 0 1px 1px rgba(255,255,255,.6)"></div>
-      <div style="position:absolute;right:6.5%;bottom:7%;display:flex;align-items:center;gap:6px;font:600 clamp(7px,2vw,9.5px)/1 'Inter',sans-serif;letter-spacing:.10em;color:#9aa4b5">
+      <div style="position:absolute;right:6.5%;bottom:4.5%;display:flex;align-items:center;gap:6px;font:600 clamp(7px,1.9vw,9px)/1 'Inter',sans-serif;letter-spacing:.10em;color:#9aa4b5;text-shadow:0 1px 2px rgba(0,0,0,.8)">
         <span class="pulse-dot"></span>${c.active ? 'ACTIVE' : 'DEACTIVATED'}${c.auto_renew ? ' · AUTO-RENEW' : ''}
       </div>
     </div>
