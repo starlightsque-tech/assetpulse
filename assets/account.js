@@ -2245,7 +2245,7 @@ VIEWS.admin = async () => {
   if (d.user.role !== 'admin') return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Not available</h1><p class="mt-2 text-[12.5px] text-muted">This area is restricted to administrators.</p><a class="btn btn-ghost btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
 
   const tabs = [
-    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'], ['reminders', 'Reminders'],
+    ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'], ['reminders', 'Reminders'], ['bonus', 'Bonus tasks'],
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
@@ -5137,3 +5137,91 @@ ADMIN_TABS.reminders = async (panel) => {
     };
   });
 };
+
+/* --------------------------------------------------------- bonus tasks */
+ADMIN_TABS.bonus = async (panel) => {
+  const draw = async () => {
+    const d = await api('/api/admin/bonus').catch(() => ({ tasks: [] }));
+    panel.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Create a bonus task</h2>
+      <div class="mt-2 grid gap-2 sm:grid-cols-2">
+        <div><label class="field-label">Title</label><input class="field" data-b-title maxlength="120" placeholder="Follow us on X" /></div>
+        <div><label class="field-label">Reward (USD)</label><input class="field numeric" data-b-reward type="number" min="1" step="1" placeholder="10" /></div>
+        <div class="sm:col-span-2"><label class="field-label">What the user must do</label><textarea class="field min-h-[90px]" data-b-instructions placeholder="Steps the user completes before claiming"></textarea></div>
+        <div><label class="field-label">Audience</label><select class="field" data-b-audience><option value="all">All users</option><option value="selected">Selected users</option></select></div>
+        <div><label class="field-label">User IDs (comma separated)</label><input class="field" data-b-users placeholder="e.g. 12, 48" /></div>
+      </div>
+      <button class="btn btn-dark mt-3" data-b-save>Create task + generate code</button></div>
+      <div class="card mt-3 p-4"><h2 class="display text-[13.5px] font-bold">Bonus tasks</h2>
+      <div class="mt-2 divide-y divide-line">${(d.tasks || []).map((t) => `<div class="py-2 text-[11.5px]">
+        <div class="flex flex-wrap items-center justify-between gap-2"><b>#${t.id} ${esc(t.title)}</b>
+          <span class="badge-on numeric">${esc(t.token)}</span></div>
+        <div class="text-[10.5px] text-muted">${fmtUSD(t.reward)} · ${esc(t.audience)} · ${Number(t.assigned)||0} assigned · ${Number(t.claimed)||0} claimed</div>
+        <div class="mt-1 flex flex-wrap gap-1">
+          <button class="btn btn-ghost btn-sm" data-b-copy="${esc(t.token)}">Copy code</button>
+          <button class="btn btn-ghost btn-sm" data-b-new="${t.id}">Generate new code</button>
+        </div></div>`).join('') || '<div class="py-2 text-[11.5px] text-muted">No bonus tasks yet.</div>'}</div></div>`;
+
+    const $ = (x) => panel.querySelector(x);
+    $('[data-b-save]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const ids = ($('[data-b-users]').value || '').split(',').map((x) => Number(x.trim())).filter(Boolean);
+        const r = await api('/api/admin/bonus/save', { method: 'POST', body: JSON.stringify({
+          title: $('[data-b-title]').value, instructions: $('[data-b-instructions]').value,
+          reward: Number($('[data-b-reward]').value), audience: $('[data-b-audience]').value, userIds: ids
+        }) });
+        toast(r.message || 'Task created.');
+        await draw();
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    };
+    panel.querySelectorAll('[data-b-copy]').forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.bCopy); toast('Code copied.'); } catch { toast('Copy failed.', 'err'); } }));
+    panel.querySelectorAll('[data-b-new]').forEach((b) => (b.onclick = async () => {
+      if (!confirm('Generate a new claim code? The old code stops working immediately.')) return;
+      try { const r = await api('/api/admin/bonus/token', { method: 'POST', body: JSON.stringify({ id: +b.dataset.bNew }) }); toast(r.message); await draw(); }
+      catch (err) { toast(err.message, 'err'); }
+    }));
+  };
+  await draw();
+};
+
+/* bonus cards on the investor dashboard */
+async function paintBonusCards() {
+  if (!/^\/(dashboard)?$/.test(location.pathname)) return;
+  const host = document.getElementById('view');
+  if (!host || host.querySelector('[data-bonus-cards]')) return;
+  let d = null;
+  try { d = await api('/api/bonus/tasks'); } catch (_) { return; }
+  if (!d || !(d.tasks || []).length) return;
+  const box = document.createElement('div');
+  box.setAttribute('data-bonus-cards', '1');
+  box.className = 'space-y-3';
+  box.innerHTML = d.tasks.map((t) => `<div class="card p-4" style="border-color:#f0d9a8;background:linear-gradient(180deg,#fffdf6,#fff)">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div class="min-w-0"><div class="display text-[13px] font-bold">${esc(t.title)}</div>
+      <div class="mt-0.5 text-[11px] text-muted">${esc(t.instructions)}</div></div>
+      <span class="${t.status === 'claimed' ? 'badge-live' : 'badge-warn'}">${t.status === 'claimed' ? 'claimed' : fmtUSD(t.reward) + ' reward'}</span>
+    </div>
+    <div class="mt-3 flex flex-wrap gap-2">
+      <button class="btn btn-dark btn-sm" data-b-claim="${t.id}" ${t.status === 'claimed' ? 'disabled' : ''}>Claim rewards</button>
+      <button class="btn btn-ghost btn-sm" data-b-code="${t.id}">Get token code</button>
+    </div></div>`).join('');
+  host.insertBefore(box, host.firstChild.nextSibling || null);
+  box.querySelectorAll('[data-b-claim]').forEach((b) => (b.onclick = async () => {
+    const code = prompt('Paste the claim code you received from support:');
+    if (!code) return;
+    try { const r = await api('/api/bonus/claim', { method: 'POST', body: JSON.stringify({ taskId: +b.dataset.bClaim, code }) }); toast(r.message); VIEWS.dashboard(); }
+    catch (err) { toast(err.message, 'err'); }
+  }));
+  box.querySelectorAll('[data-b-code]').forEach((b) => (b.onclick = async () => {
+    try {
+      const r = await api('/api/bonus/request-code', { method: 'POST', body: JSON.stringify({ taskId: +b.dataset.bCode }) });
+      toast(r.message || 'Our team is verifying your task.');
+      try { if (window.APSupport && window.APSupport.open) window.APSupport.open(); } catch (_) {}
+    } catch (err) { toast(err.message, 'err'); }
+  }));
+}
+if (typeof window !== 'undefined') {
+  const oldDash = VIEWS.dashboard;
+  VIEWS.dashboard = async (...a) => { const r = await oldDash(...a); paintBonusCards().catch(() => {}); return r; };
+}

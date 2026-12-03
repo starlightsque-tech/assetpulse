@@ -210,3 +210,21 @@ current allowance, rendered as a **Reinvestment slot history** card on
   avatar, name, tier and `used/total`, each row with a one-click reminder.
 - Telegram webhook verified live with `getWebhookInfo`: url
   `https://assetpulse-app.pages.dev/api/telegram/webhook`, 0 pending, no last error.
+
+## 2026-12-03 — bonus tasks with claim codes, channel routing, maturity reminders
+
+- Tables `bonus_tasks` (title, instructions, reward, audience, **token**, status) and
+  `bonus_task_users` (assigned/claimed). Admin → **Bonus tasks**: create with
+  audience all/selected/user ids, see the generated code, copy it, and
+  **Generate new code** at any time (`POST /api/admin/bonus/token`) — the previous
+  code stops working.
+- Investor dashboard shows a card per task with **Claim rewards** and
+  **Get token code**. Claim posts the code to `/api/bonus/claim`: a correct code
+  marks the task claimed and credits the reward to the **Bonus** balance with a
+  notification; a wrong code is rejected. **Get token code** calls
+  `/api/bonus/request-code`, which notifies every admin (in-app, "waiting for the
+  claim code" with a link to Bonus tasks) and tells the user support is verifying.
+- `notifyChannels(user, …)`: **Telegram → email → in-app** fallback, honouring a
+  per-user `notify_channel` preference (`auto`/`telegram`/`email`).
+- Maturity settlements now deliver the payout notice on that channel too (in-app
+  record kept once), with a "View active plans" button.

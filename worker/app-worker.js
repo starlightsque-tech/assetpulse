@@ -519,6 +519,15 @@ async function settleMatured(env, userId = null) {
         `Your plan matured. Profit $${money(totalPayout).toFixed(2)} + capital $${money(inv.principal).toFixed(2)} were added to your capital balance.`
       )
     ]);
+    try {
+      const mu = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(inv.user_id).first();
+      if (mu) await notifyChannels(env, mu, {
+        title: `${planName} matured — payout credited`,
+        body: `Your capital $${money(inv.principal).toFixed(2)} and profit $${money(totalPayout).toFixed(2)} were credited to your capital balance.`,
+        action_url: "/active-plans", action_lbl: "View active plans", app: false, kind: "success"
+      });
+    } catch (_) {
+    }
     await deskLedger(env, {
       kind: "investor_return",
       amount: -(money(inv.principal) + money(totalPayout)),
@@ -9896,6 +9905,34 @@ async function depositAlreadyCredited(env, dep, usdValue) {
 }
 __name(depositAlreadyCredited, "depositAlreadyCredited");
 
+/* ---- bonus tasks ---- */
+var bonusReady = false;
+function bonusToken() {
+  const charset = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const b = new Uint8Array(10);
+  crypto.getRandomValues(b);
+  let out = "";
+  for (const x of b) out += charset[x % charset.length];
+  return `${out.slice(0, 5)}-${out.slice(5)}`;
+}
+__name(bonusToken, "bonusToken");
+async function ensureBonus(env) {
+  if (bonusReady) return;
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS bonus_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, instructions TEXT NOT NULL,
+      reward REAL NOT NULL DEFAULT 0, audience TEXT NOT NULL DEFAULT 'all', token TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open', created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS bonus_task_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'assigned', claimed_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
+    await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS bonus_task_user ON bonus_task_users (task_id, user_id)`).run();
+  } catch (_) {
+  }
+  bonusReady = true;
+}
+__name(ensureBonus, "ensureBonus");
+
 /* ---- reminders: segments, copy and channel fallback (telegram → email → app) */
 function reminderSegmentSql(seg) {
   if (seg === "unverified") {
@@ -10330,6 +10367,65 @@ async function featureAdminRoutes(ctx) {
       remaining,
       message: `${Math.max(0, count - remaining) || deleted} declined deposit${(Math.max(0, count - remaining) || deleted) === 1 ? "" : "s"} deleted.`
     });
+  }
+  if (path === "/api/admin/bonus" && method === "GET") {
+    await ensureBonus(env);
+    const { results } = await env.DB.prepare(
+      `SELECT b.*, (SELECT COUNT(*) FROM bonus_task_users x WHERE x.task_id = b.id) AS assigned,
+              (SELECT COUNT(*) FROM bonus_task_users x WHERE x.task_id = b.id AND x.status = 'claimed') AS claimed
+         FROM bonus_tasks b ORDER BY b.id DESC LIMIT 100`
+    ).all().catch(() => ({ results: [] }));
+    return json4({ ok: true, tasks: results || [] });
+  }
+  if (path === "/api/admin/bonus/save" && method === "POST") {
+    await ensureBonus(env);
+    const title = n(body.title, 120);
+    const instructions = n(body.instructions, 2000);
+    const reward = money2(body.reward);
+    const audience = ["all", "selected", "user"].includes(body.audience) ? body.audience : "all";
+    const ids = Array.isArray(body.userIds) ? body.userIds.map(Number).filter(Boolean) : [];
+    if (!title || !instructions) return bad2("Title and instructions are required.");
+    if (!(reward > 0)) return bad2("Enter a reward greater than 0.");
+    const token = bonusToken();
+    const ins = await env.DB.prepare(
+      `INSERT INTO bonus_tasks (title, instructions, reward, audience, token, created_by) VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(title, instructions, reward, audience, token, admin.username || admin.email || "admin").run();
+    const taskId = ins.meta.last_row_id;
+    let targets = [];
+    if (audience === "all") {
+      const { results } = await env.DB.prepare("SELECT id FROM users WHERE role != 'admin' AND status = 'active'").all();
+      targets = (results || []).map((r) => r.id);
+    } else targets = ids;
+    for (const uid of targets) {
+      await env.DB.prepare("INSERT INTO bonus_task_users (task_id, user_id) VALUES (?, ?)").bind(taskId, uid).run().catch(() => {});
+    }
+    if (targets.length) {
+      const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(targets[0]).first();
+      await notifyChannels(env, u, { title: "New bonus task", body: `${title} — ${reward.toFixed(2)} USD reward. Open your dashboard to see what to do.`, action_url: "/dashboard", action_lbl: "View bonus" }).catch(() => {});
+      for (const uid of targets.slice(1)) {
+        await notify(env, uid, { title: "New bonus task", body: `${title} — $${reward.toFixed(2)} reward. Open your dashboard for the instructions.`, kind: "success", action_url: "/dashboard", action_lbl: "View bonus" }).catch(() => {});
+      }
+    }
+    return json4({ ok: true, taskId, token, assigned: targets.length, message: `Bonus task created for ${targets.length} user(s). Token: ${token}` });
+  }
+  if (path === "/api/admin/bonus/token" && method === "POST") {
+    await ensureBonus(env);
+    const id = +body.id;
+    const token = bonusToken();
+    await env.DB.prepare("UPDATE bonus_tasks SET token = ? WHERE id = ?").bind(token, id).run();
+    return json4({ ok: true, token, message: `New claim code for task #${id}: ${token}` });
+  }
+  if (path === "/api/admin/bonus/assign" && method === "POST") {
+    await ensureBonus(env);
+    const id = +body.id;
+    const ids = (Array.isArray(body.userIds) ? body.userIds : []).map(Number).filter(Boolean);
+    for (const uid of ids) {
+      await env.DB.prepare(
+        "INSERT INTO bonus_task_users (task_id, user_id) VALUES (?, ?) ON CONFLICT(task_id, user_id) DO NOTHING"
+      ).bind(id, uid).run().catch(() => {});
+      await notify(env, uid, { title: "New bonus task", body: "A bonus task was assigned to you. Open your dashboard for the instructions.", kind: "success", action_url: "/dashboard", action_lbl: "View bonus" }).catch(() => {});
+    }
+    return json4({ ok: true, assigned: ids.length, message: `Assigned to ${ids.length} user(s).` });
   }
   if (path === "/api/admin/reminders" && method === "GET") {
     const seg = n(ctx.url.searchParams.get("segment"), 30) || "unverified";
@@ -19075,6 +19171,39 @@ __name(balances, "balances");
 var post = /* @__PURE__ */ __name((env, userId, { bucket, kind, amount, note, asset = null, investmentId = null }) => env.DB.prepare(
   `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, asset, note) VALUES (?, ?, ?, ?, ?, ?, ?)`
 ).bind(userId, investmentId, bucket, kind, amount, asset, note || null), "post");
+async function notifyChannels(env, user, { title, body, action_url = null, action_lbl = null, kind = "info" }) {
+  const sent = [];
+  const u = user && typeof user === "object" ? user : await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user).first().catch(() => null);
+  if (!u) return sent;
+  const pref = String(u.notify_channel || "auto").toLowerCase();
+  const tgOk = !!u.telegram_chat_id && pref !== "email";
+  const mailOk = !!u.email_verified && !!u.email && pref !== "telegram";
+  if (tgOk) {
+    const url = action_url && /^https?:/.test(action_url) ? action_url : `${await siteUrl(env)}${action_url || "/dashboard"}`;
+    const r = await sendTgMessage(env, String(u.telegram_chat_id), {
+      text: `<b>${esc3(title)}</b>\n\n${esc3(body)}`,
+      keyboard: [[{ text: action_lbl || "Open Assetpulse", url }]]
+    }).catch(() => ({ ok: false }));
+    if (r && r.ok) sent.push("telegram");
+  }
+  if (!sent.length && mailOk) {
+    try {
+      await mail(env, {
+        to: u.email, toName: u.full_name, userId: u.id, template: "notice", subject: title,
+        html: shell(title, `<p style="font-size:13px;line-height:1.65;color:#4b5563">${escText(body)}</p>${btn(`${await siteUrl(env)}${action_url || "/dashboard"}`, action_lbl || "Open Assetpulse")}`)
+      });
+      sent.push("email");
+    } catch (_) {
+    }
+  }
+  try {
+    await notify(env, u.id, { title, body, kind, action_url, action_lbl });
+    sent.push("app");
+  } catch (_) {
+  }
+  return sent;
+}
+__name(notifyChannels, "notifyChannels");
 async function notify(env, userId, { title, body, kind = "info", action_url = null, action_lbl = null }) {
   await env.DB.prepare(
     `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl) VALUES (?, ?, ?, ?, ?, ?)`
@@ -20533,6 +20662,57 @@ async function api(request, env, url) {
     args.push(user2.id);
     await env.DB.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
     return json3({ ok: true, message: "Profile updated." });
+  }
+  if (path === "/api/bonus/tasks" && method === "GET") {
+    const { user: bu, error: be } = await requireUser(request, env);
+    if (be) return be;
+    await ensureBonus(env);
+    const { results } = await env.DB.prepare(
+      `SELECT b.id, b.title, b.instructions, b.reward, x.status, x.created_at
+         FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
+        WHERE x.user_id = ? AND b.status != 'closed' ORDER BY b.id DESC LIMIT 50`
+    ).bind(bu.id).all().catch(() => ({ results: [] }));
+    return json3({ ok: true, tasks: results || [] });
+  }
+  if (path === "/api/bonus/claim" && method === "POST") {
+    const { user: bu, error: be } = await requireUser(request, env);
+    if (be) return be;
+    await ensureBonus(env);
+    const taskId = +body.taskId;
+    const code = String(body.code || "").trim().toUpperCase();
+    if (!taskId || !code) return bad2("Enter the claim code you received.");
+    const row = await env.DB.prepare(
+      `SELECT x.*, b.title, b.reward, b.token FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
+        WHERE x.user_id = ? AND x.task_id = ?`
+    ).bind(bu.id, taskId).first();
+    if (!row) return bad2("That bonus task is not on your account.", 404);
+    if (row.status === "claimed") return bad2("This bonus was already claimed.");
+    if (String(row.token || "").toUpperCase() !== code) return bad2("That claim code is not correct. Ask support for the code sent by the operator.", 409);
+    await env.DB.prepare("UPDATE bonus_task_users SET status = 'claimed', claimed_at = datetime('now') WHERE id = ?").bind(row.id).run();
+    await post(env, bu.id, { bucket: "bonus", kind: "bonus_task", amount: money2(row.reward), note: `Bonus task — ${row.title}` }).run();
+    await notifyChannels(env, bu, {
+      title: "Bonus reward credited",
+      body: `${money2(row.reward).toFixed(2)} USD from "${row.title}" was added to your Bonus balance.`,
+      action_url: "/dashboard", action_lbl: "Open dashboard", kind: "success"
+    }).catch(() => {});
+    return json3({ ok: true, message: `Code verified — $${money2(row.reward).toFixed(2)} credited to your Bonus balance.` });
+  }
+  if (path === "/api/bonus/request-code" && method === "POST") {
+    const { user: bu, error: be } = await requireUser(request, env);
+    if (be) return be;
+    await ensureBonus(env);
+    const taskId = +body.taskId;
+    const t2 = await env.DB.prepare("SELECT * FROM bonus_tasks WHERE id = ?").bind(taskId).first().catch(() => null);
+    if (!t2) return bad2("Bonus task not found.", 404);
+    const { results } = await env.DB.prepare("SELECT id, email FROM users WHERE role = 'admin'").all().catch(() => ({ results: [] }));
+    for (const a of results || []) {
+      await notify(env, a.id, {
+        title: "Bonus claim code requested",
+        body: `${bu.full_name || bu.email} completed "${t2.title}" and is waiting for the claim code. Send it from Admin → Bonus tasks.`,
+        kind: "warn", action_url: "/admin?tab=bonus", action_lbl: "Open bonus tasks"
+      }).catch(() => {});
+    }
+    return json3({ ok: true, message: "Our team is verifying your task. Wait here — the code will arrive in this chat." });
   }
   if (path === "/api/slots/history" && method === "GET") {
     const { user: su, error: se } = await requireUser(request, env);
