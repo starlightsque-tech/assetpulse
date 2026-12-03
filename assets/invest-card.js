@@ -68,6 +68,9 @@ export function tilesHtml(state) {
   const day = pool.day || (state && state.today) || null;
   const todayStr = (state && state.today) || new Date().toISOString().slice(0, 10);
   const isToday = !!day && dayKey(day) === dayKey(todayStr);
+  /* distributed = 1 means the desk has closed and posted that day's pool, so
+     today's figure is final, not "live" any more */
+  const closed = Number(pool.distributed) === 1;
   return `
       <div class="ap-live-tile">
         <div class="lbl">Live earnings</div>
@@ -77,12 +80,12 @@ export function tilesHtml(state) {
       <div class="ap-live-tile">
         <div class="lbl">${isToday ? "Today's daily P&amp;L" : 'Latest daily P&amp;L'}</div>
         <div class="val numeric ${pnlClass(pool.net_pnl)}" data-live-pnl>${pnlText(pool.net_pnl)}</div>
-        <div class="hint">${isToday ? 'live result · ' : 'verified net result · '}${day ? fmtDay(day) : 'awaiting close'}</div>
+        <div class="hint">${isToday ? (closed ? 'final result · ' : 'live result · ') : 'verified net result · '}${day ? fmtDay(day) : 'awaiting close'}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">Investor pool</div>
         <div class="val numeric" data-live-pool>${money(pool.investor_pool || 0)}</div>
-        <div class="hint">pool for ${day ? fmtDay(day) : 'today'} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? ' · live' : ''}</div>
+        <div class="hint">pool for ${day ? fmtDay(day) : 'today'} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? (closed ? ' · closed' : ' · live') : ''}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">My active plans</div>

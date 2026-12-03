@@ -2,7 +2,7 @@ import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=53';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=33';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=34';
 import { renderPortal } from './portal-admin.js?v=29';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=50';
 import { renderBook } from './book.js?v=28';
