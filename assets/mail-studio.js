@@ -205,8 +205,6 @@ export async function renderMailStudio(panel, h) {
             <option value="one">One user ID</option>
             <option value="single">Single email address</option>
             <option value="all">All active users</option>
-            <option value="verified">All verified users</option>
-            <option value="funded">Users who have funded</option>
           </select>
         </div>
         <div><label class="field-label">User ID / address</label><input class="field" data-target placeholder="42 or name@example.com" /></div>
@@ -260,7 +258,6 @@ export async function renderMailStudio(panel, h) {
         <div><label class="field-label">Button label (optional)</label><input class="field" data-btn-label placeholder="Open my account" /></div>
         <div><label class="field-label">Button link (optional)</label><input class="field" data-btn-url placeholder="https://assetpulse-app.pages.dev/dashboard" /></div>
       </div>
-      <div class="mt-2"><label class="field-label">Footer note (optional)</label><input class="field" data-footer maxlength="300" placeholder="Why they are receiving this" /></div>
 
       <div class="mt-3">
         <label class="field-label">Pictures attached to the email</label>
@@ -422,17 +419,17 @@ export async function renderMailStudio(panel, h) {
 
   const uploadImage = async (file) => {
     const dataUrl = await readFile(file);
-    const r = await api('/api/admin/mail/asset', { method: 'POST', body: JSON.stringify({ dataUrl, name: file.name }) });
-    return r.url;
+    const r = await api('/api/admin/mail/asset', { method: 'POST', body: JSON.stringify({ dataUrl, mime: file.type, name: file.name }) });
+    return { url: r.url, id: r.id || '' };
   };
 
   const insertImage = async (file) => {
     const btnState = $('[data-image]');
     btnState.disabled = true;
     try {
-      const url = await uploadImage(file);
+      const up = await uploadImage(file);
       const img = document.createElement('img');
-      img.src = url;
+      img.src = up.url;
       img.alt = file.name.replace(/\.[a-z0-9]+$/i, '');
       inline(img, { width: '100%', 'max-width': '536px', 'border-radius': '10px', display: 'block', margin: '0 0 16px' });
       const sel = window.getSelection();
@@ -468,22 +465,27 @@ export async function renderMailStudio(panel, h) {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     try {
-      const url = await uploadImage(f);
-      identity.logo = url;
-      await api('/api/admin/mail/identity', { method: 'POST', body: JSON.stringify({ logo: url }) });
+      const up = await uploadImage(f);
+      identity.logo = up.url;
+      await api('/api/admin/mail/identity', { method: 'POST', body: JSON.stringify({ logo: up.url }) });
       toast('Logo saved — every company mail now shows it.');
       renderMailStudio(panel, h);
     } catch (err) { toast(err.message, 'err'); }
   };
 
+  const cardPrev = $('[data-card-prev]');
+  if (cardPrev) {
+    cardPrev.onerror = () => { cardPrev.onerror = null; cardPrev.src = '/assets/card/card-base.png?v=2'; };
+    cardPrev.src = '/api/card-sample?v=' + Date.now();
+  }
   $('[data-upload-card]').onclick = () => $('[data-file-card]').click();
   $('[data-file-card]').onchange = async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
     try {
       const dataUrl = await readFile(f);
-      const r = await api('/api/admin/card-sample', { method: 'POST', body: JSON.stringify({ dataUrl, name: f.name }) });
-      $('[data-card-prev]').src = r.url;
+      const r = await api('/api/admin/card-sample', { method: 'POST', body: JSON.stringify({ data: dataUrl, mime: f.type, name: f.name }) });
+      $('[data-card-prev]').src = r.url || ('/api/card-sample?v=' + Date.now());
       toast(r.message || 'Card picture updated.');
     } catch (err) { toast(err.message, 'err'); }
   };
@@ -565,36 +567,44 @@ export async function renderMailStudio(panel, h) {
   /* ---------------- preview shell (mirrors the server template) ---------------- */
   const shellHtml = (blocks, head, buttonLabel, buttonUrl, preheader, footer) => {
     const accent = identity.accent || '#1a6def';
-    const sig = /\S/.test($('[data-id-signature]')?.value || '') ? $('[data-id-signature]').value : identity.signature || DEFAULT_SIG;
-    const logo = identity.logo
-      ? `<img src="${esc(identity.logo)}" alt="Assetpulse" height="30" style="height:30px;display:block;border:0" />`
-      : `<div style="font-size:19px;font-weight:800;color:#ffffff">Asset<span style="color:#3db8f5">pulse</span></div>`;
+    const sigRaw = $('[data-id-signature]') ? $('[data-id-signature]').value : '';
+    const sig = /\S/.test(sigRaw) ? sigRaw : (identity.signature || DEFAULT_SIG);
+    const logo = `<img src="${esc(identity.logo || '/assets/app-icon.png')}" width="34" height="34" alt="Assetpulse" style="display:block;border-radius:9px" />`;
     const button = buttonLabel && buttonUrl
-      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 6px"><tr><td style="border-radius:10px;background:${accent}"><a href="${esc(buttonUrl)}" style="display:inline-block;padding:14px 26px;font-family:Inter,Arial,sans-serif;font-size:15px;font-weight:700;color:#fff;text-decoration:none;border-radius:10px">${esc(buttonLabel)}</a></td></tr></table>`
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 4px"><tr><td style="border-radius:10px;background:${accent}"><a href="${esc(buttonUrl)}" style="display:inline-block;padding:13px 24px;font-family:Arial,Helvetica,sans-serif;font-size:14.5px;font-weight:700;color:#fff;text-decoration:none;border-radius:10px">${esc(buttonLabel)}</a></td></tr></table>`
       : '';
-    return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><style>body{margin:0;background:#eef2f8}</style></head>
-<body>
-<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px">${esc(preheader || head || '')}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef2f8">
-<tr><td align="center" style="padding:20px 10px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;background:#fff;border-radius:16px;overflow:hidden">
-<tr><td style="background:#0f172a;padding:22px 34px">${logo}</td></tr>
-<tr><td style="padding:34px 34px 10px">
-${head ? `<h1 style="margin:0 0 22px;font-family:Poppins,Inter,Arial,sans-serif;font-size:22px;line-height:1.35;font-weight:700;color:#111827">${esc(head)}</h1>` : ''}
-<div style="font-family:Inter,Arial,sans-serif;font-size:15px;line-height:1.75;color:#374151;word-break:break-word">${blocks}</div>
-${button}
-<div style="margin:28px 0 0;padding-top:20px;border-top:1px solid #e5e9f0;font-family:Inter,Arial,sans-serif;font-size:13.5px;line-height:1.7;color:#6b7280">${sig}</div>
+    return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><meta name="color-scheme" content="light only" /><style>
+body,table,td,p,a,h1,h2,h3{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+img{border:0;outline:none;text-decoration:none}
+@media (max-width:600px){.ap-wrap{padding:0 !important}.ap-body{padding:22px 18px !important}}
+</style></head>
+<body style="margin:0;padding:0;background:#eef1f5;font-family:Arial,Helvetica,sans-serif;color:#25303f">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px">${esc(preheader || head || '')}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f5"><tr><td align="center" class="ap-wrap" style="padding:26px 12px">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;border-collapse:separate">
+<tr><td style="background:#171b22;border-radius:14px 14px 0 0;padding:18px 26px">
+  <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+    <td style="padding-right:10px">${logo}</td>
+    <td><span style="color:#ffffff;font-size:19px;font-weight:700;letter-spacing:-.2px;font-family:Arial,Helvetica,sans-serif">Asset<span style="color:#25a8f5">pulse</span></span></td>
+  </tr></table>
 </td></tr>
-<tr><td style="padding:26px 34px 30px"><div style="border-top:1px solid #e5e9f0;padding-top:18px;font-family:Inter,Arial,sans-serif;font-size:11.5px;line-height:1.7;color:#6b7280">
-${esc(footer || 'You are receiving this email because you have an Assetpulse account.')}<br />Assetpulse &middot; Contact support
-</div></td></tr>
-</table></div></td></tr></table></body></html>`;
+<tr><td class="ap-body" style="background:#ffffff;border:1px solid #e3e8ef;border-top:0;border-radius:0 0 14px 14px;padding:30px 28px 26px">
+  ${head ? `<h1 style="font-family:Arial,Helvetica,sans-serif;font-size:21px;line-height:1.35;font-weight:700;color:#121a26;margin:0 0 18px">${esc(head)}</h1>` : ''}
+  <div class="ap-content" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.7;color:#3b4657;word-break:break-word">${blocks}</div>
+  ${button}
+  ${/\S/.test(sig) ? `<div style="margin:28px 0 0;padding-top:20px;border-top:1px solid #e3e8ef;font-family:Arial,Helvetica,sans-serif;font-size:13.5px;line-height:1.75;color:#5b6b82">${sig}</div>` : ''}
+</td></tr>
+<tr><td style="padding:18px 8px 4px;text-align:center">
+  <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#7b8494">You are receiving this email because you have an Assetpulse account.</p>
+  <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#7b8494">Assetpulse · support@assetpulse.com · assetpulse-app.pages.dev</p>
+</td></tr>
+</table></td></tr></table></body></html>`;
   };
 
   const refresh = () => {
     const blocks = serialize();
     $('[data-count]').textContent = editor.innerText.trim().length + ' characters';
-    const html = shellHtml(blocks, $('[data-headline]').value.trim(), $('[data-btn-label]').value.trim(), $('[data-btn-url]').value.trim(), $('[data-preheader]').value.trim(), $('[data-footer]').value.trim());
+    const html = shellHtml(blocks, $('[data-headline]').value.trim(), $('[data-btn-label]').value.trim(), $('[data-btn-url]').value.trim(), $('[data-preheader]').value.trim());
     const frame = $('[data-preview]');
     frame.srcdoc = html;
     setTimeout(() => {
@@ -603,7 +613,7 @@ ${esc(footer || 'You are receiving this email because you have an Assetpulse acc
   };
 
   editor.addEventListener('input', refresh);
-  ['[data-headline]', '[data-subject]', '[data-preheader]', '[data-btn-label]', '[data-btn-url]', '[data-footer]', '[data-id-signature]'].forEach((sel) => {
+  ['[data-headline]', '[data-subject]', '[data-preheader]', '[data-btn-label]', '[data-btn-url]', '[data-id-signature]'].forEach((sel) => {
     const el = $(sel);
     if (el) el.addEventListener('input', refresh);
   });
@@ -626,7 +636,7 @@ ${esc(footer || 'You are receiving this email because you have an Assetpulse acc
   /* ---------------- audience ---------------- */
   audEl.onchange = () => {
     const v = audEl.value;
-    targetEl.disabled = v === 'all' || v === 'verified' || v === 'funded';
+    targetEl.disabled = v === 'all';
     targetEl.placeholder = v === 'one' ? '42' : v === 'single' ? 'name@example.com' : 'not needed for this audience';
     if (targetEl.disabled) targetEl.value = '';
   };
@@ -645,8 +655,8 @@ ${esc(footer || 'You are receiving this email because you have an Assetpulse acc
     if (!f) return;
     if (attachments.length >= 6) return toast('Six pictures is the maximum for one email.', 'err');
     try {
-      const url = await uploadImage(f);
-      attachments.push({ url, name: f.name });
+      const up = await uploadImage(f);
+      attachments.push({ id: up.id, url: up.url, name: f.name });
       paintAttachments();
       toast('Picture attached.');
     } catch (err) { toast(err.message, 'err'); }
@@ -707,7 +717,7 @@ ${esc(footer || 'You are receiving this email because you have an Assetpulse acc
     buttonUrl: $('[data-btn-url]').value.trim(),
     footerNote: $('[data-footer]').value.trim(),
     signature: $('[data-id-signature]').value,
-    attachments,
+    attachments: attachments.map((a) => ({ id: a.id, url: a.url, name: a.name })),
   });
 
   $('[data-test]').onclick = async (e) => {
@@ -716,7 +726,7 @@ ${esc(footer || 'You are receiving this email because you have an Assetpulse acc
     e.currentTarget.disabled = true;
     $('[data-send-state]').textContent = 'Sending test…';
     try {
-      const r = await api('/api/admin/mail/test', { method: 'POST', body: JSON.stringify(p) });
+      const r = await api('/api/admin/mail/test', { method: 'POST', body: JSON.stringify({ subject: p.subject, headline: p.headline, preheader: p.preheader, blocksHtml: p.blocksHtml, buttonLabel: p.buttonLabel, buttonUrl: p.buttonUrl, signature: p.signature }) });
       toast(r.message || 'Test sent.');
       $('[data-send-state]').textContent = 'Test sent — check the inbox.';
     } catch (err) {

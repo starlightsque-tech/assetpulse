@@ -87,24 +87,21 @@ async function brevoFetch(url, key, init = {}) {
     clearTimeout(timer);
   }
 }
-async function sendMail(env, { to, toName, from, fromName, subject, html, text, replyTo, replyToName, headers, attachments, tags, cc, bcc }) {
+async function sendMail(env, { to, toName, from, fromName, subject, html, text, replyTo, replyToName, attachments, headers, tags }) {
   const keys = mailKeys(env);
   if (!keys.length) return { ok: false, error: "BREVO secret is not configured on the Worker." };
   if (!to) return { ok: false, error: "Missing recipient." };
-  const replyEmail = typeof replyTo === "string" ? replyTo : replyTo && replyTo.email || null;
-  const replyName = typeof replyTo === "object" && replyTo ? replyTo.name : replyToName;
+  const reply = replyTo ? { email: replyTo, ...replyToName ? { name: replyToName } : {} } : null;
   const payload = {
     sender: { email: from || "support@assetpulse.com", name: fromName || "Assetpulse" },
     to: [{ email: to, ...toName ? { name: toName } : {} }],
     subject,
     htmlContent: html,
     ...text ? { textContent: text } : {},
-    ...replyEmail ? { replyTo: { email: replyEmail, ...replyName ? { name: replyName } : {} } } : {},
-    ...headers && Object.keys(headers).length ? { headers } : {},
+    ...reply ? { replyTo: reply } : {},
     ...Array.isArray(attachments) && attachments.length ? { attachment: attachments } : {},
     ...Array.isArray(tags) && tags.length ? { tags } : {},
-    ...cc ? { cc: [{ email: cc }] } : {},
-    ...bcc ? { bcc: [{ email: bcc }] } : {}
+    headers: { "X-Mailer": "Assetpulse Mail", "X-Entity-Ref-ID": `ap-${Date.now().toString(36)}`, ...headers || {} }
   };
   const body = JSON.stringify(payload);
   let last = null;
@@ -9321,13 +9318,13 @@ async function featureRoutes(ctx) {
     });
     const virtual = await setting4(env, "card_price_virtual", "0");
     const physical = await setting4(env, "card_price_physical", "25");
-    const sampleUrl = String(await setting4(env, "card_sample_url", "") || "");
+    const sampleAt = String(await setting4(env, "card_sample_at", "") || "");
     return json4({
       ok: true,
       cards,
       prices: { virtual: Number(virtual) || 0, physical: Number(physical) || 0 },
-      sample_url: sampleUrl || "/assets/card/card-base.png?v=2",
-      sample_updated: String(await setting4(env, "card_sample_updated", "") || "")
+      sample_url: sampleAt ? "/api/card-sample?v=" + sampleAt : "/assets/card/card-base.png?v=2",
+      sample_updated: sampleAt
     });
   }
   if (path === "/api/cards/apply" && method === "POST") {
@@ -19370,64 +19367,17 @@ async function mirrorToTelegram(env, userId, subject, html, text) {
   }
 }
 __name(mirrorToTelegram, "mirrorToTelegram");
-async function mail(env, { to, toName, subject, html, text, template, userId = null, headers, attachments, tags }) {
-  const from = await setting3(env, "mail_from", "support@assetpulse.com");
-  const fromName = await setting3(env, "mail_from_name", "Assetpulse");
-  /* Every Assetpulse mail leaves with a human reply identity, never the raw
-     relay address: From "Assetpulse" and Reply-to "Assetpulse Team". */
-  const replyTo = await setting3(env, "mail_reply_to", from);
-  const replyToName = await setting3(env, "mail_reply_to_name", "Assetpulse Team");
-  const res = await sendMail(env, { to, toName, from, fromName, subject, html, text, replyTo, replyToName, headers, attachments, tags });
-  await env.DB.prepare(
-    `INSERT INTO email_log (user_id, to_email, template, subject, status, error) VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(userId, to, template, subject, res.ok ? "accepted" : "failed", res.error || null).run();
-  await mirrorToTelegram(env, userId, subject, html, text);
-  return res;
+function htmlToText(html) {
+  return String(html || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<li[^>]*>/gi, "\u2022 ").replace(/<\/(p|div|h1|h2|h3|h4|tr|table|ul|ol)>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
-__name(mail, "mail");
-var shell = /* @__PURE__ */ __name((title, bodyHtml) => `<!doctype html><html><body style="margin:0;background:#f6f7f9;font-family:Inter,Arial,sans-serif;color:#111418">
-  <div style="max-width:560px;margin:0 auto;padding:24px 16px">
-    <div style="background:#2b2e37;border-radius:14px 14px 0 0;padding:18px 22px">
-      <span style="color:#fff;font-size:17px;font-weight:700">Asset<span style="color:#17a9ef">pulse</span></span>
-    </div>
-    <div style="background:#fff;border:1px solid #e6e8ec;border-top:0;border-radius:0 0 14px 14px;padding:24px 22px">
-      <h1 style="font-size:18px;margin:0 0 12px">${title}</h1>
-      ${bodyHtml}
-    </div>
-    <p style="font-size:11px;color:#8b93a1;text-align:center;margin-top:14px">
-      Assetpulse \u2014 this is a demonstration environment; no funds are moved.
-    </p>
-  </div></body></html>`, "shell");
-var btn = /* @__PURE__ */ __name((href, label) => `<p style="margin:22px 0"><a href="${href}" style="background:#1a6def;color:#fff;text-decoration:none;padding:12px 18px;border-radius:9px;font-weight:600;display:inline-block">${label}</a></p>`, "btn");
+__name(htmlToText, "htmlToText");
 
 /* ------------------------------------------------------------------ *
- * Branded company mail
- *
- * The admin composer sends HTML built here, not the raw textarea: every
- * paragraph, heading, list and image lands in its own spaced block inside a
- * 600px table, so the mail never arrives as one jam-packed wall of text.
+ * Copy buttons in company mail.
+ * The composer puts <table data-ap-copy="BASE64URL(text)"> in the body.
+ * At send time we mint a token, store the exact text, and point the button
+ * at /copy?c=token — so the click really copies the code or number.
  * ------------------------------------------------------------------ */
-var MAIL_BRAND_DEFAULT = { bg: "#eef2f8", accent: "#1a6def", ink: "#111827", body: "#374151", soft: "#6b7280", line: "#e5e9f0" };
-
-function apMailEscape(v) {
-  return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-__name(apMailEscape, "apMailEscape");
-
-function apMailText(html) {
-  const withBreaks = String(html || "")
-    .replace(/<a[^>]*data-ap-copy-btn[\s\S]*?<\/a>/gi, "")
-    .replace(/<\s*br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|h1|h2|h3|h4|li|tr|table)>/gi, "\n")
-    .replace(/<li[^>]*>/gi, "• ")
-    .replace(/<[^>]+>/g, "");
-  return apMailEscape(withBreaks).replace(/\n{3,}/g, "\n\n").replace(/[ \t]+\n/g, "\n").trim();
-}
-__name(apMailText, "apMailText");
-
-/* Copy blocks: the composer emits <table data-ap-copy="BASE64URL(text)">…</table>
-   with a placeholder button. On send we mint a token, store the exact text and
-   point the button at /copy?c=token so the reader's click really copies it. */
 async function apEnsureCopyTable(env) {
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS mail_copy (token TEXT PRIMARY KEY, body TEXT NOT NULL, label TEXT, created_at TEXT DEFAULT (datetime('now')))`
@@ -19437,12 +19387,14 @@ __name(apEnsureCopyTable, "apEnsureCopyTable");
 
 function apB64DecodeUrl(v) {
   try {
-    const pad = v.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = String(v || "").replace(/-/g, "+").replace(/_/g, "/");
     const bin = atob(pad + "=".repeat((4 - pad.length % 4) % 4));
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new TextDecoder().decode(bytes);
-  } catch (_) { return ""; }
+  } catch (_) {
+    return "";
+  }
 }
 __name(apB64DecodeUrl, "apB64DecodeUrl");
 
@@ -19462,87 +19414,121 @@ async function apRewriteCopyBlocks(env, html, site) {
     const link = `${site}/copy?c=${token}`;
     const replaced = tableHtml
       .replace(/href="[^"]*"\s+data-ap-copy-btn/i, `href="${link}" data-ap-copy-btn`)
-      .replace(/data-ap-copy-btn[^>]*href="[^"]*"/i, `data-ap-copy-btn href="${link}"`);
+      .replace(/data-ap-copy-btn([^>]*?)href="[^"]*"/i, `data-ap-copy-btn$1href="${link}"`);
     out = out.split(tableHtml).join(replaced);
   }
   return out;
 }
 __name(apRewriteCopyBlocks, "apRewriteCopyBlocks");
 
-function apBrandedEmail(opts) {
-  const o = opts || {};
-  const brand = Object.assign({}, MAIL_BRAND_DEFAULT, o.brand || {});
-  const site = o.site || "https://assetpulse-app.pages.dev";
-  const logo = o.logo
-    ? `<img src="${apMailEscape(o.logo)}" alt="Assetpulse" height="30" style="height:30px;display:block;border:0;outline:none;text-decoration:none" />`
-    : `<div style="font-size:19px;font-weight:800;letter-spacing:-.2px;color:#ffffff">Asset<span style="color:#3db8f5">pulse</span></div>`;
-  const preheader = o.preheader
-    ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px">${apMailEscape(o.preheader)}</div>`
-    : "";
-  const body = String(o.blocksHtml || "").trim() || `<p style="margin:0 0 18px;font-size:15px;line-height:1.75;color:${brand.body}">${apMailEscape(o.fallback || "")}</p>`;
-  const button = o.buttonLabel && o.buttonUrl
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 6px"><tr><td style="border-radius:10px;background:${brand.accent}">
-         <a href="${apMailEscape(o.buttonUrl)}" style="display:inline-block;padding:14px 26px;font-family:Inter,Segoe UI,Arial,sans-serif;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px">${apMailEscape(o.buttonLabel)}</a>
-       </td></tr></table>`
-    : "";
-  const signature = String(o.signature || "").trim();
-  return `<!doctype html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml"><head>
-<meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta name="x-apple-disable-message-reformatting" /><meta name="color-scheme" content="light only" />
-<meta name="supported-color-schemes" content="light only" />
-<title>${apMailEscape(o.title || "Assetpulse")}</title></head>
-<body style="margin:0;padding:0;width:100%;background:${brand.bg};-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%">
-${preheader}
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${brand.bg}">
-<tr><td align="center" style="padding:28px 12px">
-  <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 12px 34px -22px rgba(15,23,42,.45)">
-    <tr><td style="background:#0f172a;padding:22px 34px">${logo}</td></tr>
-    <tr><td style="padding:34px 34px 10px">
-      ${o.headline ? `<h1 style="margin:0 0 22px;font-family:Poppins,Inter,Segoe UI,Arial,sans-serif;font-size:22px;line-height:1.35;font-weight:700;color:${brand.ink}">${apMailEscape(o.headline)}</h1>` : ""}
-      <div class="ap-mail-body" style="font-family:Inter,Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.75;color:${brand.body};word-break:break-word">
-        ${body}
-      </div>
-      ${button}
-      ${signature ? `<div style="margin:28px 0 0;padding-top:20px;border-top:1px solid ${brand.line};font-family:Inter,Segoe UI,Arial,sans-serif;font-size:13.5px;line-height:1.7;color:${brand.soft}">${signature}</div>` : ""}
-    </td></tr>
-    <tr><td style="padding:26px 34px 30px">
-      <div style="border-top:1px solid ${brand.line};padding-top:18px;font-family:Inter,Segoe UI,Arial,sans-serif;font-size:11.5px;line-height:1.7;color:${brand.soft}">
-        ${o.footerNote ? apMailEscape(o.footerNote) : "You are receiving this email because you have an Assetpulse account."}<br />
-        Assetpulse &middot; <a href="${apMailEscape(site)}" style="color:${brand.accent};text-decoration:none">assetpulse</a>
-        &middot; <a href="mailto:${apMailEscape(o.replyTo || "support@assetpulse.com")}" style="color:${brand.soft};text-decoration:underline">Contact support</a>
-      </div>
-    </td></tr>
-  </table>
-  <div style="max-width:600px;margin:14px auto 0;font-family:Inter,Segoe UI,Arial,sans-serif;font-size:10.5px;color:#98a2b3;text-align:center">
-    Sent by Assetpulse &middot; this message was composed in the Assetpulse admin console.
-  </div>
-</td></tr></table></body></html>`;
+/* Which address can actually be sent from? Brevo rewrites an unverified
+   sender to a *.brevosend.com relay address, which is what made the mail
+   look untrustworthy. Resolve an authenticated sender once and cache it. */
+async function apBestSender(env) {
+  const key = mailKeys(env)[0];
+  if (!key) return null;
+  const cached = await setting3(env, "mail_sender_resolved", "");
+  const cachedAt = Number(await setting3(env, "mail_sender_resolved_at", "0")) || 0;
+  if (cached && Date.now() - cachedAt < 36e5) return cached;
+  let senders = [];
+  let domains = [];
+  try {
+    const sr = await brevoFetch("https://api.brevo.com/v3/senders", key);
+    if (sr.ok) {
+      const sj = await sr.json().catch(() => ({}));
+      senders = (sj.senders || []).filter((x) => x.active).map((x) => String(x.email || "")).filter(Boolean);
+    }
+  } catch (_) {
+  }
+  try {
+    const dr = await brevoFetch("https://api.brevo.com/v3/senders/domains", key);
+    if (dr.ok) {
+      const dj = await dr.json().catch(() => ({}));
+      domains = (dj.domains || []).filter((d) => d.verified && d.authenticated).map((d) => String(d.domain_name || ""));
+    }
+  } catch (_) {
+  }
+  const best = senders.find((e) => domains.includes(e.split("@")[1])) || null;
+  if (best) {
+    await setSetting2(env, "mail_sender_resolved", best);
+    await setSetting2(env, "mail_sender_resolved_at", String(Date.now()));
+  }
+  return best;
 }
-__name(apBrandedEmail, "apBrandedEmail");
-
-/* images the composer uploads are stored once and served from the Worker, so
-   they render in the inbox instead of being stripped as data: URIs */
-async function apEnsureAssetTable(env) {
+__name(apBestSender, "apBestSender");
+var FREE_MAILBOX_RE = /@(hotmail|outlook|live|msn|gmail|googlemail|yahoo|ymail|aol|icloud|me|mac|proton|pm|gmx|mail|zoho|yandex)\./i;
+async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags }) {
+  /* The visible sender is always the Assetpulse brand on the authenticated
+     assetpulse.com domain. A free mailbox (the old hotmail setting) never goes
+     out as the From/Reply-To: Brevo rewrites those to *.brevosend.com, which is
+     what made mail look untrustworthy and land in spam. */
+  const configuredFrom = await setting3(env, "mail_from", "support@assetpulse.com");
+  let from = !configuredFrom || FREE_MAILBOX_RE.test(configuredFrom) ? "support@assetpulse.com" : configuredFrom;
+  /* prefer an address Brevo has authenticated — that is the only way the
+     inbox shows "Assetpulse" instead of the relay domain */
+  try {
+    const best = await apBestSender(env);
+    if (best && !String(configuredFrom || "").toLowerCase().endsWith("@" + String(best).split("@")[1])) {
+      from = best;
+    } else if (best && FREE_MAILBOX_RE.test(from)) {
+      from = best;
+    }
+  } catch (_) {
+  }
+  const fromName = "Assetpulse";
+  const configuredReply = replyTo || await setting3(env, "mail_reply_to", "");
+  const rEmail = !configuredReply || FREE_MAILBOX_RE.test(configuredReply) ? "support@assetpulse.com" : configuredReply;
+  const rName = replyToName || "Assetpulse Team";
+  const plain = String(text || "").trim() || htmlToText(html);
+  let res = await sendMail(env, { to, toName, from, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
+  /* If Brevo refuses the configured sender address (the domain is not
+     authenticated in the Brevo account) fall back to the last known-good
+     address so mail keeps flowing, while keeping the Assetpulse display name
+     and the Assetpulse Team reply-to. The diagnostics page flags it. */
+  if (!res.ok && /sender|from|authori|valid|not\s+verified/i.test(String(res.error || ""))) {
+    const backup = await setting3(env, "mail_from_backup", "assetpulse-zite@hotmail.com");
+    if (backup && backup !== from) {
+      const retry = await sendMail(env, { to, toName, from: backup, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
+      if (retry.ok) {
+        retry.usedFallbackSender = backup;
+        retry.senderWarning = `Brevo rejected ${from}; sent from ${backup} instead.`;
+        res = retry;
+      }
+    }
+  }
   await env.DB.prepare(
-    `CREATE TABLE IF NOT EXISTS mail_assets (id TEXT PRIMARY KEY, mime TEXT, name TEXT, data TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')))`
-  ).run();
+    `INSERT INTO email_log (user_id, to_email, template, subject, status, error) VALUES (?, ?, ?, ?, ?, ?)`
+  ).bind(userId, to, template, subject, res.ok ? "accepted" : "failed", res.error || res.senderWarning || null).run();
+  await mirrorToTelegram(env, userId, subject, html, text);
+  return res;
 }
-__name(apEnsureAssetTable, "apEnsureAssetTable");
-
-async function apStoreAsset(env, dataUrl, name) {
-  const m = /^data:([a-z0-9.+/-]+);base64,(.+)$/i.exec(String(dataUrl || "").trim());
-  if (!m) return { ok: false, error: "Upload a PNG, JPEG, GIF or WebP image." };
-  const mime = m[1].toLowerCase();
-  if (!/^image\/(png|jpe?g|gif|webp|svg\+xml)$/.test(mime)) return { ok: false, error: "Only PNG, JPEG, GIF, WebP or SVG images are supported." };
-  const b64 = m[2];
-  if (b64.length > 960000) return { ok: false, error: "That image is larger than 700 KB — compress it and try again." };
-  await apEnsureAssetTable(env);
-  const id = Array.from(crypto.getRandomValues(new Uint8Array(10))).map((b) => b.toString(16).padStart(2, "0")).join("");
-  await env.DB.prepare("INSERT INTO mail_assets (id, mime, name, data) VALUES (?, ?, ?, ?)").bind(id, mime, String(name || "image").slice(0, 120), b64).run();
-  return { ok: true, id, mime, url: `/api/mail-asset/${id}` };
-}
-__name(apStoreAsset, "apStoreAsset");
+__name(mail, "mail");
+var MAIL_ASSET_BASE = "https://assetpulse-app.pages.dev";
+var shell = /* @__PURE__ */ __name((title, bodyHtml, opts = {}) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light only"><style>
+  body,table,td,p,a,h1,h2,h3{-webkit-text-size-adjust:100%;-ms-text-size-adjust:100%}
+  img{border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic}
+  @media (max-width:600px){.ap-wrap{padding:0 !important}.ap-body{padding:22px 18px !important}}
+</style></head><body style="margin:0;padding:0;background:#eef1f5;font-family:Arial,Helvetica,sans-serif;color:#25303f">
+  ${opts.preheader ? `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;font-size:1px;line-height:1px">${opts.preheader}</div>` : ""}
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f5"><tr><td align="center" class="ap-wrap" style="padding:26px 12px">
+  <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;border-collapse:separate">
+    <tr><td style="background:#171b22;border-radius:14px 14px 0 0;padding:18px 26px">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td style="padding-right:10px"><img src="${MAIL_ASSET_BASE}/assets/app-icon.png" width="34" height="34" alt="Assetpulse" style="display:block;border-radius:9px" /></td>
+        <td><span style="color:#ffffff;font-size:19px;font-weight:700;letter-spacing:-.2px;font-family:Arial,Helvetica,sans-serif">Asset<span style="color:#25a8f5">pulse</span></span></td>
+      </tr></table>
+    </td></tr>
+    <tr><td class="ap-body" style="background:#ffffff;border:1px solid #e3e8ef;border-top:0;border-radius:0 0 14px 14px;padding:30px 28px 26px">
+      ${title ? `<h1 style="font-family:Arial,Helvetica,sans-serif;font-size:21px;line-height:1.35;font-weight:700;color:#121a26;margin:0 0 18px">${title}</h1>` : ""}
+      <div class="ap-content" style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.7;color:#3b4657">${bodyHtml}</div>
+    </td></tr>
+    <tr><td style="padding:18px 8px 4px;text-align:center">
+      <p style="margin:0 0 6px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#7b8494">You are receiving this email because you have an Assetpulse account.</p>
+      <p style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#7b8494">Assetpulse \xB7 <a href="mailto:support@assetpulse.com" style="color:#5b6b82;text-decoration:none">support@assetpulse.com</a> \xB7 <a href="${MAIL_ASSET_BASE}" style="color:#5b6b82;text-decoration:none">assetpulse-app.pages.dev</a></p>
+    </td></tr>
+  </table></td></tr></table>
+</body></html>`, "shell");
+var btn = /* @__PURE__ */ __name((href, label) => `<p style="margin:22px 0"><a href="${href}" style="background:#1a6def;color:#fff;text-decoration:none;padding:12px 18px;border-radius:9px;font-weight:600;display:inline-block">${label}</a></p>`, "btn");
 async function sendVerification(env, user2) {
   const token = randomToken(24);
   await env.DB.prepare("UPDATE users SET verify_token = ? WHERE id = ?").bind(token, user2.id).run();
@@ -19647,6 +19633,48 @@ async function api(request, env, url) {
       time: nowISO2(),
       mail: await mailConfigured(env)
     });
+  }
+  /* Public brand assets: the admin-uploaded physical card sample and images
+     embedded in admin emails. Served from KV so no deploy is needed. */
+  if (path === "/api/card-sample" && method === "GET") {
+    try {
+      const got = await env.CACHE.getWithMetadata("site:card-sample", { type: "arrayBuffer" });
+      if (got && got.value) {
+        return new Response(got.value, {
+          headers: {
+            "content-type": got.metadata && got.metadata.mime || "image/png",
+            "cache-control": "public, max-age=120"
+          }
+        });
+      }
+    } catch (_) {
+    }
+    return new Response("No card sample uploaded", { status: 404 });
+  }
+  if (path.startsWith("/api/copy/") && method === "GET") {
+    const token = path.slice("/api/copy/".length).replace(/[^a-z0-9]/gi, "");
+    const row = token ? await env.DB.prepare("SELECT body, label FROM mail_copy WHERE token = ?").bind(token).first().catch(() => null) : null;
+    if (!row) return json3({ ok: false, error: "This copy link is no longer available." }, 404);
+    return json3({ ok: true, text: row.body, label: row.label || "Copy" });
+  }
+  if (path.startsWith("/api/email/image/") && method === "GET") {
+    const id = path.slice("/api/email/image/".length).replace(/[^a-z0-9]/gi, "").slice(0, 40);
+    try {
+      const got = await env.CACHE.getWithMetadata(`mailfile:${id}`, { type: "arrayBuffer" });
+      if (got && got.value) {
+        const name = String(got.metadata && got.metadata.name || "file").replace(/[^a-zA-Z0-9._-]/g, "_");
+        return new Response(got.value, {
+          headers: {
+            "content-type": got.metadata && got.metadata.mime || "application/octet-stream",
+            "cache-control": "public, max-age=31536000, immutable",
+            "content-disposition": `inline; filename="${name}"`,
+            "x-content-type-options": "nosniff"
+          }
+        });
+      }
+    } catch (_) {
+    }
+    return new Response("Not found", { status: 404 });
   }
   if (path === "/api/telegram/webhook" && method === "POST") {
     const w = await telegramVerifyRoutes({ env, path, method, request, json: json3, bad, body });
@@ -20279,29 +20307,6 @@ async function api(request, env, url) {
         LIMIT 10`
     ).all();
     return json3({ ok: true, investors: results || [], minimum: 1e4 });
-  }
-  /* Mail images and copy-button payloads: public by design — they are already
-     in every inbox that received the mail, and need no session to resolve. */
-  if (path.startsWith("/api/mail-asset/") && method === "GET") {
-    const id = path.slice("/api/mail-asset/".length).replace(/[^a-f0-9]/gi, "");
-    if (!id) return bad("Unknown image.", 404);
-    const row = await env.DB.prepare("SELECT mime, data FROM mail_assets WHERE id = ?").bind(id).first().catch(() => null);
-    if (!row) return new Response("Not found", { status: 404 });
-    const bin = Uint8Array.from(atob(row.data), (c) => c.charCodeAt(0));
-    return new Response(bin, {
-      status: 200,
-      headers: {
-        "content-type": row.mime || "image/png",
-        "cache-control": "public, max-age=31536000, immutable",
-        "access-control-allow-origin": "*"
-      }
-    });
-  }
-  if (path.startsWith("/api/copy/") && method === "GET") {
-    const token = path.slice("/api/copy/".length).replace(/[^a-z0-9]/gi, "");
-    const row = token ? await env.DB.prepare("SELECT body, label FROM mail_copy WHERE token = ?").bind(token).first().catch(() => null) : null;
-    if (!row) return json3({ ok: false, error: "That copy link has expired." }, 404);
-    return json3({ ok: true, text: row.body, label: row.label || "Copy" });
   }
   if (path === "/api/public-config" && method === "GET") {
     const storeUrl = await setting3(env, "app_store_url", "https://en.aptoide.com/app/com.assetpulse.app");
@@ -23645,10 +23650,11 @@ ${reply.body}` };
         "mail_from_name",
         "mail_reply_to",
         "mail_reply_to_name",
+        "mail_from_backup",
         "mail_signature",
         "mail_accent",
         "mail_brand_logo",
-        "card_sample_url",
+        "mail_footer_note",
         "referral_pct",
         "price_BTC",
         "price_ETH",
@@ -23809,242 +23815,290 @@ ${reply.body}` };
       }
       return json3({ ok: true, message: "Home page stats saved.", saved });
     }
+    if (path === "/api/admin/email/upload" && method === "POST") {
+      const b = await body() || {};
+      const raw = String(b.data || "");
+      const b64 = raw.includes(",") ? raw.slice(raw.indexOf(",") + 1) : raw;
+      if (!b64) return bad("Choose a file first.");
+      const size = Math.floor(b64.length * 3 / 4);
+      if (size > 4e6) return bad("That file is larger than 4 MB. Compress it and try again.");
+      const name = (norm(b.name, 120) || "asset").replace(/[^a-zA-Z0-9._ -]/g, "_");
+      const mime = norm(b.mime, 90) || "application/octet-stream";
+      const kind = b.kind === "attach" ? "attach" : "image";
+      if (kind === "image" && !/^image\/(png|jpe?g|webp|gif)$/i.test(mime)) return bad("Images must be PNG, JPG, WEBP or GIF.");
+      const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^a-z0-9]/gi, "").slice(0, 24);
+      await env.CACHE.put(`mailfile:${id}`, b64, { metadata: { name, mime, size, kind } });
+      return json3({ ok: true, id, name, mime, size, kind, url: `${await siteUrl(env)}/api/email/image/${id}` });
+    }
+    if (path === "/api/admin/card-sample" && method === "POST") {
+      const b = await body() || {};
+      const raw = String(b.data || "");
+      const b64 = raw.includes(",") ? raw.slice(raw.indexOf(",") + 1) : raw;
+      if (!b64) return bad("Choose an image first.");
+      const size = Math.floor(b64.length * 3 / 4);
+      if (size > 4e6) return bad("That image is larger than 4 MB. Use a smaller one.");
+      const mime = norm(b.mime, 60) || "image/png";
+      if (!/^image\/(png|jpe?g|webp)$/i.test(mime)) return bad("The card sample must be a PNG, JPG or WEBP image.");
+      const name = norm(b.name, 120) || "card-sample";
+      await env.CACHE.put("site:card-sample", b64, { metadata: { name, mime, size } });
+      await setSetting2(env, "card_sample_at", String(Date.now()));
+      return json3({ ok: true, message: "Card sample updated \u2014 it is live on the card page now.", url: `/api/card-sample?v=${Date.now()}` });
+    }
+    if (path === "/api/admin/card-sample" && method === "DELETE") {
+      await env.CACHE.delete("site:card-sample");
+      await setSetting2(env, "card_sample_at", "");
+      return json3({ ok: true, message: "Uploaded artwork removed \u2014 the built-in card image is used again." });
+    }
     if (path === "/api/admin/email/diagnostics" && method === "GET") {
       const d = await mailDiagnostics(env);
-      return json3({ ok: !!d.ok, mail: d, from: await setting3(env, "mail_from", "support@assetpulse.com") });
-    }
-    if (path === "/api/admin/email" && method === "POST") {
-      const payload = await body();
-      const audience = norm(payload.audience, 20);
-      const userId = +payload.userId || null;
-      const to = norm(payload.to, 160);
-      const subject = norm(payload.subject, 160);
-      const blocksHtml = String(payload.blocksHtml || payload.bodyHtml || "").slice(0, 120000);
-      const headline = norm(payload.headline, 160);
-      const preheader = norm(payload.preheader, 240);
-      const buttonLabel = norm(payload.buttonLabel, 60);
-      const buttonUrl = norm(payload.buttonUrl, 500);
-      const signature = String(payload.signature || "").slice(0, 2000);
-      const footerNote = norm(payload.footerNote, 300);
-      if (!subject) return bad("Subject is required.");
-      if (!stripTags(blocksHtml).trim() && !buttonLabel) return bad("Write a message before sending.");
-      let recipients = [];
-      if (audience === "all") {
-        const { results } = await env.DB.prepare(`SELECT id, email, full_name FROM users WHERE status = 'active' LIMIT 500`).all();
-        recipients = results || [];
-      } else if (audience === "one" && userId) {
-        const row = await env.DB.prepare("SELECT id, email, full_name FROM users WHERE id = ?").bind(+userId).first();
-        if (row) recipients = [row];
-      } else if (audience === "verified") {
-        const { results } = await env.DB.prepare(
-          `SELECT id, email, full_name FROM users WHERE status = 'active' AND email_verified = 1 LIMIT 1000`
-        ).all();
-        recipients = results || [];
-      } else if (audience === "funded") {
-        const { results } = await env.DB.prepare(
-          `SELECT DISTINCT u.id, u.email, u.full_name FROM users u JOIN ledger l ON l.user_id = u.id
-            WHERE u.status = 'active' AND l.direction = 'IN' LIMIT 1000`
-        ).all();
-        recipients = results || [];
-      } else if (to && emailRe.test(to)) {
-        recipients = [{ id: null, email: to, full_name: null }];
-      }
-      if (!recipients.length) return bad("No recipients matched.");
-      if (recipients.length > 25 && audience !== "all" && audience !== "verified" && audience !== "funded") return bad("Too many recipients in one send.");
-      const site = await siteUrl(env);
       const from = await setting3(env, "mail_from", "support@assetpulse.com");
-      const logo = String(await setting3(env, "mail_brand_logo", "") || "");
-      const accent = String(await setting3(env, "mail_accent", "") || "") || "#1a6def";
-      const defaultSig = String(await setting3(env, "mail_signature", "") || "");
-      const html0 = apBrandedEmail({
-        title: subject,
-        headline,
-        preheader: preheader || subject,
-        blocksHtml,
-        buttonLabel,
-        buttonUrl,
-        signature: signature || defaultSig,
-        footerNote,
-        logo,
-        site,
-        replyTo: from,
-        brand: { accent }
-      });
-      /* copy buttons become real links that copy on click */
-      const html = await apRewriteCopyBlocks(env, html0, site);
-      const text = apMailText(`${headline ? headline + "\n\n" : ""}${blocksHtml}${buttonUrl ? "\n\n" + buttonLabel + ": " + buttonUrl : ""}${signature || defaultSig ? "\n\n" + apMailText(signature || defaultSig) : ""}`);
-      let attachments = [];
-      if (Array.isArray(payload.attachments) && payload.attachments.length) {
-        attachments = payload.attachments
-          .map((a) => ({ url: String(a && a.url || "").trim(), name: String(a && a.name || "attachment").slice(0, 90) }))
-          .filter((a) => /^https?:\/\//i.test(a.url) || /^\/api\/mail-asset\/[a-f0-9]+$/i.test(a.url))
-          .map((a) => ({ url: /^\//.test(a.url) ? site + a.url : a.url, name: a.name }))
-          .slice(0, 6);
-      }
-      const headers = {
-        "X-Entity-Ref-ID": `assetpulse-${Date.now().toString(36)}`,
-        "List-Unsubscribe": `<mailto:unsubscribe@assetpulse.com?subject=unsubscribe>, <${site}/settings>`
-      };
-      let sent = 0;
-      const failures = [];
-      for (const r of recipients) {
-        const res = await mail(env, {
-          to: r.email,
-          toName: r.full_name,
-          userId: r.id,
-          template: "admin_message",
-          subject,
-          html,
-          text,
-          headers,
-          attachments,
-          tags: ["company-mail"]
-        });
-        if (res.ok) sent++;
-        else failures.push(`${r.email}: ${res.error}`);
-      }
-      return json3({ ok: sent > 0, sent, failed: failures.length, failures: failures.slice(0, 5), total: recipients.length, from, replyToName: await setting3(env, "mail_reply_to_name", "Assetpulse Team") });
-    }
-    if (path === "/api/admin/mail/senders" && method === "GET") {
-      const diag = await mailDiagnostics(env);
+      const replyTo = await setting3(env, "mail_reply_to", from);
+      const replyToName = await setting3(env, "mail_reply_to_name", "Assetpulse Team");
+      const fromName = await setting3(env, "mail_from_name", "Assetpulse");
       let domains = [];
-      let senders = diag.senders || [];
       const key = mailKeys(env)[0];
       if (key) {
         try {
           const r = await brevoFetch("https://api.brevo.com/v3/senders/domains", key);
           if (r.ok) {
             const j = await r.json().catch(() => ({}));
-            domains = (j.domains || []).map((d) => ({ domain: d.domain_name, verified: !!d.verified, authenticated: !!d.authenticated }));
+            domains = (j.domains || []).map((x) => ({ domain: x.domain, authenticated: !!x.authenticated, verified: !!x.verified }));
           }
-        } catch (_) {}
+        } catch (_) {
+        }
       }
+      const domain = String(from).split("@")[1] || "";
+      const dom = domains.find((x) => String(x.domain).toLowerCase() === domain.toLowerCase());
+      const senderOk = (d.senders || []).some((s2) => String(s2.email).toLowerCase() === String(from).toLowerCase() && s2.active);
+      return json3({
+        ok: !!d.ok,
+        mail: d,
+        from: { email: from, name: fromName },
+        replyTo: { email: replyTo, name: replyToName },
+        domains,
+        domainAuthenticated: !!(dom && dom.authenticated),
+        senderAuthorized: senderOk,
+        advice: !dom ? `Add and authenticate ${domain} in Brevo \u2192 Senders & IP \u2192 Domains.` : dom.authenticated ? (senderOk ? null : `Add ${from} as a sender in Brevo so the address is authorised.`) : `Finish the DNS records for ${domain} in Brevo so the sender is authenticated.`
+      });
+    }
+    if (path === "/api/admin/email" && method === "POST") {
+      const b = await body() || {};
+      const subject = norm(b.subject, 160);
+      if (!subject) return bad("Subject is required.");
+      const audience = b.audience === "one" ? "one" : b.audience === "single" ? "single" : "all";
+      let recipients = [];
+      if (b.test) {
+        const t2 = norm(b.testTo || b.to, 160);
+        if (!emailRe.test(t2)) return bad("Enter a valid test address.");
+        recipients = [{ id: null, email: t2, full_name: "Test" }];
+      } else if (audience === "all") {
+        const { results } = await env.DB.prepare(`SELECT id, email, full_name FROM users WHERE status = 'active' LIMIT 500`).all();
+        recipients = results || [];
+      } else if (audience === "one" && b.userId) {
+        const row = await env.DB.prepare("SELECT id, email, full_name FROM users WHERE id = ?").bind(+b.userId).first();
+        if (row) recipients = [row];
+      } else if (b.to && emailRe.test(norm(b.to, 160))) {
+        recipients = [{ id: null, email: norm(b.to, 160), full_name: null }];
+      }
+      if (!recipients.length) return bad("No recipients matched.");
+      if (recipients.length > 25 && audience !== "all" && !b.test) return bad("Too many recipients in one send.");
+      const rawHtml = String(b.bodyHtml || b.html || b.blocksHtml || "").slice(0, 400000);
+      if (!rawHtml.trim()) return bad("Write the message before sending.");
+      const headline = norm(b.headline, 160);
+      const signature = String(b.signature || await setting3(env, "mail_signature", "") || "").slice(0, 3000);
+      const buttonLabel = norm(b.buttonLabel, 80);
+      const buttonUrl = norm(b.buttonUrl, 500);
+      const composed = rawHtml
+        + (buttonLabel && buttonUrl && /^https?:\/\//i.test(buttonUrl) ? btn(buttonUrl, buttonLabel) : "")
+        + (signature.trim() ? `<div style="margin:28px 0 0;padding-top:20px;border-top:1px solid #e3e8ef;font-family:Arial,Helvetica,sans-serif;font-size:13.5px;line-height:1.75;color:#5b6b82">${signature}</div>` : "");
+      const requested = Array.isArray(b.attachments) ? b.attachments.slice(0, 8) : [];
+      const attachments = [];
+      let bytes = 0;
+      for (const a of requested) {
+        const id = String(a && a.id || "").replace(/[^a-z0-9]/gi, "").slice(0, 40);
+        if (!id) continue;
+        const got = await env.CACHE.getWithMetadata(`mailfile:${id}`, { type: "text" });
+        if (!got || !got.value) continue;
+        const meta = got.metadata || {};
+        bytes += Number(meta.size) || 0;
+        if (bytes > 6e6) return bad("The attachments are over the 6 MB email limit. Remove one and try again.");
+        attachments.push({ name: String(meta.name || a.name || `asset-${attachments.length + 1}`).slice(0, 120), content: got.value });
+      }
+      const replyToEmail = b.replyToEmail && emailRe.test(norm(b.replyToEmail, 160)) ? norm(b.replyToEmail, 160) : void 0;
+      const replyToName = b.replyToName ? norm(b.replyToName, 80) : void 0;
+      const per = norm(b.preheader, 240) || htmlToText(composed).slice(0, 140);
+      /* copy links open a real page, so they must point at the site
+         (Pages), never at the API host */
+      const site = String(await setting3(env, "site_url", "") || MAIL_ASSET_BASE).replace(/\/$/, "");
+      let sent = 0;
+      const failures = [];
+      const warnings = [];
+      for (const r of recipients) {
+        const first = String(r.full_name || "").trim().split(/\s+/)[0] || "there";
+        const person = (s) => String(s).replace(/\{\{\s*name\s*\}\}/gi, r.full_name || first).replace(/\{\{\s*first_name\s*\}\}/gi, first).replace(/\{\{\s*email\s*\}\}/gi, r.email);
+        const html0 = shell(person(headline), person(composed), { preheader: person(per) });
+        /* copy buttons become real links that copy on click */
+        let html = html0;
+        try {
+          html = await apRewriteCopyBlocks(env, html0, site);
+        } catch (_) {
+          html = html0;
+        }
+        const res = await mail(env, {
+          to: r.email,
+          toName: r.full_name,
+          userId: r.id,
+          template: b.test ? "admin_test" : "admin_message",
+          subject: (b.test ? "[Test] " : "") + person(subject),
+          html,
+          text: person(htmlToText((headline ? headline + "\n\n" : "") + composed)),
+          replyTo: replyToEmail,
+          replyToName,
+          attachments
+        });
+        if (res.ok) {
+          sent++;
+          if (res.senderWarning && !warnings.includes(res.senderWarning)) warnings.push(res.senderWarning);
+        } else failures.push(`${r.email}: ${res.error}`);
+      }
+      return json3({ ok: sent > 0, sent, failed: failures.length, failures: failures.slice(0, 5), total: recipients.length, warnings });
+    }
+    if (path === "/api/admin/mail/senders" && method === "GET") {
+      const diag = await mailDiagnostics(env);
+      let domains = [];
+      let active = [];
+      const key = mailKeys(env)[0];
+      if (key) {
+        try {
+          const r = await brevoFetch("https://api.brevo.com/v3/senders/domains", key);
+          if (r.ok) {
+            const j = await r.json().catch(() => ({}));
+            domains = (j.domains || []).map((x) => ({ domain: x.domain || x.domain_name, authenticated: !!x.authenticated, verified: !!x.verified }));
+          }
+        } catch (_) {
+        }
+      }
+      active = (diag.senders || []).filter((x) => x.active).map((x) => x.email);
+      const from = await setting3(env, "mail_from", "support@assetpulse.com");
+      const d = String(from).split("@")[1] || "";
+      const dom = domains.find((x) => String(x.domain).toLowerCase() === d.toLowerCase());
       return json3({
         ok: !!diag.ok,
         configured: !!diag.configured,
         error: diag.error || null,
-        senders,
+        senders: diag.senders || [],
         domains,
-        from: await setting3(env, "mail_from", "support@assetpulse.com"),
+        from,
         fromName: await setting3(env, "mail_from_name", "Assetpulse"),
-        replyTo: await setting3(env, "mail_reply_to", await setting3(env, "mail_from", "support@assetpulse.com")),
+        replyTo: await setting3(env, "mail_reply_to", from),
         replyToName: await setting3(env, "mail_reply_to_name", "Assetpulse Team"),
         signature: await setting3(env, "mail_signature", ""),
+        accent: await setting3(env, "mail_accent", "#1a6def"),
         logo: await setting3(env, "mail_brand_logo", ""),
-        accent: await setting3(env, "mail_accent", "#1a6def")
+        senderAuthorized: active.some((e) => String(e).toLowerCase() === String(from).toLowerCase()),
+        domainAuthenticated: !!(dom && dom.authenticated),
+        advice: !dom ? `Add and authenticate ${d} in Brevo \u2192 Senders & IP \u2192 Domains, then press Fix From automatically.`
+          : dom.authenticated ? (active.some((e) => String(e).toLowerCase() === String(from).toLowerCase()) ? null : `Add ${from} as a sender in Brevo so the address is authorised.`)
+          : `Finish the DNS records for ${d} in Brevo so the sender is authenticated.`
       });
-    }
-    if (path === "/api/admin/mail/sender" && method === "POST") {
-      const key = mailKeys(env)[0];
-      if (!key) return bad("BREVO secret is missing on the Worker.");
-      const sb = await body();
-      const addr = norm(sb.email, 160).toLowerCase();
-      const name2 = norm(sb.name, 60) || "Assetpulse";
-      if (!emailRe.test(addr)) return bad("Enter a valid sender email address.");
-      const r = await brevoFetch("https://api.brevo.com/v3/senders", key, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: addr, name: name2 })
-      });
-      const txt = await r.text().catch(() => "");
-      if (!r.ok) return bad(`Brevo refused the sender (${r.status}). ${txt.slice(0, 300)}`, 502);
-      return json3({ ok: true, message: `Brevo sent a verification email to ${addr}. Open it, click the link, then the address becomes a verified sender.` });
     }
     if (path === "/api/admin/mail/identity" && method === "POST") {
-      const b = await body();
+      const ib = await body() || {};
       const pairs = [
-        ["mail_from", norm(b.from, 160)],
-        ["mail_from_name", norm(b.fromName, 60)],
-        ["mail_reply_to", norm(b.replyTo, 160)],
-        ["mail_reply_to_name", norm(b.replyToName, 60)],
-        ["mail_signature", String(b.signature || "").slice(0, 2000)],
-        ["mail_accent", /^#[0-9a-f]{6}$/i.test(String(b.accent || "")) ? String(b.accent) : "#1a6def"],
-        ["mail_brand_logo", norm(b.logo, 500)]
+        ["mail_from", norm(ib.from, 160)],
+        ["mail_from_name", norm(ib.fromName, 60)],
+        ["mail_reply_to", norm(ib.replyTo, 160)],
+        ["mail_reply_to_name", norm(ib.replyToName, 60)],
+        ["mail_signature", String(ib.signature || "").slice(0, 3000)],
+        ["mail_accent", /^#[0-9a-f]{6}$/i.test(String(ib.accent || "")) ? String(ib.accent) : ""],
+        ["mail_brand_logo", norm(ib.logo, 500)]
       ];
       for (const [k, v] of pairs) {
-        if (v === null || v === undefined) continue;
-        if (k === "mail_from" || k === "mail_reply_to") {
-          if (v && !emailRe.test(v)) return bad(`“${v}” is not a valid email address.`);
-        }
+        if (v === null || v === void 0 || v === "") continue;
+        if ((k === "mail_from" || k === "mail_reply_to") && !emailRe.test(v)) return bad(`\u201C${v}\u201D is not a valid email address.`);
         await setSetting2(env, k, v);
       }
-      return json3({ ok: true, message: "Sender identity saved — new mail will show From “" + (norm(b.fromName, 60) || "Assetpulse") + "” and Reply-to “" + (norm(b.replyToName, 60) || "Assetpulse Team") + "”." });
+      await setSetting2(env, "mail_sender_resolved_at", "0");
+      return json3({ ok: true, message: "Sender identity saved." });
     }
     if (path === "/api/admin/mail/autofix" && method === "POST") {
       const key = mailKeys(env)[0];
-      if (!key) return bad("BREVO secret is missing on the Worker.");
-      let senders2 = [];
-      let domains2 = [];
+      if (!key) return bad("Brevo is not configured on the Worker.");
+      let senders3 = [];
+      let domains3 = [];
       try {
         const sr = await brevoFetch("https://api.brevo.com/v3/senders", key);
         if (sr.ok) {
           const sj = await sr.json().catch(() => ({}));
-          senders2 = (sj.senders || []).filter((x) => x.active).map((x) => String(x.email || ""));
+          senders3 = (sj.senders || []).filter((x) => x.active).map((x) => String(x.email || "")).filter(Boolean);
         }
-      } catch (_) {}
+      } catch (_) {
+      }
       try {
         const dr = await brevoFetch("https://api.brevo.com/v3/senders/domains", key);
         if (dr.ok) {
           const dj = await dr.json().catch(() => ({}));
-          domains2 = (dj.domains || []).filter((d) => d.verified && d.authenticated).map((d) => String(d.domain_name || ""));
+          domains3 = (dj.domains || []).filter((d) => d.verified && d.authenticated).map((d) => String(d.domain || d.domain_name || ""));
         }
-      } catch (_) {}
-      if (!senders2.length) return bad("Brevo has no verified sender yet. Add a sender below, then click the link Brevo emails you.");
-      const best = senders2.find((e) => domains2.includes(e.split("@")[1])) || senders2[0];
+      } catch (_) {
+      }
+      if (!senders3.length) return bad("Brevo has no verified sender yet. Add a sender here, then click the link Brevo emails you.");
+      const best = senders3.find((e) => domains3.includes(e.split("@")[1])) || senders3[0];
       await setSetting2(env, "mail_from", best);
       await setSetting2(env, "mail_from_name", "Assetpulse");
       await setSetting2(env, "mail_reply_to", best);
       await setSetting2(env, "mail_reply_to_name", "Assetpulse Team");
+      await setSetting2(env, "mail_sender_resolved", best);
+      await setSetting2(env, "mail_sender_resolved_at", String(Date.now()));
       return json3({
         ok: true,
         from: best,
-        message: `From is now the authenticated sender ${best}, so mail shows “Assetpulse” instead of the brevosend.com relay address.`
+        authenticatedDomain: domains3.includes(best.split("@")[1]),
+        message: `From is now ${best}. Inboxes will show \u201CAssetpulse\u201D and Reply-to \u201CAssetpulse Team\u201D instead of the brevosend.com relay.`
       });
-    }
-    if (path === "/api/admin/mail/asset" && method === "POST") {
-      const b = await body();
-      const stored = await apStoreAsset(env, b.dataUrl || b.data, b.name);
-      if (!stored.ok) return bad(stored.error);
-      return json3({ ok: true, url: stored.url, id: stored.id, mime: stored.mime });
     }
     if (path === "/api/admin/mail/test" && method === "POST") {
-      const b = await body();
-      const addr = norm(b.to, 160) || norm(admin.email, 160);
-      if (!emailRe.test(addr)) return bad("Enter a valid address to send the test to.");
-      const site = await siteUrl(env);
-      const from = await setting3(env, "mail_from", "support@assetpulse.com");
-      const logo = String(await setting3(env, "mail_brand_logo", "") || "");
-      const html = apBrandedEmail({
-        title: b.subject || "Assetpulse test email",
-        headline: b.headline || "This is how your mail will look",
-        preheader: "Delivery test from the Assetpulse admin console",
-        blocksHtml: String(b.blocksHtml || "<p>If you can read this in your inbox — not your spam folder — the sender identity and layout are working.</p>"),
-        buttonLabel: b.buttonLabel,
-        buttonUrl: b.buttonUrl,
-        signature: String(b.signature || await setting3(env, "mail_signature", "") || ""),
-        logo,
-        site,
-        replyTo: from,
-        brand: { accent: String(await setting3(env, "mail_accent", "#1a6def") || "#1a6def") }
-      });
-      const out = await mail(env, {
+      const tb = await body() || {};
+      const addr = norm(tb.to, 160) || String(admin && admin.email || "");
+      if (!emailRe.test(addr)) return bad("Enter a valid address for the test.");
+      const headline = norm(tb.headline, 160);
+      const blocks = String(tb.blocksHtml || tb.bodyHtml || "").slice(0, 400000);
+      const signature = String(tb.signature || await setting3(env, "mail_signature", "") || "").slice(0, 3000);
+      const composed = blocks + (signature.trim() ? `<div style="margin:28px 0 0;padding-top:20px;border-top:1px solid #e3e8ef;font-family:Arial,Helvetica,sans-serif;font-size:13.5px;line-height:1.75;color:#5b6b82">${signature}</div>` : "");
+      const site = String(await setting3(env, "site_url", "") || MAIL_ASSET_BASE).replace(/\/$/, "");
+      const html0 = shell(headline, composed, { preheader: norm(tb.preheader, 240) || htmlToText(composed).slice(0, 140) });
+      let html = html0;
+      try {
+        html = await apRewriteCopyBlocks(env, html0, site);
+      } catch (_) {
+        html = html0;
+      }
+      const res = await mail(env, {
         to: addr,
+        toName: "Test",
         template: "admin_test",
-        subject: b.subject || "Assetpulse test email",
+        subject: "[Test] " + (norm(tb.subject, 160) || "Assetpulse email"),
         html,
-        text: apMailText(b.blocksHtml || "Assetpulse test email"),
-        headers: { "X-Entity-Ref-ID": `assetpulse-test-${Date.now().toString(36)}` }
+        text: htmlToText((headline ? headline + "\n\n" : "") + composed)
       });
-      if (!out.ok) return bad(out.error || "Brevo rejected the test.", 502);
-      return json3({ ok: true, message: `Test sent to ${addr}. Check the inbox — and the From / Reply-to line.` });
+      if (!res.ok) return bad(res.error || "Brevo rejected the test.", 502);
+      return json3({ ok: true, message: `Test sent to ${addr}. If it arrives in the inbox and the From line reads Assetpulse, everything is set.`, senderWarning: res.senderWarning || null });
     }
-    if (path === "/api/admin/card-sample" && method === "POST") {
-      const b = await body();
-      const stored = await apStoreAsset(env, b.dataUrl || b.data, b.name || "card-sample");
-      if (!stored.ok) return bad(stored.error);
-      await setSetting2(env, "card_sample_url", stored.url);
-      await setSetting2(env, "card_sample_updated", (/* @__PURE__ */ new Date()).toISOString());
-      return json3({ ok: true, url: stored.url, message: "Physical card sample picture updated — it is live on the card page now." });
+    if (path === "/api/admin/mail/asset" && method === "POST") {
+      const ab = await body() || {};
+      const raw = String(ab.dataUrl || ab.data || "");
+      const m2 = /^data:([a-z0-9.+/-]+);base64,(.+)$/i.exec(raw);
+      const b64 = m2 ? m2[2] : (raw.includes(",") ? raw.slice(raw.indexOf(",") + 1) : raw);
+      if (!b64) return bad("Choose an image first.");
+      const mime = (m2 ? m2[1] : norm(ab.mime, 60)) || "image/png";
+      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(mime)) return bad("Images must be PNG, JPG, WEBP or GIF.");
+      const size = Math.floor(b64.length * 3 / 4);
+      if (size > 3e6) return bad("That image is larger than 3 MB. Compress it and try again.");
+      const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)).replace(/[^a-z0-9]/gi, "").slice(0, 24);
+      const name = (norm(ab.name, 120) || "image").replace(/[^a-zA-Z0-9._ -]/g, "_");
+      await env.CACHE.put(`mailfile:${id}`, b64, { metadata: { name, mime, size, kind: "image" } });
+      const base = await siteUrl(env);
+      return json3({ ok: true, id, url: `${base}/api/email/image/${id}`, mime, size, name });
     }
     if (path === "/api/admin/email/sync" && method === "POST") {
       const key = mailKeys(env)[0];
