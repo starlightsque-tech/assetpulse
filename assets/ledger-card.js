@@ -325,6 +325,8 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
   const latest = rev.latest || rev.today || null;
   const today = rev.today || null;
   const shown = today || latest;
+  const cycleSettled = !!(rev.cycle && rev.cycle.settled);
+  const cycleState = today ? (cycleSettled ? 'closed' : 'live') : '';
   const dayLabel = today ? "Today's revenue" : (latest ? `Latest revenue · ${fmtDay(latest.day)}` : 'Latest revenue');
 
   const total = NUM(me && me.todayEstimate);
@@ -338,8 +340,8 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
         <div class="aprev-total numeric" data-rev-total>${fmtUSD(rev.total, 2)}</div>
         <div class="aprev-total-lbl">cumulative revenue · last ${rev.series.length || days} days</div>
       </div>
-      <span class="aprev-badge" title="${today ? (up ? 'The trade desk is in profit for the day' : 'The day is closing at a loss') : (latest ? `Latest closed cycle · ${fmtDay(latest.day)}` : 'No cycle has closed yet')}">
-        <i class="aprev-live-dot"></i>${today ? (up ? 'Profit today' : 'Loss today') : (latest ? (up ? 'Latest cycle in profit' : 'Latest cycle at a loss') : 'Awaiting cycle')}
+      <span class="aprev-badge" title="${today ? `${cycleSettled ? "Today's cycle has closed (23:00 UTC)" : "Today's cycle is live — the desk settles at 23:00 UTC"}` : (latest ? `Latest closed cycle · ${fmtDay(latest.day)}` : 'No cycle has closed yet')}">
+        <i class="aprev-live-dot"></i>${today ? `${up ? 'Profit today' : 'Loss today'} · ${cycleState}` : (latest ? (up ? 'Latest cycle in profit' : 'Latest cycle at a loss') : 'Awaiting cycle')}
       </span>
     </div>
 
@@ -351,7 +353,7 @@ export async function renderLedgerCard(host, { days = 30, showPlans = true, heig
         <b class="numeric">${shown ? fmtUSD(shown.revenue, 0) : '—'}</b>
       </div>
       <div class="aprev-strip-tile">
-        <span class="aprev-strip-lbl">${today ? 'Day result' : 'Latest day result'}</span>
+        <span class="aprev-strip-lbl">${today ? `Day result · ${cycleState}` : 'Latest day result'}</span>
         <b class="numeric ${shown && NUM(shown.net_return) < 0 ? 'aprev-neg' : 'aprev-pos'}">${shown ? `${NUM(shown.net_return) >= 0 ? '+' : ''}${NUM(shown.net_return).toFixed(2)}%` : '—'}</b>
       </div>
       ${publicView ? `<div class="aprev-strip-tile">

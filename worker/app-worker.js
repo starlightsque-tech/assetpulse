@@ -19213,6 +19213,18 @@ async function api(request, env, url) {
       }
     }
     const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    /* has the desk closed today's cycle? a settlement run is written at the
+       23:00 UTC close — until then today's revenue is live, not final */
+    let cycle = { day: todayKey, settled: false, closes_utc: "23:00" };
+    if (env.BOOK_DB) {
+      try {
+        const run = await env.BOOK_DB.prepare(
+          "SELECT cycle_date, status FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1"
+        ).bind(todayKey).first();
+        cycle = { day: todayKey, settled: !!run && String(run.status || "") !== "open", status: run ? String(run.status || "closed") : "open", closes_utc: "23:00" };
+      } catch (_) {
+      }
+    }
     const latest = series.length ? series[series.length - 1] : null;
     /* "today" is only today's own cycle — a closed yesterday is never
        presented as today's revenue or today's P&L */
@@ -19224,6 +19236,7 @@ async function api(request, env, url) {
       today: today4,
       latest,
       today_key: todayKey,
+      cycle,
       live,
       // green while the day is profitable, red when it closes at a loss
       up: (today4 || latest) ? Number((today4 || latest).net_return) >= 0 : true,
