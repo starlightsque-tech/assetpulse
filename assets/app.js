@@ -626,7 +626,7 @@ function injectChrome(me) {
     const out = e.target.closest('[data-logout]');
     if (out) {
       e.preventDefault();
-      api('/api/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => { window.__me = null; location.href = '/'; });
+      api('/api/auth/logout', { method: 'POST' }).catch(() => {}).finally(() => { window.__me = null; try { sessionStorage.removeItem('ap_admin_token'); } catch (_) {} location.href = '/'; });
       return;
     }
     const inst = e.target.closest('[data-install]');
@@ -1782,6 +1782,8 @@ PAGES.login = async () => {
         toast('Signed in, but this browser did not keep the session. Allow cookies for this site, then sign in again.', 'err');
         return;
       }
+      /* a fresh sign-in ends any admin impersonation this tab was holding */
+      try { sessionStorage.removeItem('ap_admin_token'); } catch (_) {}
       location.href = me.user.role === 'admin' ? '/admin' : (r.redirect && r.redirect !== '/admin' ? r.redirect : '/dashboard');
     } catch (err) { toast(err.message, 'err'); btn.disabled = false; btn.textContent = 'Sign in'; }
   };

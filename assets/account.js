@@ -1,7 +1,7 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=53';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=54';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=51';
@@ -50,13 +50,37 @@ document.addEventListener('click', async (ev) => {
 
 /* When an admin uses "Login as user", keep their own session token and show a
    fixed way back to the admin console on every investor page. */
-function paintReturnToAdmin() {
+async function paintReturnToAdmin() {
   if (typeof document === 'undefined') return;
-  let token = '';
-  try { token = sessionStorage.getItem('ap_admin_token') || ''; } catch (_) {}
-  if (!token || location.pathname.startsWith('/admin')) {
+  const drop = () => {
     const ex = document.querySelector('[data-return-admin]');
     if (ex) ex.remove();
+  };
+  let token = '';
+  try { token = sessionStorage.getItem('ap_admin_token') || ''; } catch (_) {}
+  if (!token || location.pathname.startsWith('/admin')) { drop(); return; }
+  /* the token alone is not enough — it must still be an admin session, so an
+     investor never sees this button on a device where an operator once used
+     "Login as user" */
+  let admin = false;
+  let checked = false;
+  try {
+    const r = await fetch('/api/session/admin-check', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token })
+    }).then((x) => x.json());
+    checked = true;
+    admin = !!(r && r.admin);
+  } catch (_) {
+    /* offline: keep the way back rather than strand the operator */
+    admin = true;
+  }
+  if (checked && !admin) {
+    try { sessionStorage.removeItem('ap_admin_token'); } catch (_) {}
+    drop();
     return;
   }
   if (document.querySelector('[data-return-admin]')) return;
@@ -87,8 +111,9 @@ function paintReturnToAdmin() {
   document.body.appendChild(b);
 }
 if (typeof document !== 'undefined') {
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', paintReturnToAdmin);
-  else paintReturnToAdmin();
+  const run = () => { paintReturnToAdmin().catch(() => {}); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
+  else run();
 }
 
 const TIER = {

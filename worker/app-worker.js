@@ -19904,6 +19904,17 @@ async function api(request, env, url) {
       emailError: sent.error
     });
   }
+  if (path === "/api/session/admin-check" && method === "POST") {
+    /* used by the "Return to admin panel" button: the stored token only counts
+       while it still belongs to an admin account */
+    const b = await body();
+    const tok = String(b && b.token || "").trim();
+    if (!tok) return json3({ ok: true, admin: false });
+    const row = await env.DB.prepare(
+      "SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?"
+    ).bind(tok).first().catch(() => null);
+    return json3({ ok: true, admin: !!(row && String(row.role) === "admin") });
+  }
   if (path === "/api/me" && method === "GET") {
     const user2 = await currentUser(request, env);
     if (!user2) return json3({ ok: true, user: null });
