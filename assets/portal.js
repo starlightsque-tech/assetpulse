@@ -18,7 +18,7 @@
   };
   const dt = (s) => { const d = parseWhen(s); return d ? d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—'; };
   const TYPES = [['all', 'All'], ['deposit', 'Deposit'], ['withdraw', 'Withdraw'], ['invest', 'Invest'], ['profit', 'Profit'], ['bonus', 'Bonus'], ['referral', 'Referral'], ['swap', 'Swap']];
-  const state = { page: 1, type: 'all', asset: 'all', status: 'all', rows: [], pages: 1, overview: null };
+  const state = { page: 1, type: 'all', asset: 'all', status: 'all', rows: [], pages: 1, overview: null, balance: [] };
   let lineChart = null, donut = null;
 
   async function api(path) {
@@ -114,16 +114,29 @@
   function charts(assets) {
     chartBox($('[data-line]'));
     chartBox($('[data-donut]'));
-    const rows = [...state.rows].reverse();
-    let running = 0;
-    const labels = [];
-    const data = [];
-    rows.forEach((r) => {
-      running += r.direction === 'IN' ? (Number(r.amount) || 0) : -(Number(r.amount) || 0);
-      const d = parseWhen(r.created_at);
-      labels.push(d ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '—');
-      data.push(+running.toFixed(2));
+    /* Account value per day (deposit + capital + WAB + bonus), straight from
+       /api/portal/balance-series — not a running sum of this page's rows. */
+    const series = state.balance || [];
+    const labels = series.map((p) => {
+      const d = parseWhen(p.day);
+      return d ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : String(p.day || '');
     });
+    const data = series.map((p) => Number(p.total) || 0);
+    const parts = series;
+    const lineCanvas = $('[data-line]');
+    const lineCard = lineCanvas && (lineCanvas.closest('.ap-card') || lineCanvas.parentElement);
+    const lineBoxEl = lineCanvas && lineCanvas.parentElement;
+    const hasSeries = series.length > 0;
+    const oldNote = lineCard && lineCard.querySelector('[data-line-empty]');
+    if (oldNote) oldNote.remove();
+    if (lineCanvas) lineCanvas.style.display = hasSeries ? '' : 'none';
+    if (!hasSeries && lineBoxEl && !lineBoxEl.querySelector('[data-line-empty]')) {
+      const n = document.createElement('div');
+      n.setAttribute('data-line-empty', '1');
+      n.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;text-align:center;padding:0 14px;font-size:11px;color:#6b7280';
+      n.textContent = 'Balance history is unavailable right now — refresh in a moment.';
+      lineBoxEl.appendChild(n);
+    }
     const ctx = $('[data-line]');
     const dctx = $('[data-donut]');
     if (!window.Chart) {
@@ -140,20 +153,40 @@
     /* Charts live inside fixed-height boxes and are updated in place. Rebuilding
        them (or letting the canvas size its own parent) made the card grow a
        little on every 30-second refresh — the "auto stretching" bug. */
-    if (!lineChart) {
+    if (hasSeries && !lineChart) {
       lineChart = new Chart(ctx, {
         type: 'line',
-        data: { labels, datasets: [{ label: 'Balance (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] },
+        data: { labels, datasets: [{ label: 'Account value (USD)', data, borderColor: '#1a6def', backgroundColor: 'rgba(26,109,239,.12)', fill: true, tension: .3, pointRadius: 0 }] },
         options: {
           responsive: true,
           maintainAspectRatio: false,
           resizeDelay: 120,
           animation: false,
-          plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) } } },
-          scales: { x: { ticks: { maxTicksLimit: 6, font: { size: 9 } } }, y: { ticks: { font: { size: 9 } }, beginAtZero: true } }
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                title: (items) => (items && items[0] ? labels[items[0].dataIndex] : ''),
+                label: (c) => {
+                  const p = parts[c.dataIndex] || {};
+                  return [
+                    `Account value ${fmt(c.parsed.y)}`,
+                    `deposit ${fmt(p.deposit)} · capital ${fmt(p.capital)}`,
+                    `WAB ${fmt(p.wab)} · bonus ${fmt(p.bonus)}`
+                  ];
+                },
+                labelColor: () => ({ borderColor: 'transparent', backgroundColor: 'transparent' })
+              }
+            }
+          },
+          scales: {
+            x: { ticks: { maxTicksLimit: 6, font: { size: 9 } }, grid: { display: false } },
+            y: { ticks: { font: { size: 9 }, callback: (v) => '$' + Number(v).toLocaleString('en-US') }, beginAtZero: true }
+          }
         }
       });
-    } else {
+    } else if (lineChart) {
       lineChart.data.labels = labels;
       lineChart.data.datasets[0].data = data;
       lineChart.update('none');
@@ -223,8 +256,13 @@
     const p = new URLSearchParams({ page: state.page, limit: 20, type: state.type, asset: state.asset, q: $('[data-q]').value.trim() });
     if ($('[data-after]').value) p.set('after', $('[data-after]').value);
     if ($('[data-before]').value) p.set('before', $('[data-before]').value);
-    const [ov, tx] = await Promise.all([api('/api/portal/overview'), api('/api/portal/transactions?' + p)]);
+    const [ov, tx, bs] = await Promise.all([
+      api('/api/portal/overview'),
+      api('/api/portal/transactions?' + p),
+      api('/api/portal/balance-series?days=30').catch(() => null)
+    ]);
     state.overview = ov; state.rows = tx.transactions; state.pages = Math.max(1, tx.pages);
+    state.balance = (bs && bs.series) || state.balance || [];
     const assets = cards(); paintRows(); charts(assets);
   }
 

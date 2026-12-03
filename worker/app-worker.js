@@ -21506,6 +21506,93 @@ ${reply.body}` };
       },
     });
   }
+  if (path === "/api/portal/balance-series" && method === "GET") {
+    /* The real account value per day: deposit balance + capital + WAB + bonus,
+       reconstructed backwards from today's exact balance card, so the last
+       point on the chart always equals what the account shows. */
+    const { user: pbs, error: pbsErr } = await requireUser(request, env);
+    if (pbsErr) return pbsErr;
+    if (!(await apRate(env, pbs.id))) return bad("Too many requests — try again in a minute.", 429);
+    const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 30, 7), 180);
+    const bal = await balances(env, pbs.id).catch(() => null);
+    if (!bal) return bad("Balances are unavailable right now.", 503);
+    const led = await env.DB.prepare(
+      `SELECT substr(CAST(created_at AS TEXT),1,10) AS day,
+              COALESCE(bucket,'') AS bucket,
+              COALESCE(SUM(amount),0) AS delta,
+              COALESCE(SUM(CASE WHEN kind = 'convert' AND asset IS NOT NULL THEN amount ELSE 0 END),0) AS converted
+         FROM ledger WHERE user_id = ? GROUP BY 1, 2`
+    ).bind(pbs.id).all().catch(() => ({ results: [] }));
+    const deps = await env.DB.prepare(
+      `SELECT substr(CAST(COALESCE(reviewed_at, created_at) AS TEXT),1,10) AS day,
+              COALESCE(SUM(usd_value),0) AS total
+         FROM deposits WHERE user_id = ? AND status = 'approved' GROUP BY 1`
+    ).bind(pbs.id).all().catch(() => ({ results: [] }));
+    const deltas = /* @__PURE__ */ new Map();
+    const slot = (day) => {
+      const k = String(day || "").slice(0, 10);
+      if (!deltas.has(k)) deltas.set(k, { capital: 0, wab: 0, bonus: 0, converted: 0, deposit: 0 });
+      return deltas.get(k);
+    };
+    for (const r of led.results || []) {
+      const d = slot(r.day);
+      const v = Number(r.delta) || 0;
+      const bucket = String(r.bucket || "");
+      if (bucket === "capital" || bucket === "wab" || bucket === "bonus") d[bucket] += v;
+      d.converted += Number(r.converted) || 0;
+    }
+    for (const r of deps.results || []) slot(r.day).deposit += Number(r.total) || 0;
+
+    const dates = [];
+    for (let i = days - 1; i >= 0; i--) {
+      dates.push(new Date(Date.now() - i * 864e5).toISOString().slice(0, 10));
+    }
+    const r2 = (v) => +Math.max(0, v).toFixed(2);
+    let cur = {
+      deposit: Number(bal.depositUsd) || 0,
+      capital: Number(bal.capital) || 0,
+      wab: Number(bal.wab) || 0,
+      bonus: Number(bal.bonus) || 0
+    };
+    const series = [];
+    for (let i = dates.length - 1; i >= 0; i--) {
+      const day = dates[i];
+      const total = r2(cur.deposit + cur.capital + cur.wab + cur.bonus);
+      series.push({
+        day,
+        deposit: r2(cur.deposit),
+        capital: r2(cur.capital),
+        wab: r2(cur.wab),
+        bonus: r2(cur.bonus),
+        total
+      });
+      const d = deltas.get(day);
+      if (!d) continue;
+      /* walk back one day: remove what moved that day (a conversion only moves
+         value between the deposit balance and a bucket, so it nets out) */
+      cur = {
+        deposit: cur.deposit - d.deposit + d.converted,
+        capital: cur.capital - d.capital,
+        wab: cur.wab - d.wab,
+        bonus: cur.bonus - d.bonus
+      };
+    }
+    series.reverse();
+    await apAudit(env, pbs.id, "portal.balance-series", String(days));
+    return json3({
+      ok: true,
+      days,
+      series,
+      current: {
+        deposit: r2(Number(bal.depositUsd) || 0),
+        capital: r2(Number(bal.capital) || 0),
+        wab: r2(Number(bal.wab) || 0),
+        bonus: r2(Number(bal.bonus) || 0),
+        total: r2(Number(bal.total) || 0)
+      },
+      note: "Deposit balance is valued at today's rates; capital, WAB and bonus are USD balances."
+    });
+  }
   if (path === "/api/portal/transactions" && method === "GET") {
     const { user: pu2, error: pe2 } = await requireUser(request, env);
     if (pe2) return pe2;
