@@ -9750,24 +9750,60 @@ function depositNoteText(dep, usdValue) {
   return `Deposit approved \u2014 ${dep.amount} ${dep.asset || "USDT"} (\u2248 $${(Number(usdValue) || 0).toFixed(2)})`;
 }
 __name(depositNoteText, "depositNoteText");
+var assetAmountPrecisionChecked = false;
+/* A coin balance needs decimals. If the migrated table kept an integer
+   `amount` column, crediting 0.002083 BTC would round to 0 — the deposit shows
+   approved, the notification says credited, and the card stays at 0.000000.
+   Widen it once per isolate (a no-op when it is already numeric). */
+async function ensureAssetAmountPrecision(env) {
+  if (assetAmountPrecisionChecked) return;
+  assetAmountPrecisionChecked = true;
+  try {
+    await env.DB.prepare(
+      "ALTER TABLE asset_balances ALTER COLUMN amount TYPE DOUBLE PRECISION USING amount::double precision"
+    ).run();
+  } catch (_) {
+  }
+}
+__name(ensureAssetAmountPrecision, "ensureAssetAmountPrecision");
+async function readAssetUnits(env, userId, asset) {
+  const a = String(asset || "").toUpperCase();
+  try {
+    const row = await env.DB.prepare(
+      "SELECT COALESCE(SUM(amount),0) AS total FROM asset_balances WHERE user_id = ? AND UPPER(asset) = ?"
+    ).bind(userId, a).first();
+    return Number(row && row.total) || 0;
+  } catch (_) {
+    return 0;
+  }
+}
+__name(readAssetUnits, "readAssetUnits");
 async function creditAssetUnits(env, userId, asset, amount) {
   const a = String(asset || "").toUpperCase();
   const q = Number(amount) || 0;
   if (!a || !(q > 0)) throw new Error("nothing to credit");
+  await ensureAssetAmountPrecision(env);
+  const before = await readAssetUnits(env, userId, a);
   const bump = () => env.DB.prepare(
     "UPDATE asset_balances SET amount = COALESCE(amount,0) + ? WHERE user_id = ? AND UPPER(asset) = ?"
   ).bind(q, userId, a).run();
   const upd = await bump();
-  if (Number(upd && upd.meta && upd.meta.changes) > 0) return true;
-  try {
-    await env.DB.prepare(
-      "INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)"
-    ).bind(userId, a, q).run();
-  } catch (e) {
-    const again = await bump();
-    if (!(Number(again && again.meta && again.meta.changes) > 0)) throw e;
+  if (!(Number(upd && upd.meta && upd.meta.changes) > 0)) {
+    try {
+      await env.DB.prepare(
+        "INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)"
+      ).bind(userId, a, q).run();
+    } catch (e) {
+      const again = await bump();
+      if (!(Number(again && again.meta && again.meta.changes) > 0)) throw e;
+    }
   }
-  return true;
+  /* never report a credit we cannot see on the balance row */
+  const after = await readAssetUnits(env, userId, a);
+  if (!(after > before + q * 0.999 - 1e-12)) {
+    throw new Error(`balance did not move (${a} stayed at ${after})`);
+  }
+  return { asset: a, units: q, before, after, delta: +(after - before).toFixed(10) };
 }
 __name(creditAssetUnits, "creditAssetUnits");
 function ledgerStamp(value) {
@@ -9822,7 +9858,7 @@ async function featureAdminRoutes(ctx) {
     const id = +body.id;
     const action = n(body.action, 20);
     const note = n(body.note, 300) || null;
-    if (!["approve", "reject", "credit"].includes(action)) return bad2("Action must be approve, reject or credit.");
+    if (!["approve", "reject", "credit", "force-credit"].includes(action)) return bad2("Action must be approve, reject, credit or force-credit.");
     await ensureDepositCreditSchema(env).catch(() => {
     });
     const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
@@ -9871,17 +9907,21 @@ async function featureAdminRoutes(ctx) {
     }
     const noteText = depositNoteText(dep, usd3);
     const alreadyCredited = !!dep.credited_at || await depositAlreadyCredited(env, dep, usd3);
-    if (action === "credit" && dep.status !== "approved") {
+    if ((action === "credit" || action === "force-credit") && dep.status !== "approved") {
       return bad2("Only an approved deposit can be credited. Approve it first.", 409);
     }
-    if (action !== "credit" && dep.status === "approved" && alreadyCredited) {
+    if (action === "approve" && dep.status === "approved" && alreadyCredited) {
       return bad2("This deposit is already approved and credited.", 409);
     }
-    if (!alreadyCredited && dep.status === "processing" && action === "credit") {
+    if (!alreadyCredited && dep.status === "processing" && action !== "approve" && action !== "reject") {
       return bad2("Approve this deposit to credit it.", 409);
     }
+    const force = action === "force-credit";
     let claimed = false;
-    if (!alreadyCredited) {
+    if (force) {
+      const reset = await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run().catch(() => null);
+      claimed = true;
+    } else if (!alreadyCredited) {
       /* Claim the credit first so a retried approval can never credit twice. */
       const claim = await env.DB.prepare(
         `UPDATE deposits SET status = 'approved', usd_value = ?, review_note = ?, reviewed_by = ?,
@@ -9902,17 +9942,26 @@ async function featureAdminRoutes(ctx) {
       });
     }
     let credited = false;
+    let creditBalance = null;
     if (claimed && !(creditUnits > 0)) {
-      /* nothing was ever recorded on this row — approve it, but say so */
       credited = false;
       try {
         await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run();
       } catch (_) {
       }
     } else if (claimed) {
+      let creditResult = null;
       try {
-        await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
+        creditResult = await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
+        creditBalance = creditResult.after;
         credited = true;
+        /* if the row had no coin amount, store what was actually credited so
+           every later read (history, support, admin) agrees with the balance */
+        if (!(amountRow > 0)) {
+          await env.DB.prepare("UPDATE deposits SET amount = ?, usd_value = ?, price = ? WHERE id = ?")
+            .bind(creditUnits, usd3, price, id).run().catch(() => {
+            });
+        }
       } catch (err) {
         await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run().catch(() => {
         });
@@ -9971,7 +10020,7 @@ async function featureAdminRoutes(ctx) {
       try {
         await notify2(env, target.id, {
           title: "Deposit approved",
-          body: `${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) was credited to your deposit balance.`,
+          body: `${creditUnits > 0 ? String(+creditUnits.toFixed(8)) : "0"} ${creditAsset} (\u2248 $${usd3.toFixed(2)}) was credited to your deposit balance.`,
           kind: "success",
           action_url: "/dashboard",
           action_lbl: "Open dashboard"
@@ -9985,7 +10034,7 @@ async function featureAdminRoutes(ctx) {
           userId: target.id,
           template: "deposit_approved",
           subject: "Your deposit was approved \u2014 Assetpulse",
-          html: ctx.shell("Deposit approved", `<p style="font-size:13px;line-height:1.65;color:#4b5563">${dep.amount} ${dep.asset} (\u2248 $${usd3.toFixed(2)}) has been credited to your deposit balance.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my dashboard")}`)
+          html: ctx.shell("Deposit approved", `<p style="font-size:13px;line-height:1.65;color:#4b5563">${creditUnits > 0 ? String(+creditUnits.toFixed(8)) : "0"} ${creditAsset} (\u2248 $${usd3.toFixed(2)}) has been credited to your deposit balance.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my dashboard")}`)
         });
       } catch (_) {
       }
@@ -9997,16 +10046,18 @@ async function featureAdminRoutes(ctx) {
     }
     const money = `$${usd3.toFixed(2)}`;
     const stored = `amount ${dep.amount == null ? "—" : dep.amount} ${dep.asset || "USDT"} · USD ${usdRow.toFixed(2)}`;
+    const unitsText = `${creditUnits > 0 ? String(+creditUnits.toFixed(8)) : "0"} ${creditAsset}`;
     return json4({
       ok: true,
       id: dep.id,
       credited,
       credit_asset: creditAsset,
       credit_units: creditUnits,
+      balance: creditBalance,
       usd_value: usd3,
       amount: dep.amount,
       message: credited
-        ? `Deposit #${dep.id} approved — ${money} credited to the investor's balance and the notifications were sent.`
+        ? `Deposit #${dep.id} approved — ${unitsText} (${money}) credited. Investor's ${creditAsset} balance is now ${creditBalance} ${creditAsset} and the notifications were sent.`
         : (claimed
           ? `Deposit #${dep.id} approved, but this deposit has no amount stored (${stored}) — nothing was credited. Press "Fix amount" to set the USD value, then "Credit balance".`
           : `Deposit #${dep.id} was already credited — nothing was added twice.`)

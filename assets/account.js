@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=53';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=50';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=51';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=34';
 
@@ -483,6 +483,20 @@ VIEWS.dashboard = async () => {
       btn.dataset.busy = '0';
     }
   });
+  /* an admin can approve a deposit while this tab is in the background — when
+     the investor comes back, their balances are re-read instead of showing the
+     old deposit card */
+  if (!window.__apVisBalances) {
+    window.__apVisBalances = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      const p = (location.pathname || '/').replace(/\/+$/, '') || '/';
+      if (p === '/' || p === '/dashboard') {
+        try { VIEWS.dashboard(); } catch (_) {}
+      }
+    });
+  }
+
   $('[data-readall]') && ($('[data-readall]').onclick = async () => {
     try { await api('/api/notifications/read', { method: 'POST', body: '{}' }); VIEWS.dashboard(); } catch (err) { toast(err.message, 'err'); }
   });

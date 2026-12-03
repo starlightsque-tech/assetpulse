@@ -1736,6 +1736,7 @@ export const EXTRA_ADMIN_TABS = {
         <td><div class="flex flex-wrap gap-1">
           ${['processing', 'pending'].includes(String(x.status)) ? `<button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button>` : ''}
           ${x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : ''}
+          ${x.status === 'approved' && x.credited_at ? `<button class="btn btn-ghost btn-sm" data-dep-recredit="${x.id}" data-dep-usd="${Number(x.usd_value) || 0}" title="Credit again and show the investor's balance before and after">Re-credit &amp; verify</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-dep-amt="${x.id}" data-dep-usd="${Number(x.usd_value) || 0}" data-dep-asset="${esc(String(x.asset || 'USDT'))}" title="Correct the amount stored on this deposit">Fix amount</button>
           <button class="btn btn-ghost btn-sm" data-dep-del="${x.id}" data-dep-label="${esc(String(x.amount))} ${esc(String(x.asset || 'USDT'))} · ${esc(String(x.status))}" style="color:#b42318;border-color:#f2c9c9" title="Delete this deposit record">Delete</button>
         </div></td>
@@ -1762,6 +1763,20 @@ export const EXTRA_ADMIN_TABS = {
     panel.querySelectorAll('[data-dep-credit]').forEach((b) => (b.onclick = () => reviewDeposit(b.dataset.depCredit, 'credit', b)));
     panel.querySelectorAll('[data-dep-del]').forEach((b) => (b.onclick = () => deleteDeposit(b.dataset.depDel, b)));
     panel.querySelectorAll('[data-dep-amt]').forEach((b) => (b.onclick = () => fixAmount(b.dataset.depAmt, b.dataset.depUsd, b.dataset.depAsset, b)));
+    panel.querySelectorAll('[data-dep-recredit]').forEach((b) => (b.onclick = () => reCredit(b.dataset.depRecredit, b.dataset.depUsd, b)));
+    async function reCredit(id, usd, btn) {
+      if (!confirm(`Re-credit deposit #${id}?\n\nUse this when the deposit shows approved but the investor's balance is still 0. The amount credited is the deposit's stored USD value ($${Number(usd || 0).toFixed(2)}). Do NOT use it twice on the same deposit — that would credit it twice.`)) return;
+      if (btn) { btn.disabled = true; btn.textContent = 'Crediting…'; }
+      try {
+        const r = await api('/api/admin/deposits/review', { method: 'POST', body: JSON.stringify({ id: +id, action: 'force-credit' }) });
+        toast(r.message || `Deposit #${id} re-credited.`);
+        refreshDepositBadge();
+        EXTRA_ADMIN_TABS.deposits(panel);
+      } catch (err) {
+        toast(err.message || 'The re-credit failed.', 'err');
+        if (btn) { btn.disabled = false; btn.textContent = 'Re-credit & verify'; }
+      }
+    }
     async function fixAmount(id, current, asset, btn) {
       const value = prompt(`Deposit #${id} — enter the USD value stored for this deposit (${asset || 'USDT'}).`, String(current || ''));
       if (value === null) return;
