@@ -19398,11 +19398,11 @@ function apB64DecodeUrl(v) {
 }
 __name(apB64DecodeUrl, "apB64DecodeUrl");
 
-async function apRewriteCopyBlocks(env, html, site) {
+async function apRewriteCopyBlocks(env, html, site, already = false) {
   const re = /<table[^>]*data-ap-copy="([^"]*)"[^>]*>[\s\S]*?<\/table>/gi;
   const found = String(html || "").match(re) || [];
   if (!found.length) return html;
-  await apEnsureCopyTable(env);
+  if (!already) await apEnsureCopyTable(env);
   let out = String(html);
   for (const tableHtml of found) {
     const m = /data-ap-copy="([^"]*)"/i.exec(tableHtml);
@@ -19429,7 +19429,9 @@ async function apBestSender(env) {
   if (!key) return null;
   const cached = await setting3(env, "mail_sender_resolved", "");
   const cachedAt = Number(await setting3(env, "mail_sender_resolved_at", "0")) || 0;
-  if (cached && Date.now() - cachedAt < 36e5) return cached;
+  /* a negative answer is cached too, or every single mail would spend two
+     Brevo lookups chasing a sender that does not exist yet */
+  if (cachedAt && Date.now() - cachedAt < 36e5) return cached || null;
   let senders = [];
   let domains = [];
   try {
@@ -19449,10 +19451,8 @@ async function apBestSender(env) {
   } catch (_) {
   }
   const best = senders.find((e) => domains.includes(e.split("@")[1])) || null;
-  if (best) {
-    await setSetting2(env, "mail_sender_resolved", best);
-    await setSetting2(env, "mail_sender_resolved_at", String(Date.now()));
-  }
+  await setSetting2(env, "mail_sender_resolved", best || "");
+  await setSetting2(env, "mail_sender_resolved_at", String(Date.now()));
   return best;
 }
 __name(apBestSender, "apBestSender");
@@ -23933,6 +23933,9 @@ ${reply.body}` };
       let sent = 0;
       const failures = [];
       const warnings = [];
+      const hasCopy = String(composed).includes("data-ap-copy");
+      if (hasCopy) await apEnsureCopyTable(env).catch(() => {
+      });
       for (const r of recipients) {
         const first = String(r.full_name || "").trim().split(/\s+/)[0] || "there";
         const person = (s) => String(s).replace(/\{\{\s*name\s*\}\}/gi, r.full_name || first).replace(/\{\{\s*first_name\s*\}\}/gi, first).replace(/\{\{\s*email\s*\}\}/gi, r.email);
@@ -23940,7 +23943,7 @@ ${reply.body}` };
         /* copy buttons become real links that copy on click */
         let html = html0;
         try {
-          html = await apRewriteCopyBlocks(env, html0, site);
+          html = await apRewriteCopyBlocks(env, html0, site, true);
         } catch (_) {
           html = html0;
         }

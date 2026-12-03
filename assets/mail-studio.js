@@ -5,6 +5,10 @@
  * click. Everything is styled inline before it is sent, so the mail lands in
  * the inbox arranged exactly as it looks in the preview here.
  */
+/* a draft survives the full re-render that follows saving the sender
+   identity or the logo, so nobody loses a half-written message */
+let PENDING_DRAFT = null;
+
 const B64U = (str) => {
   const bytes = new TextEncoder().encode(str);
   let bin = '';
@@ -12,15 +16,17 @@ const B64U = (str) => {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
+/* Email-safe stacks with no quote characters: the value is written into a
+   style="" attribute, and a double quote there would break the whole style. */
 const FONTS = [
-  ['Inter, "Segoe UI", Arial, sans-serif', 'Inter / Arial (default)'],
+  ['Inter, Segoe UI, Arial, sans-serif', 'Inter / Arial (default)'],
   ['Poppins, Inter, Arial, sans-serif', 'Poppins'],
-  ['Georgia, "Times New Roman", serif', 'Georgia (serif)'],
-  ['"Times New Roman", Times, serif', 'Times New Roman'],
+  ['Georgia, Times New Roman, serif', 'Georgia (serif)'],
+  ['Times New Roman, Times, serif', 'Times New Roman'],
   ['Verdana, Geneva, sans-serif', 'Verdana'],
   ['Tahoma, Geneva, sans-serif', 'Tahoma'],
-  ['"Trebuchet MS", Helvetica, sans-serif', 'Trebuchet'],
-  ['"Courier New", Courier, monospace', 'Courier (code)'],
+  ['Trebuchet MS, Helvetica, sans-serif', 'Trebuchet'],
+  ['Courier New, Courier, monospace', 'Courier (code)'],
 ];
 
 const SIZES = [12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28];
@@ -469,7 +475,7 @@ export async function renderMailStudio(panel, h) {
       identity.logo = up.url;
       await api('/api/admin/mail/identity', { method: 'POST', body: JSON.stringify({ logo: up.url }) });
       toast('Logo saved — every company mail now shows it.');
-      renderMailStudio(panel, h);
+      reload();
     } catch (err) { toast(err.message, 'err'); }
   };
 
@@ -648,6 +654,36 @@ img{border:0;outline:none;text-decoration:none}
       : '<span class="text-[10.5px] text-muted">No pictures attached.</span>';
     $$('[data-del-attach]').forEach((b) => (b.onclick = () => { attachments.splice(+b.dataset.delAttach, 1); paintAttachments(); }));
   };
+  const reload = () => {
+    PENDING_DRAFT = {
+      html: editor.innerHTML,
+      subject: $('[data-subject]').value,
+      headline: $('[data-headline]').value,
+      preheader: $('[data-preheader]').value,
+      btnLabel: $('[data-btn-label]').value,
+      btnUrl: $('[data-btn-url]').value,
+      aud: audEl.value,
+      target: targetEl.value,
+      attachments: attachments.slice(),
+    };
+    renderMailStudio(panel, h);
+  };
+
+  if (PENDING_DRAFT) {
+    const d = PENDING_DRAFT;
+    PENDING_DRAFT = null;
+    if (d.html) editor.innerHTML = d.html;
+    const setv = (sel, v) => { const el = $(sel); if (el && v !== undefined && v !== null) el.value = v; };
+    setv('[data-subject]', d.subject);
+    setv('[data-headline]', d.headline);
+    setv('[data-preheader]', d.preheader);
+    setv('[data-btn-label]', d.btnLabel);
+    setv('[data-btn-url]', d.btnUrl);
+    if (d.aud) { audEl.value = d.aud; audEl.dispatchEvent(new Event('change')); }
+    if (d.target) targetEl.value = d.target;
+    if (d.attachments && d.attachments.length) attachments = d.attachments.slice();
+  }
+
   paintAttachments();
   $('[data-attach]').onclick = () => $('[data-file-attach]').click();
   $('[data-file-attach]').onchange = async (e) => {
@@ -679,7 +715,7 @@ img{border:0;outline:none;text-decoration:none}
       };
       const r = await api('/api/admin/mail/identity', { method: 'POST', body: JSON.stringify(payload) });
       toast(r.message || 'Saved.');
-      renderMailStudio(panel, h);
+      reload();
     } catch (err) { toast(err.message, 'err'); }
     finally { e.currentTarget.disabled = false; }
   };
@@ -688,7 +724,7 @@ img{border:0;outline:none;text-decoration:none}
     try {
       const r = await api('/api/admin/mail/autofix', { method: 'POST' });
       toast(r.message || 'Sender fixed.');
-      renderMailStudio(panel, h);
+      reload();
     } catch (err) { toast(err.message, 'err'); }
     finally { e.currentTarget.disabled = false; }
   };
@@ -715,7 +751,6 @@ img{border:0;outline:none;text-decoration:none}
     blocksHtml: serialize(),
     buttonLabel: $('[data-btn-label]').value.trim(),
     buttonUrl: $('[data-btn-url]').value.trim(),
-    footerNote: $('[data-footer]').value.trim(),
     signature: $('[data-id-signature]').value,
     attachments: attachments.map((a) => ({ id: a.id, url: a.url, name: a.name })),
   });
