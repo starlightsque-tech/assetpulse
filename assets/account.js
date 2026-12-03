@@ -2483,6 +2483,34 @@ ADMIN_TABS.overview = async (panel) => {
       ${tile('Deposits (sandbox)', fmtUSD(s.deposits_usd), `${s.deposits} records`)}
       ${tile('Withdrawal requests', fmtNum(s.withdrawals, 0), 'recorded only — no custody')}
     </div>
+    ${(() => {
+      const a = o.slotAudit || { totals: {}, tiers: [] };
+      const t = a.totals || {};
+      const tiers = a.tiers || [];
+      const TIERLBL = { free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP', vip: 'VIP' };
+      return `<div class="card mt-3 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div><h2 class="display text-[13.5px] font-bold">Reinvestment slot audit · last 7 days</h2>
+          <p class="mt-0.5 text-[10.5px] text-muted">Renewals, auto-reinvests and manual activations, per tier.</p></div>
+          <span class="badge-on">${fmtNum((Number(t.renew)||0)+(Number(t.auto_reinvest)||0)+(Number(t.plan_activated)||0), 0)} events</span>
+        </div>
+        <div class="mt-3 grid gap-2 sm:grid-cols-3">
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Renewals</div><div class="display mt-0.5 text-[16px] font-bold numeric">${fmtNum(Number(t.renew)||0, 0)}</div></div>
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Auto-reinvests</div><div class="display mt-0.5 text-[16px] font-bold numeric">${fmtNum(Number(t.auto_reinvest)||0, 0)}</div></div>
+          <div class="rounded-lg bg-page p-2.5"><div class="label-xs">Manual activations</div><div class="display mt-0.5 text-[16px] font-bold numeric">${fmtNum(Number(t.plan_activated)||0, 0)}</div></div>
+        </div>
+        <div class="table-wrap mt-3"><table class="data"><thead><tr><th>Tier</th><th class="text-right">Renewals</th><th class="text-right">Auto-reinvests</th><th class="text-right">Manual activations</th><th class="text-right">Resets</th><th class="text-right">Adjustments</th></tr></thead><tbody>
+          ${tiers.length ? tiers.map((r) => `<tr>
+            <td><b>${esc(TIERLBL[r.tier] || r.tier)}</b></td>
+            <td class="numeric text-right">${fmtNum(Number(r.renew)||0, 0)}</td>
+            <td class="numeric text-right">${fmtNum(Number(r.auto_reinvest)||0, 0)}</td>
+            <td class="numeric text-right">${fmtNum(Number(r.plan_activated)||0, 0)}</td>
+            <td class="numeric text-right">${fmtNum(Number(r.admin_reset)||0, 0)}</td>
+            <td class="numeric text-right">${fmtNum(Number(r.admin_adjust)||0, 0)}</td>
+          </tr>`).join('') : '<tr><td colspan="6" class="py-3 text-center text-[11.5px] text-muted">No slot activity in the last 7 days.</td></tr>'}
+        </tbody></table></div>
+      </div>`;
+    })()}
     <div class="card mt-3 p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h2 class="display text-[13.5px] font-bold">Email delivery</h2>

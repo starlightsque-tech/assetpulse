@@ -14022,6 +14022,84 @@ async function postedToday(env, kind, day) {
   }
 }
 __name(postedToday, "postedToday");
+async function operatorDigest(env) {
+  const info = await tgCall(env, "getWebhookInfo", {}).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  const w = (info && info.result) || {};
+  const hook = {
+    ok: !!(info && info.ok),
+    url: w.url || null,
+    pending: Number(w.pending_update_count) || 0,
+    last_error: w.last_error_message || null
+  };
+  let guide = null;
+  const { results: ops } = await env.DB.prepare(
+    "SELECT id, full_name, email, telegram_chat_id FROM users WHERE role = 'admin' AND telegram_chat_id IS NOT NULL AND telegram_chat_id != '' ORDER BY id"
+  ).all().catch(() => ({ results: [] }));
+  try {
+    const probeChat = ops && ops[0] ? String(ops[0].telegram_chat_id) : "";
+    if (probeChat) {
+      const t2 = await threadFor(env, probeChat, { first_name: "Digest" });
+      await startFlowGuide(env, t2.thread.id, "deposit");
+      const step = await guideTurn(env, t2.thread, { text: "", attachment: { id: 0, mime: "image/jpeg" }, page: "", anchor: null, found: false });
+      guide = step && step.meta
+        ? { ok: true, step: step.meta.step, total: step.meta.total, label: step.meta.label || null }
+        : { ok: false, error: "no step returned" };
+      await clearGuide(env, t2.thread.id).catch(() => {
+      });
+    } else {
+      guide = { ok: false, error: "no operator chat linked" };
+    }
+  } catch (e) {
+    guide = { ok: false, error: String(e && e.message || e).slice(0, 160) };
+  }
+  let slots = { renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0, anomalies: [] };
+  try {
+    await ensureSlotAudit(env);
+    const { results } = await env.DB.prepare(
+      `SELECT kind, COUNT(*) AS n FROM slot_events WHERE created_at > datetime('now','-1 day') GROUP BY 1`
+    ).all();
+    for (const r of results || []) if (slots[r.kind] != null) slots[r.kind] = Number(r.n) || 0;
+    const { results: odd } = await env.DB.prepare(
+      `SELECT u.id, u.full_name, u.email, e.kind, e.note, e.created_at
+         FROM slot_events e JOIN users u ON u.id = e.user_id
+        WHERE e.created_at > datetime('now','-1 day')
+          AND (e.kind IN ('admin_reset','admin_adjust') OR e.used_after > e.slots_total)
+        ORDER BY e.id DESC LIMIT 6`
+    ).all();
+    slots.anomalies = odd || [];
+  } catch (_) {
+  }
+  const lines = [
+    "\u{1F4CB} <b>Assetpulse operator digest</b>",
+    `<i>${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC</i>`,
+    "",
+    "<b>Telegram webhook</b>",
+    `\u2022 ${hook.ok ? "reachable" : "NOT reachable"}${hook.url ? " \u00b7 " + esc3(hook.url) : ""}`,
+    `\u2022 pending updates: ${hook.pending}${hook.last_error ? "\n\u2022 \u26A0 last error: " + esc3(hook.last_error) : ""}`,
+    "",
+    "<b>Guide engine</b>",
+    `\u2022 ${guide && guide.ok ? `ok \u2014 step ${guide.step}/${guide.total} "${esc3(guide.label || "")}"` : "\u26A0 " + esc3(guide && guide.error || "unknown")}`,
+    "",
+    "<b>Slot activity (24h)</b>",
+    `\u2022 renewals ${slots.renew} \u00b7 auto-reinvests ${slots.auto_reinvest} \u00b7 manual activations ${slots.plan_activated}`,
+    `\u2022 operator changes: resets ${slots.admin_reset} \u00b7 allowance ${slots.admin_adjust}`,
+    slots.anomalies.length
+      ? "\u2022 \u26A0 flagged: " + slots.anomalies.map((a) => `${esc3(a.full_name || a.email || "#" + a.id)} ${esc3(a.kind)}`).join(", ")
+      : "\u2022 no anomalies"
+  ];
+  const body = lines.join("\n").slice(0, MAX2);
+  let sent = 0;
+  for (const op of ops || []) {
+    const r = await sendTgMessage(env, String(op.telegram_chat_id), {
+      text: body,
+      keyboard: [[{ text: "\u{1F5A5} Admin panel", url: `${await site2(env)}/admin` }]]
+    }).catch(() => ({ ok: false }));
+    if (r && r.ok) sent += 1;
+  }
+  await beat(env, "operator_digest", { ok: sent > 0, detail: { sent, operators: (ops || []).length, webhook: hook.ok, guide: guide && guide.ok } });
+  return { ok: true, sent, operators: (ops || []).length };
+}
+__name(operatorDigest, "operatorDigest");
 async function telegramCron(env, { cron = "" } = {}) {
   if (!botToken(env).token) return { ok: false, skipped: "token_missing" };
   await ensureTelegram(env);
@@ -15353,6 +15431,26 @@ async function tgSupportTurn(env, { chatId, from = {}, text }) {
   const siteUrl2 = await site(env);
   const { thread, user: user2 } = await threadFor(env, chatId, from);
   await remember(env, thread.id, "user", clean, "text");
+  /* a chat that is not linked to a real account has nothing to guide yet —
+     tell them and hand them a sign-up button instead of a dead walkthrough */
+  const isGuest = !user2 || String(user2.role || "") === "guest" || String(user2.password_hash || "") === "!";
+  if (isGuest) {
+    const out = {
+      text: `<b>You do not have an Assetpulse account yet</b>
+
+I can only show you the deposit, withdrawal, verification or account screens on an account that exists — and this chat is not linked to one.
+
+Tap <b>Create my free account</b> below, finish the short sign-up, then come back here and tell me what you need. I will then walk you through every step with your own screenshots.
+
+<i>Already have an account? Tap "I already have an account" and sign in with the Telegram option so I can see your screens.</i>`,
+      keyboard: [
+        [{ text: "\u{1F195} Create my free account", url: `${siteUrl2}/signup` }],
+        [{ text: "\u{1F511} I already have an account", url: `${siteUrl2}/login` }]
+      ]
+    };
+    await remember(env, thread.id, "support", out.text, "signup");
+    return [out];
+  }
   const name = user2 && (user2.full_name || user2.username) || from.first_name || "there";
   const agentsOnline = 1;
   if (/^\/?(menu|help|start|topics)$/i.test(clean)) return [menuOut()];
@@ -22577,7 +22675,29 @@ ${reply.body}` };
       const mail2 = await env.DB.prepare(
         `SELECT template, status, error, created_at FROM email_log ORDER BY id DESC LIMIT 8`
       ).all();
-      return json3({ ok: true, stats, mail: mail2.results || [], mailConfigured: await mailConfigured(env) });
+      /* reinvestment slot activity for the last 7 days, split by event and tier */
+      let slotAudit = { totals: { renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 }, tiers: [] };
+      try {
+        await ensureSlotAudit(env);
+        const { results } = await env.DB.prepare(
+          `SELECT COALESCE(u.tier,'free') AS tier, e.kind, COUNT(*) AS n
+             FROM slot_events e JOIN users u ON u.id = e.user_id
+            WHERE e.created_at > datetime('now','-7 days')
+            GROUP BY 1, 2`
+        ).all();
+        const byTier = {};
+        for (const r of results || []) {
+          const k = String(r.kind || "");
+          const n = Number(r.n) || 0;
+          const tier = String(r.tier || "free").toLowerCase();
+          if (slotAudit.totals[k] != null) slotAudit.totals[k] += n;
+          byTier[tier] = byTier[tier] || { tier, renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 };
+          if (byTier[tier][k] != null) byTier[tier][k] += n;
+        }
+        slotAudit.tiers = Object.values(byTier).sort((a, b) => ["free","premium","supreme","unlimited","vip"].indexOf(a.tier) - ["free","premium","supreme","unlimited","vip"].indexOf(b.tier));
+      } catch (_) {
+      }
+      return json3({ ok: true, stats, mail: mail2.results || [], mailConfigured: await mailConfigured(env), slotAudit });
     }
     if (path === "/api/admin/users" && method === "GET") {
       const q = norm(url.searchParams.get("q"), 60);
@@ -23913,11 +24033,29 @@ async function ensureFailoverSchema(env) {
   return out;
 }
 __name(ensureFailoverSchema, "ensureFailoverSchema");
+var tgHookBooted = false;
 var worker = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     env = hardenEnv(env, ctx);
     if (url.pathname.startsWith("/api/")) {
+      /* a stale webhook is the usual reason the support bot goes silent after a
+         deploy — make sure Telegram points here, at most once every 6 hours */
+      if (!tgHookBooted) {
+        tgHookBooted = true;
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil((async () => {
+            try {
+              const last = Number(await st3(env, "tg_webhook_at", "0")) || 0;
+              if (Date.now() - last > 6 * 3600 * 1000) {
+                const r = await registerWebhook(env);
+                if (r && r.ok) await set(env, "tg_webhook_at", String(Date.now()));
+              }
+            } catch (_) {
+            }
+          })());
+        }
+      }
       if (request.method === "GET" && PUBLIC_CACHE.has(url.pathname) && typeof caches !== "undefined") {
         const ttl = PUBLIC_CACHE.get(url.pathname);
         const key = new Request(`https://ap-public.internal${url.pathname}${url.search}`);
@@ -24091,6 +24229,18 @@ var worker = {
        silently stops delivering after a domain or route change, which makes the
        bot look dead — re-register at most once every six hours. */
     if (hourly || daily) {
+      /* one operator digest per UTC day (07:00 onwards) — the only cron here is
+         hourly, so the day is tracked in settings rather than a schedule */
+      try {
+        const day = new Date().toISOString().slice(0, 10);
+        const seen = await st3(env, "tg_digest_day", "");
+        if (seen !== day && new Date().getUTCHours() >= 7) {
+          await set(env, "tg_digest_day", day);
+          await operatorDigest(env);
+        }
+      } catch (e) {
+        await beat(env, "operator_digest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+      }
       try {
         const last = Number(await st3(env, "tg_webhook_at", "0")) || 0;
         if (Date.now() - last > 6 * 3600 * 1000) {

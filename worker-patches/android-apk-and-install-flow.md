@@ -177,3 +177,22 @@ current allowance, rendered as a **Reinvestment slot history** card on
 - Admin → Users has a **Slot log** button per investor: a drawer showing their
   last 10 slot events with `used/total` and date, from
   `GET /api/admin/slots/history?userId=…&limit=10`.
+
+## 2026-12-03 — operator digest, slot audit on the admin overview, guest signup
+
+- **Operator digest**: `operatorDigest()` runs once per UTC day (07:00+, tracked in
+  `settings.tg_digest_day`, triggered by the hourly cron) and sends every admin
+  with a linked Telegram chat a report: webhook reachability/URL/pending/last
+  error, the guide engine's probe step, 24 h slot counts (renewals,
+  auto-reinvests, manual activations, operator resets/adjustments) and any
+  flagged events (resets/adjustments or `used_after > slots_total`). Heartbeat
+  `operator_digest`.
+- **Admin overview**: `/api/admin/overview` returns `slotAudit { totals, tiers }`
+  for the last 7 days; the overview tab renders three KPI tiles plus a per-tier
+  table (renewals / auto-reinvests / manual activations / resets / adjustments).
+- **Guest chats**: a Telegram chat not linked to a real account now gets
+  “You do not have an Assetpulse account yet” with **Create my free account** and
+  **I already have an account** buttons instead of a dead walkthrough.
+- **Webhook self-repair**: the first `/api/*` request of each isolate re-registers
+  the Telegram webhook (throttled to 6 h via `settings.tg_webhook_at`) on top of
+  the hourly cron, so a stale webhook can no longer silence the bot for long.
