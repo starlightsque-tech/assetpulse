@@ -160,3 +160,20 @@ renews), the auto-reinvest branch of `settleMatured()` (a slot consumed) and the
 admin slot tool. `GET /api/slots/history` returns the last 40 events plus the
 current allowance, rendered as a **Reinvestment slot history** card on
 `/active-plans` with `used/total` and the date of each entry.
+
+## 2026-12-03 — Telegram self-test, slot audit kinds, admin slot drawer
+
+- `POST /api/admin/telegram/selftest` (Admin → Telegram → **Run bot self-test**):
+  calls `getWebhookInfo` (url, pending updates, last error) and runs the same
+  `guideTurn` the photo handler uses, then **delivers the step to the operator's
+  own Telegram** — proving the photo → guide → Next step button path end to end.
+  Returns `{ webhook, guide: { step, total, label, buttons }, delivered }`.
+- Fixed the Telegram screenshot reply to use `meta.label` (the step's control
+  name) instead of `meta.step.label`.
+- Slot audit kinds: `plan_activated` (manual activation in `POST /api/invest`),
+  `admin_reset` vs `admin_adjust` (operator reset vs allowance change), plus the
+  existing `renew` and `auto_reinvest`. The Active plans history card labels each
+  kind distinctly.
+- Admin → Users has a **Slot log** button per investor: a drawer showing their
+  last 10 slot events with `used/total` and date, from
+  `GET /api/admin/slots/history?userId=…&limit=10`.

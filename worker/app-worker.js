@@ -10212,6 +10212,18 @@ async function featureAdminRoutes(ctx) {
       message: `${Math.max(0, count - remaining) || deleted} declined deposit${(Math.max(0, count - remaining) || deleted) === 1 ? "" : "s"} deleted.`
     });
   }
+  if (path === "/api/admin/slots/history" && method === "GET") {
+    const targetId = Number(ctx.url.searchParams.get("userId"));
+    if (!targetId) return bad2("Choose a user.");
+    await ensureSlotAudit(env).catch(() => {
+    });
+    const limit = Math.min(50, Math.max(1, Number(ctx.url.searchParams.get("limit")) || 10));
+    const { results } = await env.DB.prepare(
+      "SELECT id, kind, slots_total, used_after, note, created_at FROM slot_events WHERE user_id = ? ORDER BY id DESC LIMIT ?"
+    ).bind(targetId, limit).all().catch(() => ({ results: [] }));
+    const slots = await slotsState(env, targetId).catch(() => null);
+    return json4({ ok: true, events: results || [], slots });
+  }
   if (path === "/api/admin/deposits/delete" && method === "POST") {
     const id = +body.id;
     if (!id) return bad2("Choose a deposit to delete.");
@@ -15709,7 +15721,7 @@ async function handleTelegramUpdate(env, update = {}) {
     if (guided && guided.meta && guided.meta.flow) {
       const meta = guided.meta;
       const out = guideOut(await site(env), meta);
-      const stepLabel = meta.step && meta.step.label ? meta.step.label : "the highlighted control";
+      const stepLabel = meta.label || (meta.step && meta.step.label) || "the highlighted control";
       out.text = `${out.text}
 
 \u{1F4F1} <i>I have your screenshot. Open the page below and the app draws the circle around <b>${esc3(stepLabel)}</b> on that same screen \u2014 tap it, then send me the next screenshot or say \u201Cnext\u201D.</i>`;
@@ -15947,6 +15959,49 @@ async function telegramVerifyRoutes({ env, path, method, request, user: user2, j
       return json4({ ok: true, message: "Test alert sent to your Telegram.", chat: out.chat });
     }
     return json4({ ok: true, chat: await alertChat(env), message: "Alert chat saved." });
+  }
+  if (path === "/api/admin/telegram/selftest" && method === "POST") {
+    const info = await tgCall(env, "getWebhookInfo", {}).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+    const w = (info && info.result) || {};
+    const out = {
+      ok: !!(info && info.ok),
+      webhook: {
+        url: w.url || null,
+        pending_update_count: w.pending_update_count || 0,
+        last_error_message: w.last_error_message || null,
+        last_error_date: w.last_error_date || null,
+        max_connections: w.max_connections || null
+      },
+      chat_linked: !!user.telegram_chat_id,
+      guide: null,
+      delivered: null
+    };
+    /* run the same engine the photo handler uses, and deliver the step to the
+       operator's own Telegram so the buttons are proven end to end */
+    if (user.telegram_chat_id) {
+      try {
+        const t2 = await threadFor(env, String(user.telegram_chat_id), { first_name: user.full_name || "Operator" });
+        await startFlowGuide(env, t2.thread.id, "deposit");
+        const step = await guideTurn(env, t2.thread, { text: "", attachment: { id: 0, mime: "image/jpeg" }, page: "", anchor: null, found: false });
+        if (step && step.meta) {
+          const g = guideOut(await site2(env), step.meta);
+          out.guide = {
+            step: step.meta.step,
+            total: step.meta.total,
+            label: step.meta.label || null,
+            page: step.meta.page || null,
+            buttons: (g.keyboard || []).flat().map((b) => b.text)
+          };
+          const sent = await sendTgMessage(env, String(user.telegram_chat_id), g);
+          out.delivered = !!(sent && sent.ok);
+        }
+        await clearGuide(env, t2.thread.id).catch(() => {
+        });
+      } catch (e) {
+        out.guide = { error: String(e && e.message || e) };
+      }
+    }
+    return json4(out);
   }
   if (path === "/api/admin/telegram/webhook" && method === "GET") {
     return json4(await webhookStatus(env));
@@ -20500,6 +20555,15 @@ async function api(request, env, url) {
       if (env.BOOK_DB) await autoEngage(env.BOOK_DB, { bootstrap: false, maxTickets: 3 });
     } catch (_) {
     }
+    try {
+      const st5 = await slotsState(env, user2.id);
+      await logSlotEvent(env, user2.id, "plan_activated", {
+        slotsTotal: st5.total,
+        usedAfter: st5.used,
+        note: `${plan.name} activated manually with $${value.toFixed(2)} for ${durationDays} days`
+      });
+    } catch (_) {
+    }
     await notify(env, user2.id, {
       title: "Investment plan activated",
       body: `${plan.name} \u2014 $${value.toFixed(2)} for ${durationDays} days. Your daily return now comes from the portal investor pool and is credited when the plan matures.`,
@@ -22253,10 +22317,12 @@ ${reply.body}` };
         await env.DB.prepare(
           `UPDATE users SET reinvest_slots = ?${resetUsed ? ", reinvest_used = 0" : ""}, reinvest_armed = 1 WHERE id = ?`
         ).bind(total, targetId).run();
-        await logSlotEvent(env, targetId, "admin", {
+        await logSlotEvent(env, targetId, resetUsed ? "admin_reset" : "admin_adjust", {
           slotsTotal: total,
           usedAfter: resetUsed ? 0 : Number(target.reinvest_used) || 0,
-          note: `Operator set the allowance to ${total}${resetUsed ? " and reset the usage" : ""}`
+          note: resetUsed
+            ? `Operator reset the used slots to 0 (allowance ${total})`
+            : `Operator set the allowance to ${total} (${Number(target.reinvest_used) || 0} already used)`
         });
         await notify(env, targetId, {
           title: "Reinvestment slots updated",

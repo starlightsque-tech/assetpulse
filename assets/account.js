@@ -1083,6 +1083,9 @@ VIEWS['active-plans'] = async () => {
     const LAB = {
       renew: ['Slots renewed', 'text-green'],
       auto_reinvest: ['Auto-reinvest used a slot', 'text-blue'],
+      plan_activated: ['Plan activated', 'text-[#7c3aed]'],
+      admin_reset: ['Operator reset slot usage', 'text-[#b26a00]'],
+      admin_adjust: ['Operator adjusted the allowance', 'text-muted'],
       admin: ['Operator update', 'text-muted']
     };
     const rows = (h.events || []).map((e) => {
@@ -3153,6 +3156,7 @@ ADMIN_TABS.users = async (panel) => {
           <button class="btn btn-blue btn-sm" data-login-as="${u.id}" data-email="${esc(u.email)}">Login as user</button>
           <button class="btn btn-ghost btn-sm" data-balance="${u.id}">Balance</button>
           <button class="btn btn-ghost btn-sm" data-slots="${u.id}" data-slots-now="${u.reinvest_slots ?? 2}" data-slots-used="${u.reinvest_used ?? 0}" title="Reinvestment slots: used/total">Slots ${u.reinvest_used ?? 0}/${u.reinvest_slots ?? 2}</button>
+          <button class="btn btn-ghost btn-sm" data-slot-log="${u.id}" data-slot-name="${esc(u.full_name || u.email || '')}" title="Last 10 reinvestment slot events for this investor">Slot log</button>
           <button class="${u.email_verified ? 'btn btn-ghost btn-sm' : 'btn btn-green btn-sm'}" data-verify="${u.id}" data-verified="${u.email_verified ? 1 : 0}" title="Mark this account verified / unverified">${u.email_verified ? 'Unverify' : 'Verify account'}</button>
           <button class="btn btn-ghost btn-sm" data-wfreeze="${u.id}" data-wf="${u.withdraw_frozen ? 1 : 0}" title="Freeze or unfreeze withdrawals on this account">${u.withdraw_frozen ? 'Unfreeze withdrawals' : 'Freeze withdrawals'}</button>
           <button class="btn btn-ghost btn-sm" data-setpw="${u.id}" data-email="${esc(u.email)}" title="Set a new password for this account">Set password</button>
@@ -3199,6 +3203,35 @@ ADMIN_TABS.users = async (panel) => {
         toast(r.message || 'Slots updated.');
         await load($('[data-q]').value);
       } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-slot-log]').forEach((btn) => (btn.onclick = async () => {
+      const id = btn.dataset.slotLog;
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;inset:0;z-index:2147483400;background:rgba(15,23,42,.62);display:grid;place-items:center;padding:16px';
+      box.innerHTML = `<div style="background:#fff;border-radius:14px;padding:16px;max-width:min(560px,100%);width:100%;max-height:86vh;overflow:auto">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px">
+          <b style="font-size:13px">Reinvestment slot log · ${esc(btn.dataset.slotName)}</b>
+          <button class="btn btn-ghost btn-sm" data-slot-close>Close</button>
+        </div>
+        <div data-slot-body class="text-[11.5px] text-muted">Loading…</div>
+      </div>`;
+      document.body.appendChild(box);
+      box.addEventListener('click', (e) => { if (e.target === box || e.target.hasAttribute('data-slot-close')) box.remove(); });
+      try {
+        const r = await api(`/api/admin/slots/history?userId=${encodeURIComponent(id)}&limit=10`);
+        const LAB = { renew: 'Slots renewed', auto_reinvest: 'Auto-reinvest used a slot', plan_activated: 'Plan activated', admin_reset: 'Operator reset usage', admin_adjust: 'Operator adjusted allowance' };
+        const body = box.querySelector('[data-slot-body]');
+        const head = r.slots ? `<div class="mb-2 text-[11px] text-muted">Current: <b class="text-ink">${r.slots.used}/${r.slots.total}</b> used</div>` : '';
+        body.innerHTML = head + ((r.events || []).length ? r.events.map((e) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid #eef0f4">
+            <div style="min-width:0"><b style="color:#0f172a">${esc(LAB[e.kind] || e.kind)}</b>
+              <div style="color:#6b7280;font-size:10.5px">${esc(e.note || '')}</div></div>
+            <div style="text-align:right;flex:none"><b class="numeric">${Number(e.used_after) || 0}/${Number(e.slots_total) || 0}</b>
+              <div style="color:#6b7280;font-size:10px">${dateShort(e.created_at)}</div></div>
+          </div>`).join('') : '<div>No slot events for this investor yet.</div>');
+      } catch (err) {
+        const body = box.querySelector('[data-slot-body]');
+        if (body) body.innerHTML = `<span style="color:#b42318">${esc(err.message || 'Could not load the slot log')}</span>`;
+      }
     }));
     panel.querySelectorAll('[data-verify]').forEach((btn) => (btn.onclick = async () => {
       const on = btn.dataset.verified !== '1';
@@ -4693,6 +4726,8 @@ ADMIN_TABS.telegram = async (panel) => {
         </div>
         ${st.channel_url ? `<a class="btn btn-ghost btn-sm mt-3 inline-block" href="${esc(st.channel_url)}" target="_blank" rel="noopener">Open the channel</a>` : ''}
         <button class="btn btn-dark btn-sm mt-3 ml-1" data-tg-test>Send a test message</button>
+        <button class="btn btn-ghost btn-sm mt-3 ml-1" data-tg-selftest>Run bot self-test</button>
+        <div class="mt-2 hidden rounded-lg bg-page p-2.5 text-[10.5px] leading-relaxed" data-tg-selftest-out></div>
       </div>`
     : `<div class="card p-4">
         <h2 class="display text-[13.5px] font-bold">Telegram bot — not connected</h2>
@@ -4916,6 +4951,33 @@ ADMIN_TABS.telegram = async (panel) => {
       toast(r.message || 'Test sent.');
       await ADMIN_TABS.telegram(panel);
     } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+
+  const selfTest = panel.querySelector('[data-tg-selftest]');
+  if (selfTest) selfTest.onclick = async (e) => {
+    const btn = e.currentTarget;
+    const box = panel.querySelector('[data-tg-selftest-out]');
+    btn.disabled = true;
+    btn.textContent = 'Testing…';
+    box.classList.remove('hidden');
+    box.innerHTML = 'Calling Telegram getWebhookInfo and running the guide engine…';
+    try {
+      const r = await api('/api/admin/telegram/selftest', { method: 'POST', body: '{}' });
+      const w = r.webhook || {};
+      const g = r.guide || {};
+      const errWhen = w.last_error_date ? new Date(w.last_error_date * 1000).toLocaleString('en-GB') : null;
+      box.innerHTML = `<div class="font-semibold ${r.ok ? 'text-green' : 'text-red-600'}">Webhook: ${r.ok ? 'reachable' : 'Telegram refused the call'}</div>
+        <div>url: <b>${esc(w.url || 'not set')}</b></div>
+        <div>pending updates: ${Number(w.pending_update_count) || 0} · max connections: ${Number(w.max_connections) || '—'}</div>
+        ${w.last_error_message ? `<div class="text-[#b26a00]">last error: ${esc(w.last_error_message)}${errWhen ? ' · ' + esc(errWhen) : ''}</div>` : '<div>last error: none</div>'}
+        <div class="mt-1">guide engine: ${g.error ? `<span class="text-red-600">${esc(g.error)}</span>` : g.step ? `step ${g.step}/${g.total} · <b>${esc(g.label || '')}</b> · buttons: ${(g.buttons || []).map((x) => esc(x)).join(', ') || '—'}` : 'no step returned'}</div>
+        <div>delivered to your Telegram: ${r.chat_linked ? (r.delivered ? 'yes — check the message with the Next step button' : 'no — the send failed') : 'your account has no Telegram chat linked'}</div>`;
+    } catch (err) {
+      box.innerHTML = `<span class="text-red-600">${esc(err.message || 'self-test failed')}</span>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Run bot self-test';
+    }
   };
 
   const preview = panel.querySelector('[data-tg-preview]');
