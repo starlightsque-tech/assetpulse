@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0f172a" />
+<title>Copy — Assetpulse</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/assets/app-icon.png" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@600;700&display=swap" rel="stylesheet" />
+<style>
+  :root { --ink:#0f172a; --muted:#64748b; --line:#e5e9f0; --accent:#1a6def; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100svh; display:grid; place-items:center; padding:20px;
+         background:#eef2f8; font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); }
+  .card { width:100%; max-width:460px; background:#fff; border-radius:18px; padding:26px 24px;
+          box-shadow:0 24px 60px -34px rgba(15,23,42,.45); }
+  .brand { display:flex; align-items:center; gap:9px; font-weight:800; font-size:17px; letter-spacing:-.2px; }
+  .brand span { color:#17a9ef; }
+  h1 { font-family:Poppins,Inter,sans-serif; font-size:17px; margin:18px 0 6px; }
+  p.lead { margin:0 0 16px; font-size:12.5px; line-height:1.6; color:var(--muted); }
+  .value { border:1px solid var(--line); background:#f8fafc; border-radius:12px; padding:14px;
+           font-family:"Courier New",ui-monospace,monospace; font-size:14px; line-height:1.6;
+           word-break:break-all; white-space:pre-wrap; max-height:40vh; overflow:auto; }
+  button { margin-top:14px; width:100%; border:0; border-radius:11px; padding:14px 18px;
+           background:var(--accent); color:#fff; font-size:14.5px; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.65; cursor:default; }
+  .state { margin-top:12px; font-size:12px; color:#15803d; min-height:18px; text-align:center; font-weight:600; }
+  .err { color:#b91c1c; }
+  .foot { margin-top:16px; font-size:10.5px; color:#94a3b8; text-align:center; line-height:1.6; }
+  textarea { position:fixed; left:-9999px; top:0; opacity:0; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">Asset<span>pulse</span></div>
+    <h1 id="title">Copy this message</h1>
+    <p class="lead" id="lead">Press the button below — the text is copied to your clipboard, ready to paste anywhere.</p>
+    <div class="value" id="value">Loading…</div>
+    <button id="copy" disabled>Copy to clipboard</button>
+    <div class="state" id="state"></div>
+    <div class="foot">This link was sent by Assetpulse. If you did not expect it, you can close this page.</div>
+  </main>
+  <textarea id="fallback" readonly></textarea>
+<script>
+(function () {
+  const token = new URLSearchParams(location.search).get('c') || '';
+  const valueEl = document.getElementById('value');
+  const btn = document.getElementById('copy');
+  const stateEl = document.getElementById('state');
+  const titleEl = document.getElementById('title');
+  let text = '';
+
+  function fallbackCopy() {
+    const ta = document.getElementById('fallback');
+    ta.value = text;
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    return ok;
+  }
+
+  async function doCopy() {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else if (!fallbackCopy()) {
+        throw new Error('blocked');
+      }
+      stateEl.className = 'state';
+      stateEl.textContent = 'Copied ✓  Paste it wherever you need it.';
+      btn.textContent = 'Copied ✓';
+    } catch (e) {
+      stateEl.className = 'state err';
+      stateEl.textContent = 'Your browser blocked the copy — long-press the text above and choose Copy.';
+    }
+  }
+
+  btn.onclick = doCopy;
+
+  (async function load() {
+    if (!token) {
+      valueEl.textContent = 'This copy link is incomplete.';
+      stateEl.className = 'state err';
+      stateEl.textContent = 'Open the button in the email again.';
+      return;
+    }
+    try {
+      const r = await fetch('/api/copy/' + encodeURIComponent(token), { cache: 'no-store' });
+      const d = await r.json();
+      if (!d.ok) throw new Error(d.error || 'This copy link has expired.');
+      text = d.text || '';
+      valueEl.textContent = text;
+      btn.disabled = false;
+      if (d.label) btn.textContent = d.label;
+      /* the click that opened this page already happened in the inbox, so try
+         to complete the copy straight away — the button stays as a fallback */
+      doCopy();
+    } catch (err) {
+      valueEl.textContent = err.message;
+      stateEl.className = 'state err';
+      stateEl.textContent = 'Ask the sender for a fresh message.';
+    }
+  })();
+})();
+</script>
+</body>
+</html>

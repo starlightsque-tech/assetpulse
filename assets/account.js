@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=54';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=55';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=56';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=34';
 
@@ -2250,7 +2250,7 @@ VIEWS.admin = async () => {
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
     ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
-    ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
+    ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email studio'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
   ];
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
@@ -3536,62 +3536,8 @@ ADMIN_TABS.reviews = async (panel) => {
 };
 
 ADMIN_TABS.email = async (panel) => {
-  panel.innerHTML = `<div class="card p-4">
-    <h2 class="display text-[13.5px] font-bold">Email (Brevo)</h2>
-    <div class="mt-3 grid gap-3">
-      <div class="grid gap-3 sm:grid-cols-2">
-        <div><label class="field-label">Audience</label><select class="field" data-aud><option value="all">All active users</option><option value="one">One user ID</option><option value="single">Single address</option></select></div>
-        <div><label class="field-label">User ID / address</label><input class="field" data-target placeholder="42 or name@example.com" /></div>
-      </div>
-      <div><label class="field-label">Subject</label><input class="field" data-subject maxlength="160" /></div>
-      <div><label class="field-label">Body (HTML allowed)</label><textarea class="field min-h-[110px]" data-body></textarea></div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <div><label class="field-label">Button label (optional)</label><input class="field" data-btn placeholder="Open my account" /></div>
-        <div><label class="field-label">Button link (optional)</label><input class="field" data-url placeholder="https://app.assetpulse.workers.dev/dashboard" /></div>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <button class="btn btn-dark" data-send>Send email</button>
-        <button class="btn btn-ghost" data-sync>Sync delivery status</button>
-      </div>
-    </div>
-    <div class="mt-3 divide-y divide-line" data-log></div>
-  </div>`;
-  const loadLog = async () => {
-    const { emails } = await api('/api/admin/emails');
-    $('[data-log]').innerHTML = emails.slice(0, 20).map((m) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]">
-      <span class="text-muted">${dateShort(m.created_at)}</span><span class="truncate">${esc(m.to_email)}</span>
-      <span class="truncate text-muted">${esc(m.subject)}</span>
-      <span class="${m.status === 'delivered' || m.status === 'opened' ? 'badge-live' : m.status === 'rejected' ? 'badge-warn' : 'badge-on'}">${esc(m.status)}</span>
-      ${m.error ? `<span class="w-full text-[10px] text-red-600">${esc(m.error)}</span>` : ''}
-    </div>`).join('') || '<p class="py-2 text-[12px] text-muted">No sends yet.</p>';
-  };
-  $('[data-send]').onclick = async (e) => {
-    e.currentTarget.disabled = true;
-    try {
-      const aud = $('[data-aud]').value, target = $('[data-target]').value.trim();
-      const r = await api('/api/admin/email', { method: 'POST', body: JSON.stringify({
-        audience: aud,
-        userId: aud === 'one' ? +target : null,
-        to: aud === 'single' ? target : null,
-        subject: $('[data-subject]').value,
-        bodyHtml: $('[data-body]').value,
-        buttonLabel: $('[data-btn]').value,
-        buttonUrl: $('[data-url]').value,
-      }) });
-      toast(`Sent ${r.sent}/${r.total}${r.failed ? ` · ${r.failed} failed` : ''}`, r.sent ? 'ok' : 'err');
-      if (r.failures?.length) console.warn(r.failures);
-      await loadLog();
-    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
-  };
-  $('[data-sync]').onclick = async (e) => {
-    e.currentTarget.disabled = true;
-    try {
-      const r = await api('/api/admin/email/sync', { method: 'POST' });
-      toast(`Reconciled ${r.updated} message(s) against Brevo events.`);
-      await loadLog();
-    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
-  };
-  await loadLog();
+  const mod = await import('./mail-studio.js?v=1');
+  await mod.renderMailStudio(panel, { api, toast, esc, dateShort });
 };
 
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
