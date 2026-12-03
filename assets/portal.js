@@ -10,6 +10,7 @@
   let lineChart = null, donut = null;
 
   async function api(path) {
+    path += (path.includes('?') ? '&' : '?') + 't=' + Date.now();
     const r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' } });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.ok === false) throw new Error(d.error || 'Something went wrong, try again');

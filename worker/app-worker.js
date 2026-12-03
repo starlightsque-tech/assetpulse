@@ -9595,7 +9595,9 @@ function sanitizeForUser(row) {
     asset: String(row.asset || "USDT").toUpperCase(),
     amount: Math.abs(amount),
     fee: Number(row.fee) || 0,
-    status: apStatus(row.kind),
+    status: row.status
+      ? ({ approved: "completed", completed: "completed", processing: "pending", pending: "pending", declined: "failed", failed: "failed" }[String(row.status)] || String(row.status))
+      : apStatus(row.kind),
     created_at: row.created_at || null,
     note_public: apMaskNote(row.note),
     direction: amount < 0 ? "OUT" : "IN",
@@ -9646,11 +9648,11 @@ async function apUserLedger(env, userId, q) {
   const w = conds.length ? "WHERE " + conds.join(" AND ") : "";
   /* ledger rows + approved deposits (deposits do not create an amount ledger row) */
   const union = `(
-      SELECT 'L' AS src, id, kind, asset, amount, note, created_at FROM ledger WHERE user_id = ?
+      SELECT 'L' AS src, id, kind, asset, amount, note, created_at, NULL AS status FROM ledger WHERE user_id = ?
       UNION ALL
       SELECT 'D' AS src, id, 'deposit' AS kind, asset, usd_value AS amount,
-             ('Deposit approved · ' || COALESCE(method,'crypto')) AS note, created_at
-        FROM deposits WHERE user_id = ? AND status = 'approved'
+             ('Deposit · ' || COALESCE(method,'crypto')) AS note, created_at, status
+        FROM deposits WHERE user_id = ?
     ) x`;
   const rows = await env.DB.prepare(
     `SELECT x.* FROM ${union} ${w} ORDER BY x.created_at DESC LIMIT ? OFFSET ?`
@@ -9674,7 +9676,8 @@ async function featureAdminRoutes(ctx) {
         ${status ? "WHERE d.status = ?" : ""}
         ORDER BY d.id DESC LIMIT 200`
     ).bind(...status ? [status] : []).all();
-    return json4({ ok: true, deposits: results || [] });
+    const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'processing'").first().catch(() => null);
+    return json4({ ok: true, deposits: results || [], pending_count: Number(pend && pend.n) || 0 });
   }
   if (path === "/api/admin/deposits/review" && method === "POST") {
     const id = +body.id;
@@ -21055,9 +21058,9 @@ ${reply.body}` };
     let row = null;
     if (dm[1]) {
       const dep = await env.DB.prepare(
-        "SELECT id, asset, usd_value, method, created_at FROM deposits WHERE id = ? AND user_id = ? AND status = 'approved'"
+        "SELECT id, asset, usd_value, method, status, created_at FROM deposits WHERE id = ? AND user_id = ?"
       ).bind(rid, pu3.id).first();
-      if (dep) row = { src: "D", id: dep.id, kind: "deposit", asset: dep.asset, amount: dep.usd_value, note: "Deposit approved · " + (dep.method || "crypto"), created_at: dep.created_at };
+      if (dep) row = { src: "D", id: dep.id, kind: "deposit", asset: dep.asset, amount: dep.usd_value, status: dep.status, note: "Deposit · " + (dep.method || "crypto"), created_at: dep.created_at };
     } else {
       row = await env.DB.prepare("SELECT 'L' AS src, id, kind, asset, amount, note, created_at FROM ledger WHERE id = ? AND user_id = ?").bind(rid, pu3.id).first();
     }
