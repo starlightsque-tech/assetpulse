@@ -19500,6 +19500,26 @@ async function apMailSenders(env) {
   return out;
 }
 __name(apMailSenders, "apMailSenders");
+
+/* Uploads are stored in KV as base64 text. Serving that text with an image
+   content-type is what made every inserted picture render as a broken image
+   (the filename showed up as the alt text) in the inbox. Decode it first. */
+function apB64Bytes(value) {
+  let s2 = String(value == null ? "" : value).trim();
+  const comma = s2.indexOf(",");
+  if (/^data:/i.test(s2) && comma > -1) s2 = s2.slice(comma + 1);
+  s2 = s2.replace(/\s+/g, "");
+  if (!s2) return null;
+  try {
+    const bin = atob(s2);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+__name(apB64Bytes, "apB64Bytes");
 var FREE_MAILBOX_RE = /@(hotmail|outlook|live|msn|gmail|googlemail|yahoo|ymail|aol|icloud|me|mac|proton|pm|gmx|mail|zoho|yandex)\./i;
 async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags }) {
   /* The visible sender is always the Assetpulse brand on the authenticated
@@ -19699,12 +19719,14 @@ async function api(request, env, url) {
      embedded in admin emails. Served from KV so no deploy is needed. */
   if (path === "/api/card-sample" && method === "GET") {
     try {
-      const got = await env.CACHE.getWithMetadata("site:card-sample", { type: "arrayBuffer" });
-      if (got && got.value) {
-        return new Response(got.value, {
+      const got = await env.CACHE.getWithMetadata("site:card-sample", { type: "text" });
+      const bytes = got && got.value ? apB64Bytes(got.value) : null;
+      if (bytes && bytes.length) {
+        return new Response(bytes, {
           headers: {
             "content-type": got.metadata && got.metadata.mime || "image/png",
-            "cache-control": "public, max-age=120"
+            "cache-control": "public, max-age=120",
+            "x-content-type-options": "nosniff"
           }
         });
       }
@@ -19721,12 +19743,14 @@ async function api(request, env, url) {
   if (path.startsWith("/api/email/image/") && method === "GET") {
     const id = path.slice("/api/email/image/".length).replace(/[^a-z0-9]/gi, "").slice(0, 40);
     try {
-      const got = await env.CACHE.getWithMetadata(`mailfile:${id}`, { type: "arrayBuffer" });
-      if (got && got.value) {
+      const got = await env.CACHE.getWithMetadata(`mailfile:${id}`, { type: "text" });
+      const bytes = got && got.value ? apB64Bytes(got.value) : null;
+      if (bytes && bytes.length) {
         const name = String(got.metadata && got.metadata.name || "file").replace(/[^a-zA-Z0-9._-]/g, "_");
-        return new Response(got.value, {
+        return new Response(bytes, {
           headers: {
             "content-type": got.metadata && got.metadata.mime || "application/octet-stream",
+            "content-length": String(bytes.length),
             "cache-control": "public, max-age=31536000, immutable",
             "content-disposition": `inline; filename="${name}"`,
             "x-content-type-options": "nosniff"
