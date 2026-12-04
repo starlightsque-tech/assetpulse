@@ -19456,6 +19456,50 @@ async function apBestSender(env) {
   return best;
 }
 __name(apBestSender, "apBestSender");
+
+/* A Brevo send is only deliverable when the From address is one Brevo has
+   validated: either a sender on an authenticated domain (all senders on that
+   domain are automatically validated) or a sender explicitly verified in the
+   account. Anything else is accepted by the API and then rejected as
+   "sender ... is not valid", which is exactly why admin mail never arrived.
+   Resolve the usable list once and cache it for ten minutes. */
+async function apMailSenders(env) {
+  const key = mailKeys(env)[0];
+  if (!key) return { authed: [], active: [] };
+  const raw = await setting3(env, "mail_senders_cache", "");
+  const at = Number(await setting3(env, "mail_senders_cache_at", "0")) || 0;
+  if (raw && at && Date.now() - at < 6e5) {
+    try {
+      const j = JSON.parse(raw);
+      return { authed: Array.isArray(j.authed) ? j.authed : [], active: Array.isArray(j.active) ? j.active : [] };
+    } catch (_) {
+    }
+  }
+  let active = [];
+  let domains = [];
+  try {
+    const sr = await brevoFetch("https://api.brevo.com/v3/senders", key);
+    if (sr.ok) {
+      const sj = await sr.json().catch(() => ({}));
+      active = (sj.senders || []).filter((x) => x.active).map((x) => String(x.email || "")).filter(Boolean);
+    }
+  } catch (_) {
+  }
+  try {
+    const dr = await brevoFetch("https://api.brevo.com/v3/senders/domains", key);
+    if (dr.ok) {
+      const dj = await dr.json().catch(() => ({}));
+      domains = (dj.domains || []).filter((d) => d.verified && d.authenticated).map((d) => String(d.domain_name || "").toLowerCase());
+    }
+  } catch (_) {
+  }
+  const authed = active.filter((e) => !FREE_MAILBOX_RE.test(e) && domains.includes(String(e).split("@")[1].toLowerCase()));
+  const out = { authed, active };
+  await setSetting2(env, "mail_senders_cache", JSON.stringify(out));
+  await setSetting2(env, "mail_senders_cache_at", String(Date.now()));
+  return out;
+}
+__name(apMailSenders, "apMailSenders");
 var FREE_MAILBOX_RE = /@(hotmail|outlook|live|msn|gmail|googlemail|yahoo|ymail|aol|icloud|me|mac|proton|pm|gmx|mail|zoho|yandex)\./i;
 async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags }) {
   /* The visible sender is always the Assetpulse brand on the authenticated
@@ -19464,42 +19508,59 @@ async function mail(env, { to, toName, subject, html, text, template, userId = n
      what made mail look untrustworthy and land in spam. */
   const configuredFrom = await setting3(env, "mail_from", "support@assetpulse.com");
   let from = !configuredFrom || FREE_MAILBOX_RE.test(configuredFrom) ? "support@assetpulse.com" : configuredFrom;
-  /* prefer an address Brevo has authenticated — that is the only way the
-     inbox shows "Assetpulse" instead of the relay domain */
+  let fromValidated = false;
+  /* The From must be an address Brevo will actually accept. Send from the
+     brand address while — and only while — it is validated by Brevo: a sender
+     on an authenticated domain, or a sender verified in the account. Until
+     assetpulse.com is authenticated that means falling back to the account's
+     verified mailbox, because Brevo rejects the message outright otherwise
+     ("the sender you used ... is not valid") and the inbox never sees it. */
   try {
-    const best = await apBestSender(env);
-    if (best && !String(configuredFrom || "").toLowerCase().endsWith("@" + String(best).split("@")[1])) {
-      from = best;
-    } else if (best && FREE_MAILBOX_RE.test(from)) {
-      from = best;
+    const usable = await apMailSenders(env);
+    const wanted = String(from).toLowerCase();
+    if (usable.authed.some((e) => String(e).toLowerCase() === wanted)) {
+      fromValidated = true;
+    } else if (usable.authed.length) {
+      from = usable.authed[0];
+      fromValidated = true;
+    } else {
+      const verified = usable.active.filter((e) => String(e).toLowerCase() === wanted);
+      if (verified.length) {
+        fromValidated = true;
+      } else {
+        from = usable.active.find((e) => !FREE_MAILBOX_RE.test(e)) || usable.active[0] || "support@assetpulse.com";
+        fromValidated = usable.active.length > 0;
+      }
     }
   } catch (_) {
   }
+  if (FREE_MAILBOX_RE.test(from) && !fromValidated) from = "support@assetpulse.com";
   const fromName = "Assetpulse";
   const configuredReply = replyTo || await setting3(env, "mail_reply_to", "");
-  const rEmail = !configuredReply || FREE_MAILBOX_RE.test(configuredReply) ? "support@assetpulse.com" : configuredReply;
+  /* Reply-To may be the real mailbox (hotmail included): it is only a header,
+     it is never used for DMARC, and replies then reach a human. */
+  const rEmail = configuredReply || "assetpulse-zite@hotmail.com";
   const rName = replyToName || "Assetpulse Team";
   const plain = String(text || "").trim() || htmlToText(html);
-  let res = await sendMail(env, { to, toName, from, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
-  /* If Brevo refuses the configured sender address (the domain is not
-     authenticated in the Brevo account) fall back to the last known-good
-     address so mail keeps flowing, while keeping the Assetpulse display name
-     and the Assetpulse Team reply-to. The diagnostics page flags it. */
-  if (!res.ok && /sender|from|authori|valid|not\s+verified/i.test(String(res.error || ""))) {
-    const backup = await setting3(env, "mail_from_backup", "assetpulse-zite@hotmail.com");
-    if (backup && backup !== from) {
-      const retry = await sendMail(env, { to, toName, from: backup, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
-      if (retry.ok) {
-        retry.usedFallbackSender = backup;
-        retry.senderWarning = `Brevo rejected ${from}; sent from ${backup} instead.`;
-        res = retry;
-      }
-    }
+  const res = await sendMail(env, { to, toName, from, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
+  if (res) {
+    res.sender = from;
+    res.senderValidated = fromValidated;
+    res.replyTo = rEmail;
   }
-  await env.DB.prepare(
-    `INSERT INTO email_log (user_id, to_email, template, subject, status, error) VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(userId, to, template, subject, res.ok ? "accepted" : "failed", res.error || res.senderWarning || null).run();
-  await mirrorToTelegram(env, userId, subject, html, text);
+  /* Logging must never turn a delivered mail into a failed request. The old
+     code awaited the insert, so a D1 hiccup reported a break in a send that
+     had already left Brevo. */
+  try {
+    await env.DB.prepare(
+      `INSERT INTO email_log (user_id, to_email, template, subject, status, error) VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(userId, to, template, subject, res.ok ? "accepted" : "failed", res.error || null).run();
+  } catch (_) {
+  }
+  try {
+    await mirrorToTelegram(env, userId, subject, html, text);
+  } catch (_) {
+  }
   return res;
 }
 __name(mail, "mail");
@@ -23887,13 +23948,34 @@ ${reply.body}` };
       if (!subject) return bad("Subject is required.");
       const audience = b.audience === "one" ? "one" : b.audience === "single" ? "single" : "all";
       let recipients = [];
+      let nextCursor = null;
+      let remaining = 0;
       if (b.test) {
         const t2 = norm(b.testTo || b.to, 160);
         if (!emailRe.test(t2)) return bad("Enter a valid test address.");
         recipients = [{ id: null, email: t2, full_name: "Test" }];
       } else if (audience === "all") {
-        const { results } = await env.DB.prepare(`SELECT id, email, full_name FROM users WHERE status = 'active' LIMIT 500`).all();
-        recipients = results || [];
+        /* One Worker invocation may make only 50 subrequests, and every mail
+           costs a Brevo call plus its log write. A single 500-recipient loop
+           died with "Too many subrequests" and left the list half-sent. Send
+           a batch and hand the cursor back so the studio can continue. */
+        const after = Math.max(0, Number(b.cursor) || 0);
+        const BATCH = 10;
+        const { results } = await env.DB.prepare(
+          `SELECT id, email, full_name FROM users
+            WHERE status = 'active' AND role != 'admin' AND id > ?
+              AND email NOT LIKE '%@support.assetpulse.local'
+            ORDER BY id LIMIT ${BATCH + 1}`
+        ).bind(after).all();
+        const rows = results || [];
+        recipients = rows.slice(0, BATCH);
+        if (rows.length > BATCH) nextCursor = recipients[recipients.length - 1].id;
+        const left = await env.DB.prepare(
+          `SELECT COUNT(*) AS n FROM users
+            WHERE status = 'active' AND role != 'admin' AND id > ?
+              AND email NOT LIKE '%@support.assetpulse.local'`
+        ).bind(nextCursor || 0).first().catch(() => null);
+        remaining = Number(left && left.n) || 0;
       } else if (audience === "one" && b.userId) {
         const row = await env.DB.prepare("SELECT id, email, full_name FROM users WHERE id = ?").bind(+b.userId).first();
         if (row) recipients = [row];
@@ -23964,7 +24046,7 @@ ${reply.body}` };
           if (res.senderWarning && !warnings.includes(res.senderWarning)) warnings.push(res.senderWarning);
         } else failures.push(`${r.email}: ${res.error}`);
       }
-      return json3({ ok: sent > 0, sent, failed: failures.length, failures: failures.slice(0, 5), total: recipients.length, warnings });
+      return json3({ ok: sent > 0, sent, failed: failures.length, failures: failures.slice(0, 5), total: recipients.length, nextCursor, remaining, warnings });
     }
     if (path === "/api/admin/mail/senders" && method === "GET") {
       const diag = await mailDiagnostics(env);
@@ -24019,6 +24101,7 @@ ${reply.body}` };
       for (const [k, v] of pairs) {
         if (v === null || v === void 0 || v === "") continue;
         if ((k === "mail_from" || k === "mail_reply_to") && !emailRe.test(v)) return bad(`\u201C${v}\u201D is not a valid email address.`);
+        if (k === "mail_from" && FREE_MAILBOX_RE.test(v)) return bad("Use your own domain for the From address. A free mailbox (hotmail, gmail, \u2026) fails DMARC when Brevo sends it, which is why the mail never reached the inbox. You can still set it as the Reply-To.");
         await setSetting2(env, k, v);
       }
       await setSetting2(env, "mail_sender_resolved_at", "0");
@@ -24046,18 +24129,25 @@ ${reply.body}` };
       } catch (_) {
       }
       if (!senders3.length) return bad("Brevo has no verified sender yet. Add a sender here, then click the link Brevo emails you.");
-      const best = senders3.find((e) => domains3.includes(e.split("@")[1])) || senders3[0];
+      /* Never pick a free mailbox as the From. Brevo leaves the header From as
+         hotmail.com/gmail.com while the mail leaves its own relays, which fails
+         DMARC at the receiving end and the message is dropped. Only a sender on
+         a domain Brevo has authenticated is safe to pick automatically. */
+      const authed = senders3.filter((e) => !FREE_MAILBOX_RE.test(e) && domains3.includes(e.split("@")[1]));
+      const best = authed[0] || "support@assetpulse.com";
+      const mailbox = senders3.find((e) => FREE_MAILBOX_RE.test(e)) || "assetpulse-zite@hotmail.com";
       await setSetting2(env, "mail_from", best);
       await setSetting2(env, "mail_from_name", "Assetpulse");
-      await setSetting2(env, "mail_reply_to", best);
+      await setSetting2(env, "mail_reply_to", mailbox);
       await setSetting2(env, "mail_reply_to_name", "Assetpulse Team");
-      await setSetting2(env, "mail_sender_resolved", best);
-      await setSetting2(env, "mail_sender_resolved_at", String(Date.now()));
+      await setSetting2(env, "mail_sender_resolved", authed[0] || "");
+      await setSetting2(env, "mail_sender_resolved_at", authed[0] ? String(Date.now()) : "0");
       return json3({
         ok: true,
         from: best,
-        authenticatedDomain: domains3.includes(best.split("@")[1]),
-        message: `From is now ${best}. Inboxes will show \u201CAssetpulse\u201D and Reply-to \u201CAssetpulse Team\u201D instead of the brevosend.com relay.`
+        replyTo: mailbox,
+        authenticatedDomain: !!authed.length,
+        message: authed.length ? `From is now ${best}. Inboxes show Assetpulse and replies go to ${mailbox}.` : `From stays ${best} and replies go to ${mailbox}. No domain is authenticated in Brevo yet, so Brevo sends through its own DMARC-aligned relay on your behalf \u2014 that is what makes the mail deliverable. Authenticate assetpulse.com in Brevo to send from your own domain.`
       });
     }
     if (path === "/api/admin/mail/test" && method === "POST") {
@@ -24085,7 +24175,7 @@ ${reply.body}` };
         text: htmlToText((headline ? headline + "\n\n" : "") + composed)
       });
       if (!res.ok) return bad(res.error || "Brevo rejected the test.", 502);
-      return json3({ ok: true, message: `Test sent to ${addr}. If it arrives in the inbox and the From line reads Assetpulse, everything is set.`, senderWarning: res.senderWarning || null });
+      return json3({ ok: true, message: `Test sent to ${addr} from ${res.sender || "Assetpulse"}. If it arrives in the inbox, delivery works.`, sender: res.sender || null, senderValidated: !!res.senderValidated, senderWarning: res.senderWarning || null });
     }
     if (path === "/api/admin/mail/asset" && method === "POST") {
       const ab = await body() || {};
@@ -24122,7 +24212,11 @@ ${reply.body}` };
       let updated = 0;
       const stmts = [];
       for (const row of rows || []) {
-        const sentAt = (/* @__PURE__ */ new Date(row.created_at.replace(" ", "T") + "Z")).getTime();
+        /* rows written while the log table was migrating can carry a null
+           created_at; calling .replace on it used to crash the whole sync */
+        if (!row || !row.created_at || !row.to_email) continue;
+        const sentAt = (/* @__PURE__ */ new Date(String(row.created_at).replace(" ", "T") + "Z")).getTime();
+        if (!Number.isFinite(sentAt)) continue;
         const mine = events.filter((e) => e.email && e.email.toLowerCase() === row.to_email.toLowerCase()).map((e) => ({ ...e, t: new Date(e.date).getTime() })).filter((e) => e.t >= sentAt - 12e4 && e.t <= sentAt + 864e5).sort((a, b) => (rank[b.event] || 0) - (rank[a.event] || 0));
         if (!mine.length) continue;
         const top = mine[0];
@@ -25252,4 +25346,5 @@ export {
   worker_default as default
 };
 //# sourceMappingURL=worker.js.map
+
 
