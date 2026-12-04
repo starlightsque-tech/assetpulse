@@ -3560,8 +3560,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <div class="mt-3 rounded-lg bg-[#f7f9fc] p-3 text-[11px] leading-relaxed text-muted" data-live-help>
       ${liveOn
-        ? '<b class="text-ink">On</b> — the Brevo chatbox takes the corner while you are online in the app. When you go offline it is replaced by the Support worker button.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden and the Support worker button is shown instead.'}
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Brevo chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.'}
     </div>`;
   liveCard.querySelector('[data-live-toggle]').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3575,9 +3575,12 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
       btn.querySelector('span:first-child').style.background = next ? '#34d399' : '#c2cad6';
       btn.querySelector('[data-live-label]').textContent = next ? 'ON' : 'OFF';
       liveCard.querySelector('[data-live-help]').innerHTML = next
-        ? '<b class="text-ink">On</b> — the Brevo chatbox takes the corner while you are online in the app. When you go offline it is replaced by the Support worker button.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden and the Support worker button is shown instead.';
-      toast(next ? 'Brevo chatbox turned ON.' : 'Brevo chatbox turned OFF.');
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Brevo chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.';
+      /* re-read the choice on this page straight away, so the floating button
+         changes without waiting for the next one-minute poll */
+      if (window.APSupportRefresh) { try { window.APSupportRefresh(); } catch (e) {} }
+      toast(next ? 'Brevo chatbox turned ON — only the Brevo button will show while you are online.' : 'Brevo chatbox turned OFF — the Support worker button will show instead.');
     } catch (err) { toast(err.message, 'err'); }
     finally { btn.disabled = false; }
   };

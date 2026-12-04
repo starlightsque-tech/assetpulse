@@ -59,6 +59,7 @@
     mode: 'brevo',      // 'brevo' | 'support'
     brevoOn: false,     // Admin → Settings → Brevo chatbox (livechat_visible)
     adminOnline: false, // an operator is present in the app right now
+    selfAdmin: false,   // the person looking at THIS page is an operator
     role: 'user',
     visible: false,     // inside the current 5-minute window
     opened: false,      // the visitor opened a chat: keep the button up
@@ -173,19 +174,24 @@
     s.id = 'ap-widget-visibility';
     s.textContent =
       '#brevo-conversations.ap-chatbox-hidden{display:none!important}' +
-      '#brevo-conversations.ap-chatbox-hidden iframe{display:none!important}';
+      '#brevo-conversations.ap-chatbox-hidden iframe{display:none!important}' +
+      /* the chatbox always shares the Support pill's corner (bottom-right),
+         even when the Brevo dashboard has the widget set to the left */
+      '#brevo-conversations{left:auto!important;right:18px!important}';
     (document.head || document.documentElement).appendChild(s);
   }
 
   var brevoWanted = false;
 
   function paintBrevo() {
-    var box = document.getElementById('brevo-conversations');
-    if (!box) return;
+    var boxes = document.querySelectorAll('#brevo-conversations');
+    if (!boxes.length) return;
     var show = (state.mode === 'brevo' && state.visible) || state.opened;
     brevoWanted = show;
-    if (show) box.classList.remove('ap-chatbox-hidden');
-    else box.classList.add('ap-chatbox-hidden');
+    Array.prototype.forEach.call(boxes, function (box) {
+      if (show) box.classList.remove('ap-chatbox-hidden');
+      else box.classList.add('ap-chatbox-hidden');
+    });
   }
 
   /* Brevo injects its wrapper (and may re-render it) after the script loads,
@@ -204,12 +210,12 @@
 
   /* ------------------------------------------------------ availability */
   function decide() {
-    /* an operator sees exactly what an investor sees; their inbox lives in the
-       admin console's own Chat tab, so the dock is not needed on the console */
-    /* the Brevo chatbox is shown only when BOTH are true: the operator left it
-       switched ON in the admin panel, and an operator is actually online in the
-       app right now. Either one failing hands the corner to the Support pill. */
-    if (state.brevoOn && state.adminOnline) return 'brevo';
+    /* The Brevo chatbox needs the admin switch ON and an operator online. An
+       operator with any page of the app open IS online by definition — that
+       self-confirmation is what stops the Support pill replacing Brevo on the
+       operator's own screen while /api/me and /api/public-settings are still a
+       heartbeat apart. */
+    if (state.brevoOn && (state.adminOnline || state.selfAdmin)) return 'brevo';
     return 'support';
   }
 
@@ -235,7 +241,9 @@
       .then(function (d) {
         if (!d || typeof d !== 'object') return false;
         if (typeof d.livechat_visible === 'boolean') state.brevoOn = d.livechat_visible;
-        if (d.support && typeof d.support.online === 'boolean') state.adminOnline = d.support.online;
+        /* a signed-in operator is online because this page is open: never let
+           a stale presence row hide the Brevo chatbox from them */
+        if (d.support && typeof d.support.online === 'boolean') state.adminOnline = d.support.online || state.selfAdmin;
         state.ready = true;
         return true;
       })
@@ -252,7 +260,13 @@
     })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.user && d.user.role) state.role = d.user.role;
+        if (d && d.user && d.user.role) {
+          state.role = d.user.role;
+          if (String(d.user.role).toLowerCase() === 'admin') {
+            state.selfAdmin = true;
+            state.adminOnline = true;
+          }
+        }
       })
       .catch(function () {});
   }
@@ -354,6 +368,15 @@
     if (document.hidden) return;
     refresh();
   }, STATE_MS);
+
+  /* An operator keeps their presence alive while the tab is open, even when it
+     is in the background: "online" means an operator is in the app, not only
+     that the tab is the one in front. Closing the tab stops the heartbeat and
+     the presence row expires, so visitors fall back to the Support button. */
+  setInterval(function () {
+    if (!state.selfAdmin) return;
+    readRole();
+  }, 45 * 1000);
   /* visitors who are not operators do not need a heartbeat, so their check is
      a little lighter */
   setInterval(function () {
@@ -363,6 +386,10 @@
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refresh();
   });
+
+  /* the admin panel calls this after flipping the Brevo switch, so the app
+     changes button the moment the switch is saved */
+  window.APSupportRefresh = refresh;
 
   /* the wrapper appears a moment after the script boots */
   var tries = 0;

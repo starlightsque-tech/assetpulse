@@ -1691,6 +1691,7 @@
              chatbox owns the corner while it is on and an operator is online,
              and the Support pill is hidden until one of those stops being true */
           launcherAllowed = d.mode === 'support' && d.visible;
+          if (d.mode !== 'support' && state.open) setOpen(false);
           syncLauncher();
         });
       }

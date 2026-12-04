@@ -18590,8 +18590,10 @@ async function supportPresence(env) {
   try {
     await ensureSupportPresence(env);
     const row = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM support_presence
-        WHERE julianday(last_seen) >= julianday('now','-2 minutes')`
+      `SELECT COUNT(*) AS n FROM support_presence p
+         JOIN users u ON u.id = p.admin_id
+        WHERE u.role = 'admin' AND u.status = 'active'
+          AND julianday(p.last_seen) >= julianday('now','-3 minutes')`
     ).first();
     return row && row.n || 0;
   } catch (_) {
@@ -20173,6 +20175,18 @@ async function api(request, env, url) {
   }
   if (path === "/api/public-settings" && method === "GET") {
     const px = await prices(env);
+    /* An operator asking for the widget settings is, by definition, online:
+       stamp their presence here and answer true for them. This closes the
+       window where /api/me had not written the heartbeat yet, so the admin's
+       own screen never fell back to the Support pill with Brevo switched ON. */
+    let online = false;
+    const viewer = await currentUser(request, env).catch(() => null);
+    if (viewer && String(viewer.role || "").toLowerCase() === "admin") {
+      await touchSupportPresence(env, viewer.id).catch(() => {
+      });
+      online = true;
+    }
+    if (!online) online = (await supportPresence(env)) > 0;
     return json3({
       ok: true,
       referral_pct: Number(await setting3(env, "referral_pct", "8.5")) || 8.5,
@@ -20186,7 +20200,7 @@ async function api(request, env, url) {
       /* which floating support button the app should show right now: the Brevo
          chatbox needs BOTH the switch on and an operator live in the app */
       support: {
-        online: (await supportPresence(env)) > 0,
+        online: online,
         brevo_id: String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "").trim()
       },
       as_of: (/* @__PURE__ */ new Date()).toISOString()
