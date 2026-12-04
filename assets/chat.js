@@ -14,7 +14,6 @@
  *
  * Which one is shown:
  *
- *   • admin console user .................. the Support dock (operator inbox)
  *   • Brevo ON  AND an operator online .... Brevo
  *   • otherwise .......................... Support dock
  *
@@ -188,9 +187,8 @@
 
   /* ------------------------------------------------------ availability */
   function decide() {
-    /* the operator dock stays on the console screens, where the inbox is the
-       job; on the investor app the admin sees exactly what an investor sees */
-    if (state.role === 'admin' && /^\/(admin|portal|internal)/.test(location.pathname)) return 'support';
+    /* an operator sees exactly what an investor sees; their inbox lives in the
+       admin console's own Chat tab, so the dock is not needed on the console */
     /* the Brevo chatbox is shown only when BOTH are true: the operator left it
        switched ON in the admin panel, and an operator is actually online in the
        app right now. Either one failing hands the corner to the Support pill. */
