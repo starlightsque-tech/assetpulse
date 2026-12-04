@@ -19520,6 +19520,43 @@ function apB64Bytes(value) {
   }
 }
 __name(apB64Bytes, "apB64Bytes");
+
+/* Pictures inserted in the studio are remote URLs. Gmail/Outlook hide remote
+   images until the reader taps "Display images", and Brevo re-proxies them, so
+   the picture could still look empty inside the message. Turn every uploaded
+   body picture into an inline (CID) part instead: the image then travels with
+   the message and is displayed inside the body by every client. */
+async function apInlineImages(env, html, attachments) {
+  const list = Array.isArray(attachments) ? attachments.slice(0, 8) : [];
+  let used = list.reduce((n, a) => n + Math.floor(String(a && a.content || "").length * 3 / 4), 0);
+  let text = String(html || "");
+  const ids = [];
+  const re = /\/api\/email\/image\/([a-z0-9]{6,40})/gi;
+  let m;
+  while ((m = re.exec(text))) if (!ids.includes(m[1])) ids.push(m[1]);
+  for (let i = 0; i < ids.length && list.length < 10; i++) {
+    const id = ids[i];
+    try {
+      const got = await env.CACHE.getWithMetadata(`mailfile:${id}`, { type: "text" });
+      const bytes = got && got.value ? apB64Bytes(got.value) : null;
+      if (!bytes || !bytes.length) continue;
+      const meta = got.metadata || {};
+      const mime = String(meta.mime || "image/png");
+      if (!/^image\/(png|jpe?g|webp|gif)$/i.test(mime)) continue;
+      if (used + bytes.length > 3e6) continue;
+      used += bytes.length;
+      const cid = `ap-img-${id}@assetpulse`;
+      let name = String(meta.name || `picture-${i + 1}`).replace(/[^a-zA-Z0-9._-]/g, "_");
+      if (!/\.[a-z0-9]{2,5}$/i.test(name)) name += mime === "image/png" ? ".png" : mime === "image/gif" ? ".gif" : mime === "image/webp" ? ".webp" : ".jpg";
+      list.push({ name, content: String(got.value).replace(/^data:[^,]*,/, "").replace(/\s+/g, ""), contentId: cid });
+      text = text.replace(new RegExp(`https?://[^"'\\s>]*/api/email/image/${id}[^"'\\s>]*`, "gi"), `cid:${cid}`);
+      text = text.replace(new RegExp(`/api/email/image/${id}[^"'\\s>]*`, "gi"), `cid:${cid}`);
+    } catch (_) {
+    }
+  }
+  return { html: text, attachments: list };
+}
+__name(apInlineImages, "apInlineImages");
 var FREE_MAILBOX_RE = /@(hotmail|outlook|live|msn|gmail|googlemail|yahoo|ymail|aol|icloud|me|mac|proton|pm|gmx|mail|zoho|yandex)\./i;
 async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags }) {
   /* The visible sender is always the Assetpulse brand on the authenticated
@@ -19562,7 +19599,17 @@ async function mail(env, { to, toName, subject, html, text, template, userId = n
   const rEmail = configuredReply || "assetpulse-zite@hotmail.com";
   const rName = replyToName || "Assetpulse Team";
   const plain = String(text || "").trim() || htmlToText(html);
-  const res = await sendMail(env, { to, toName, from, fromName, subject, html, text: plain, replyTo: rEmail, replyToName: rName, attachments, headers, tags });
+  /* body pictures become inline parts so they render inside the message */
+  let finalHtml = html;
+  let finalAttachments = attachments;
+  try {
+    const inlined = await apInlineImages(env, html, attachments);
+    finalHtml = inlined.html;
+    finalAttachments = inlined.attachments;
+  } catch (_) {
+  }
+  const res = await sendMail(env, { to, toName, from, fromName, subject, html: finalHtml, text: plain, replyTo: rEmail, replyToName: rName, attachments: finalAttachments, headers, tags });
+  if (res) res.inlineImages = Array.isArray(finalAttachments) ? finalAttachments.filter((a) => a && a.contentId).length : 0;
   if (res) {
     res.sender = from;
     res.senderValidated = fromValidated;
