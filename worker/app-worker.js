@@ -9688,8 +9688,10 @@ async function apCredibilityOpen(env, userId, source, refId, amount) {
   const releaseAmount = Math.round((Number(amount) || 0) * 100) / 100;
   /* Admin → Settings: credibility_fee_pct (default 3%) with a minimum fee in
      USD. Existing upgrade requests keep the fee stored when they were created. */
-  const credPct = Math.max(0, Number(await setting3(env, "credibility_fee_pct", "3")) || 0);
-  const credMin = Math.max(0, Number(await setting3(env, "credibility_fee_min", "10")) || 0);
+  const credPctRaw = await setting3(env, "credibility_fee_pct", "3");
+  const credMinRaw = await setting3(env, "credibility_fee_min", "10");
+  const credPct = credPctRaw === "" || credPctRaw == null ? 3 : Math.max(0, Number(credPctRaw) || 0);
+  const credMin = credMinRaw === "" || credMinRaw == null ? 10 : Math.max(0, Number(credMinRaw) || 0);
   const fee = Math.max(credMin, Math.round(releaseAmount * (credPct / 100) * 100) / 100);
   const existing = await env.DB.prepare(
     "SELECT * FROM credibility_upgrades WHERE user_id = ? AND status IN ('pending','paid') ORDER BY id DESC LIMIT 1"
@@ -21438,8 +21440,10 @@ async function api(request, env, url) {
       const payAddr = (pay && pay.crypto && ((pay.crypto.USDT && pay.crypto.USDT.address) || (pay.crypto.TRC20 && pay.crypto.TRC20.address))) || "";
       /* Admin → Settings: unfreeze_fee_pct (default 2%) with a minimum fee in
          USD. Existing verification requests keep the fee stored at creation. */
-      const unfreezePct = Math.max(0, Number(await setting3(env, "unfreeze_fee_pct", "2")) || 0);
-      const unfreezeMin = Math.max(0, Number(await setting3(env, "unfreeze_fee_min", "5")) || 0);
+      const unfreezePctRaw = await setting3(env, "unfreeze_fee_pct", "2");
+      const unfreezeMinRaw = await setting3(env, "unfreeze_fee_min", "5");
+      const unfreezePct = unfreezePctRaw === "" || unfreezePctRaw == null ? 2 : Math.max(0, Number(unfreezePctRaw) || 0);
+      const unfreezeMin = unfreezeMinRaw === "" || unfreezeMinRaw == null ? 5 : Math.max(0, Number(unfreezeMinRaw) || 0);
       const fee = Math.max(unfreezeMin, Math.round(value * (unfreezePct / 100) * 100) / 100);
       const existing = await env.DB.prepare(
         "SELECT * FROM withdrawal_verifications WHERE user_id = ? AND status IN ('pending','paid') ORDER BY id DESC LIMIT 1"

@@ -3566,7 +3566,10 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
            keep the key that is already stored. */
         const secret = k === 'cryptopanic_key' || k === 'cryptocompare_key';
         const tail = secret && cur ? String(cur).slice(-4) : '';
-        const val = secret ? '' : cur;
+        /* fee fields fall back to the worker's live defaults so an admin who
+           saves the form without touching them never zeroes a fee */
+        const feeDefaults = { credibility_fee_pct: '3', credibility_fee_min: '10', unfreeze_fee_pct: '2', unfreeze_fee_min: '5' };
+        const val = secret ? '' : (cur || feeDefaults[k] || '');
         const ph = secret ? (cur ? `Saved key ending ${tail} — leave blank to keep` : 'Paste the key') : '';
         const apkLive = k === 'app_apk_url' ? '<div class="mt-1 text-[10px] text-muted" data-apk-live>Reading /download/assetpulse-version.json…</div>' : '';
         return `<div><label class="field-label">${label}</label><input class="field" type="${secret ? 'password' : 'text'}" autocomplete="off" data-k="${k}" data-secret="${secret ? '1' : '0'}" value="${esc(val)}" placeholder="${esc(ph)}" />${hint}${apkLive}${secret && cur ? `<div class="mt-1 text-[10px] text-muted">Stored: ••••••••${esc(tail)}</div>` : ''}</div>`;
