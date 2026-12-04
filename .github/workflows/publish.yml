@@ -65,6 +65,30 @@ jobs:
             --branch main \
             --commit-dirty=true
 
+      - name: Deploy API Worker (content-only, bindings preserved)
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json
+          js = open('worker/app-worker.js','rb').read()
+          b = '----apboundary'
+          meta = json.dumps({"main_module":"worker.js"}).encode()
+          body = (b'--'+b.encode()+b'\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n'+meta+b'\r\n'
+                + b'--'+b.encode()+b'\r\nContent-Disposition: form-data; name="worker.js"; filename="worker.js"\r\n'
+                + b'Content-Type: application/javascript+module\r\n\r\n'+js+b'\r\n'
+                + b'--'+b.encode()+b'--\r\n')
+          open('/tmp/put.multipart','wb').write(body)
+          PY
+          curl --fail --silent --show-error -X PUT \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H 'content-type: multipart/form-data; boundary=----apboundary' \
+            --data-binary @/tmp/put.multipart \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/app/content"
+
       - name: Commit the stamped version record
         if: env.CF_TOKEN != ''
         run: |
