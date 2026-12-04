@@ -7,7 +7,7 @@
      · a portfolio performance chart (cumulative ROI of active plans)
    The counter refreshes itself without ever rebuilding the form.
    ========================================================================= */
-import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=54';
+import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=55';
 
 const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
 

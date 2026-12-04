@@ -1,10 +1,10 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=54';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=55';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=56';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=57';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=34';
 
@@ -541,17 +541,16 @@ VIEWS.dashboard = async () => {
 };
 
 function openChat() {
-  /* One routing path for every support control: hand off to the installed
-     tawk.to widget. chat.js queues the open on Tawk_API.onLoad, so a click
-     that lands before the widget finishes booting still opens it instead of
-     navigating away. The in-app case chat is only the fallback when no widget
-     is installed at all (no tawk property configured). */
-  if (window.__apChatBooted && typeof window.openSupportChat === 'function') {
-    return window.openSupportChat();
+  /* One routing path for every support control: hand off to the Brevo
+     chatbox booted by chat.js on every page. If chat.js has not installed yet
+     (or a CSP/network error blocked it), keep the investor in the in-app case
+     chat so support is never a dead end. */
+  if (typeof window.openSupportChat === 'function' && window.__apChatBooted) {
+    if (window.openSupportChat()) return;
   }
-  if (window.Tawk_API && typeof window.Tawk_API.maximize === 'function') {
-    if (typeof window.Tawk_API.showWidget === 'function') window.Tawk_API.showWidget();
-    return window.Tawk_API.maximize();
+  if (typeof window.openSupportChat === 'function') {
+    window.openSupportChat();
+    return;
   }
   toast('Opening support chat…');
   location.href = '/chat';
@@ -3541,7 +3540,7 @@ ADMIN_TABS.email = async (panel) => {
 };
 
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
-  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'livechat_visible', 'livechat_property', 'tawk_property', 'tawk_auto_open', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
+  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'brevo_conversations_id', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'credibility_fee_pct', 'credibility_fee_min', 'unfreeze_fee_pct', 'unfreeze_fee_min', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
   const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
   panel.innerHTML = `<div class="card p-4">
     <h2 class="display text-[13.5px] font-bold">Application settings</h2>
@@ -3551,8 +3550,17 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
         const cur = settings.find((s) => s.key === k)?.value ?? '';
         const label = k === 'cryptopanic_key' ? 'News API Key (CryptoPanic)'
           : k === 'cryptocompare_key' ? 'Backup News API Key (CryptoCompare)'
+          : k === 'brevo_conversations_id' ? 'Brevo Conversations ID'
+          : k === 'credibility_fee_pct' ? 'Credibility upgrade fee (%)'
+          : k === 'credibility_fee_min' ? 'Credibility upgrade minimum fee (USD)'
+          : k === 'unfreeze_fee_pct' ? 'Withdrawal unfreeze fee (%)'
+          : k === 'unfreeze_fee_min' ? 'Withdrawal unfreeze minimum fee (USD)'
           : k;
-        const hint = k === 'cryptopanic_key' ? '<div class="mt-1 text-[10px] text-muted">Powers the LIVE CRYPTO NEWS list. Leave empty to use the free multi-source fallback.</div>' : '';
+        const hint = k === 'cryptopanic_key' ? '<div class="mt-1 text-[10px] text-muted">Powers the LIVE CRYPTO NEWS list. Leave empty to use the free multi-source fallback.</div>'
+          : k === 'brevo_conversations_id' ? '<div class="mt-1 text-[10px] text-muted">The Brevo Conversations widget ID used by the live chat box on every page.</div>'
+          : k === 'credibility_fee_pct' || k === 'unfreeze_fee_pct' ? '<div class="mt-1 text-[10px] text-muted">Percentage of the held amount charged for new requests. Existing requests keep the fee stored when they were created.</div>'
+          : k === 'credibility_fee_min' || k === 'unfreeze_fee_min' ? '<div class="mt-1 text-[10px] text-muted">The smallest fee charged, in USD. The higher of this and the percentage applies.</div>'
+          : '';
         /* API keys are write-only in the UI: the saved value is never rendered
            back in full, only its last four characters. Leave the box empty to
            keep the key that is already stored. */
@@ -3647,7 +3655,7 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
   linksCard.className = 'card mt-3 p-4';
   linksCard.innerHTML = `<h2 class="display text-[13.5px] font-bold">Button links</h2>
     <p class="mt-1 text-[11px] text-muted">One per line: <b>Button text = https://link</b>. Any matching button or link anywhere in the app opens that address — including the connect button on the asset reversal page.</p>
-    <textarea class="field mt-3 min-h-[110px]" data-button-links placeholder="Connect with a coin reverse agent = https://tawk.to/chat/…">${esc(get('button_links'))}</textarea>
+    <textarea class="field mt-3 min-h-[110px]" data-button-links placeholder="Connect with a coin reverse agent = https://example.com/agent-chat">${esc(get('button_links'))}</textarea>
     <button class="btn btn-dark btn-sm mt-2" data-save-links>Save button links</button>`;
   panel.appendChild(linksCard);
   linksCard.querySelector('[data-save-links]').onclick = async () => {
@@ -4599,7 +4607,7 @@ ADMIN_TABS.buttonlinks = async (panel) => {
     <div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">
       <b class="text-ink">Coin reverse agent.</b> The link that the <b>Connect with a coin reverse agent</b> button uses when an admin approves an asset reversal payment.
       <div class="mt-2 flex flex-wrap items-center gap-2">
-        <input class="field flex-1" data-agent-url value="${esc(d.agentUrl || '')}" placeholder="https://tawk.to/chat/… (coin reverse agent chat)" />
+        <input class="field flex-1" data-agent-url value="${esc(d.agentUrl || '')}" placeholder="https://example.com/agent-chat (coin reverse agent chat)" />
         <button class="btn btn-dark btn-sm" data-save-agent>Save agent link</button>
       </div>
     </div>

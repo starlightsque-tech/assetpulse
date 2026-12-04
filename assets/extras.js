@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=54';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=55';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2665,7 +2665,7 @@ ${frozen ? verifyCard(ver) : formCard}    <div class="card p-4"><h2 class="displ
   };
   $$('[data-wd-retry]').forEach((b) => (b.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' })));
   $$('[data-support]').forEach((b) => (b.onclick = () => {
-    if (window.Tawk_API && typeof window.Tawk_API.maximize === 'function') return window.Tawk_API.maximize();
+    if (typeof window.openSupportChat === 'function' && window.openSupportChat()) return;
     location.href = '/chat';
   }));
   $$('[data-wd-details]').forEach((b) => (b.onclick = () => { const el = document.getElementById(`wd-det-${b.dataset.wdDetails}`); if (el) el.hidden = !el.hidden; }));

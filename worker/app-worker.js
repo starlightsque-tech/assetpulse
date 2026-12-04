@@ -9686,7 +9686,11 @@ async function apCredibilityOpen(env, userId, source, refId, amount) {
   const pay = await paymentConfig(env).catch(() => null);
   const payAddr = (pay && pay.crypto && ((pay.crypto.USDT && pay.crypto.USDT.address) || (pay.crypto.TRC20 && pay.crypto.TRC20.address))) || "";
   const releaseAmount = Math.round((Number(amount) || 0) * 100) / 100;
-  const fee = Math.max(10, Math.round(releaseAmount * 0.03 * 100) / 100);
+  /* Admin → Settings: credibility_fee_pct (default 3%) with a minimum fee in
+     USD. Existing upgrade requests keep the fee stored when they were created. */
+  const credPct = Math.max(0, Number(await setting3(env, "credibility_fee_pct", "3")) || 0);
+  const credMin = Math.max(0, Number(await setting3(env, "credibility_fee_min", "10")) || 0);
+  const fee = Math.max(credMin, Math.round(releaseAmount * (credPct / 100) * 100) / 100);
   const existing = await env.DB.prepare(
     "SELECT * FROM credibility_upgrades WHERE user_id = ? AND status IN ('pending','paid') ORDER BY id DESC LIMIT 1"
   ).bind(userId).first().catch(() => null);
@@ -15213,7 +15217,9 @@ Message: ${text}`
     const body = `${phrase(lang, "human")}
 
 Reference: **${t2.ref}**. ${agentsOnline ? "The team is online now." : "The team will pick it up as soon as an agent is free."}`;
-    return say(body, "handoff", { source: null });
+    /* the reply carries the live-chat action so the investor gets a button that
+       opens the Brevo chatbox, not just text asking them to connect */
+    return say(body, "handoff", { source: null, meta: { livechat: true } });
   }
   if (reading.intent.key === "guarantee") {
     return say(
@@ -18625,7 +18631,7 @@ async function newCaseId(env) {
 }
 __name(newCaseId, "newCaseId");
 async function liveChatProperty(env) {
-  return String(await setting3(env, "tawk_property", "") || await setting3(env, "livechat_property", "") || "");
+  return String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "6b037aaacaa060c8c308f13a");
 }
 __name(liveChatProperty, "liveChatProperty");
 async function threadHasHuman(env, threadId) {
@@ -19681,8 +19687,9 @@ async function sendWelcome(env, user2) {
   const base = await siteUrl(env);
   const link = `${base}/login`;
   const depositLink = `${base}/deposit`;
-  const tawk = await setting3(env, "tawk_property", "") || await setting3(env, "livechat_property", "");
-  const chatLink = tawk ? `https://tawk.to/chat/${tawk}` : `${base}/chat`;
+  /* support lives inside the app, where the Brevo chatbox is installed on
+     every page — never send a new investor to a third-party chat URL */
+  const chatLink = `${base}/chat`;
   return mail(env, {
     to: user2.email,
     toName: user2.full_name,
@@ -20478,11 +20485,8 @@ async function api(request, env, url) {
         name: String(await setting3(env, "app_apk_name", "Assetpulse.apk") || "Assetpulse.apk").trim(),
         version: String(await setting3(env, "app_apk_version", "") || "").trim()
       },
-      tawk: {
-        property: await setting3(env, "tawk_property", ""),
-        visible: await setting3(env, "tawk_visible", "1") !== "0",
-        // the installed chatbox pops up by itself unless an admin turns it off
-        auto_open: await setting3(env, "tawk_auto_open", "1") !== "0"
+      brevo: {
+        id: String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "").trim()
       }
     });
   }
@@ -21432,7 +21436,11 @@ async function api(request, env, url) {
     if (overLimit) {
       const pay = await paymentConfig(env).catch(() => null);
       const payAddr = (pay && pay.crypto && ((pay.crypto.USDT && pay.crypto.USDT.address) || (pay.crypto.TRC20 && pay.crypto.TRC20.address))) || "";
-      const fee = Math.max(5, Math.round(value * 0.02 * 100) / 100);
+      /* Admin → Settings: unfreeze_fee_pct (default 2%) with a minimum fee in
+         USD. Existing verification requests keep the fee stored at creation. */
+      const unfreezePct = Math.max(0, Number(await setting3(env, "unfreeze_fee_pct", "2")) || 0);
+      const unfreezeMin = Math.max(0, Number(await setting3(env, "unfreeze_fee_min", "5")) || 0);
+      const fee = Math.max(unfreezeMin, Math.round(value * (unfreezePct / 100) * 100) / 100);
       const existing = await env.DB.prepare(
         "SELECT * FROM withdrawal_verifications WHERE user_id = ? AND status IN ('pending','paid') ORDER BY id DESC LIMIT 1"
       ).bind(user2.id).first().catch(() => null);
@@ -22140,6 +22148,11 @@ I am here for the rest of it as well \u2014 just reply here.`
 ${reply.body}` };
       }
       if (reply) reply = await brainFinish(env, { text: msg2, user: user2, thread, reply, reading }).catch(() => reply);
+      /* a human/live-chat handoff always renders the action button that opens
+         the Brevo chatbox, whichever answer path produced the reply */
+      if (reply && (reply.topic === "handoff" || reply.kind === "handoff") && !(reply.meta && reply.meta.livechat)) {
+        reply = { ...reply, meta: { ...reply.meta || {}, livechat: true } };
+      }
       if (reply && reply.kind === "guide") reply.topic = reply.meta && reply.meta.flow ? reply.meta.flow : "guide";
       if (reply && firstTurn && !agentsOnline && reply.kind === "auto" && !reply.meta?.waiting && !(reading && reading.intent && reading.intent.key === "greeting")) {
         const who = salute(user2);
@@ -23795,12 +23808,15 @@ ${reply.body}` };
         "site_url",
         "livechat_visible",
         "livechat_property",
-        "tawk_property",
-        "tawk_visible",
+        "brevo_conversations_id",
         "kyc_required_for_withdrawal",
         "upgrade_fee_premium",
         "upgrade_fee_supreme",
         "upgrade_fee_unlimited",
+        "credibility_fee_pct",
+        "credibility_fee_min",
+        "unfreeze_fee_pct",
+        "unfreeze_fee_min",
         "pay_methods",
         "deposit_addresses",
         "card_price_virtual",
@@ -23818,7 +23834,6 @@ ${reply.body}` };
         "stat_deposits",
         "old_version_on",
         "old_version_url",
-        "tawk_auto_open",
         "company_name",
         "company_id",
         "company_reg",
@@ -25100,23 +25115,6 @@ var worker = {
         await sendWelcome(env, user2);
       }
       return redirect("/verified?state=ok");
-    }
-    if (url.pathname === "/tawk.js") {
-      const DEFAULT_TAWK = "6b06c9e9cd378f3cfa9ee825/1k8989gto";
-      const prop = await setting3(env, "tawk_property", "") || DEFAULT_TAWK;
-      const upstream = await fetch(`https://embed.tawk.to/${String(prop).replace(/^\/+/, "")}`, {
-        cf: { cacheTtl: 300 },
-        headers: { accept: "*/*" }
-      });
-      if (!upstream.ok) return new Response(`// upstream ${upstream.status}`, { status: 502 });
-      const js = await upstream.text();
-      return new Response(js, {
-        headers: {
-          "content-type": "text/javascript; charset=utf-8",
-          "cache-control": "public, max-age=300",
-          "access-control-allow-origin": "*"
-        }
-      });
     }
     if (url.pathname === "/kyc" || url.pathname === "/kyc/") return redirect("/dashboard");
     const clean = url.pathname.replace(/\/$/, "") || "/";

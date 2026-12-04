@@ -587,7 +587,7 @@ window.applyContent = applyContent;
 
 function injectChrome(me) {
   /* A page may load this module through more than one URL (e.g. app.js and
-     app.js?v=52), which creates two instances and therefore two copies of the
+     app.js?v=55), which creates two instances and therefore two copies of the
      document click handlers — the mobile menu then opened and closed itself in
      the same tap. Wire the chrome exactly once per page load. */
   if (window.__apChromeWired) return;
@@ -725,47 +725,23 @@ if ('serviceWorker' in navigator) {
 }
 
 
-/* -------------------------------------------------------- live chat (tawk)
-   The chatbox itself is booted by /assets/chat.js, which every page loads so
+/* ------------------------------------------------- live chat (Brevo)
+   The Brevo chatbox is booted by /assets/chat.js, which every page loads so
    that the widget exists even on pages that never import this module. Only a
-   safety net lives here: if chat.js failed to load, define the opener and boot
-   the widget from the public config. */
+   safety net lives here: if chat.js failed to load, define the opener so the
+   in-app livechat buttons still open Brevo. */
 
 if (typeof window.openSupportChat !== 'function') {
   window.openSupportChat = function openSupportChat() {
-    const T = window.Tawk_API;
-    if (T) {
-      if (typeof T.showWidget === 'function') T.showWidget();
-      if (typeof T.maximize === 'function') return T.maximize();
+    var B = window.BrevoConversations;
+    if (B && typeof B === 'function') {
+      B('show');
+      B('openChat', true);
+      return true;
     }
-    window.Tawk_API = window.Tawk_API || {};
-    const prev = window.Tawk_API.onLoad;
-    window.Tawk_API.onLoad = function () {
-      if (typeof prev === 'function') prev();
-      const W = window.Tawk_API;
-      if (W && typeof W.maximize === 'function') W.maximize();
-    };
+    return false;
   };
 }
-
-async function initLiveChatFallback() {
-  if (window.__apChatBooted) return;
-  window.__apChatBooted = true;
-  try {
-    const cfg = await api('/api/public-config');
-    const id = ((cfg && cfg.tawk && cfg.tawk.property) || '').trim();
-    if (!id) return;
-    window.Tawk_API = window.Tawk_API || {};
-    window.Tawk_LoadStart = new Date();
-    const s1 = document.createElement('script');
-    s1.async = true;
-    s1.charset = 'UTF-8';
-    s1.src = '/tawk.js?v=2';
-    document.head.appendChild(s1);
-  } catch (_) {}
-}
-
-document.addEventListener('DOMContentLoaded', () => initLiveChatFallback());
 
 const PAGES = {};
 

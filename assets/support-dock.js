@@ -468,39 +468,48 @@
   }
 
   var liveChatWanted = false;
-  var tawkProperty = '';
+  var BREVO_ID = '6b037aaacaa060c8c308f13a';
 
-  function ensureTawk() {
+  /* chat.js boots Brevo on every page. This is only a fallback for the rare
+     case where it has not run yet (or failed): load Brevo's own widget code
+     and open the chatbox when it is ready. */
+  function ensureBrevo() {
     return new Promise(function (resolve) {
-      if (window.Tawk_API && typeof window.Tawk_API.maximize === 'function') return resolve();
+      if (typeof window.openSupportChat === 'function') return resolve();
       var done = false;
       var fin = function () { if (!done) { done = true; setTimeout(resolve, 600); } };
+      window.BrevoConversationsID = window.BrevoConversationsID || BREVO_ID;
+      window.BrevoConversationsSetup = window.BrevoConversationsSetup || { buttonPosition: 'bl' };
+      if (!window.BrevoConversations) {
+        window.BrevoConversations = function () {
+          (window.BrevoConversations.q = window.BrevoConversations.q || []).push(arguments);
+        };
+      }
       var s = document.createElement('script');
-      s.async = true; s.charset = 'UTF-8'; s.src = '/tawk.js?v=3';
+      s.async = true; s.charset = 'UTF-8';
+      s.src = 'https://conversations-widget.brevo.com/brevo-conversations.js';
       s.onload = fin; s.onerror = fin;
       document.head.appendChild(s);
       setTimeout(fin, 3500);
     });
   }
 
-  function openLiveChat(property) {
+  function openLiveChat() {
     liveChatWanted = true;
-    if (property) tawkProperty = property;
-    ensureTawk().then(function () {
-      try {
-        var T = window.Tawk_API;
-        if (!T) { window.open('https://tawk.to/chat/' + (tawkProperty || ''), '_blank', 'noopener'); return; }
-        if (typeof T.showWidget === 'function') T.showWidget();
-        if (typeof T.maximize === 'function') T.maximize();
-        setOpen(false);
-      } catch (e) {}
+    setOpen(false);
+    if (typeof window.openSupportChat === 'function') {
+      window.openSupportChat();
+      return;
+    }
+    ensureBrevo().then(function () {
+      if (typeof window.openSupportChat === 'function') window.openSupportChat();
     });
   }
 
   function answerOffer(accept) {
     api('/api/chat/offer', { method: 'POST', body: { accept: !!accept } })
-      .then(function (r) {
-        if (accept && r && r.property) { openLiveChat(r.property); }
+      .then(function () {
+        if (accept) openLiveChat();
         return load();
       })
       .catch(function () {});
@@ -1592,25 +1601,6 @@
 
   /* ------------------------------------------------------------------- boot */
 
-  function hideTawk() {
-    var tries = 0;
-    var t = setInterval(function () {
-      tries += 1;
-      if (liveChatWanted) { clearInterval(t); return; }
-      try {
-        if (window.Tawk_API && typeof window.Tawk_API.hideWidget === 'function') {
-          window.Tawk_API.hideWidget();
-          clearInterval(t);
-        }
-        if (window.Tawk_API && typeof window.Tawk_API.maximize === 'function') {
-          window.Tawk_API.hideWidget();
-          clearInterval(t);
-        }
-      } catch (e) {}
-      if (tries > 60) clearInterval(t);
-    }, 500);
-  }
-
   function mount() {
     if (state.booted) return;
     /* Never ask for a visitor session on a page that belongs to an account or to
@@ -1675,7 +1665,6 @@
         if (!document.hidden) load();
       });
       window.APSupport.mounted = true;
-      if (ui) hideTawk();
     }).catch(function () {});
   }
 

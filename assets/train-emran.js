@@ -13,7 +13,7 @@
 
    The page reuses the console's own cards and fields — no new design language. */
 
-import { api, toast, esc } from './app.js?v=54';
+import { api, toast, esc } from './app.js?v=55';
 
 const CATEGORIES = ['Deposit', 'Withdrawal', 'Plans', 'Login', 'Bonus', 'Security', 'General'];
 const LANGUAGES = ['English', 'Pidgin'];
