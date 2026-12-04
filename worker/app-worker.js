@@ -20178,6 +20178,12 @@ async function api(request, env, url) {
       },
       prices: px,
       livechat_visible: await setting3(env, "livechat_visible", "0") === "1",
+      /* which floating support button the app should show right now: the Brevo
+         chatbox needs BOTH the switch on and an operator live in the app */
+      support: {
+        online: (await supportPresence(env)) > 0,
+        brevo_id: String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "").trim()
+      },
       as_of: (/* @__PURE__ */ new Date()).toISOString()
     });
   }
@@ -20841,6 +20847,12 @@ async function api(request, env, url) {
   if (path === "/api/me" && method === "GET") {
     const user2 = await currentUser(request, env);
     if (!user2) return json3({ ok: true, user: null });
+    /* heartbeat: an admin with any page of the app open is "online" for the
+       support widget, so the Brevo chatbox takes over from the AI button */
+    if (String(user2.role || "").toLowerCase() === "admin") {
+      await touchSupportPresence(env, user2.id).catch(() => {
+      });
+    }
     await ensureLangColumn(env).catch(() => {
     });
     await ensureInvestmentStart(env).catch(() => {

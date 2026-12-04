@@ -46,3 +46,28 @@ curl -X PUT -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
 
 Do **not** use `application/javascript` — this is an ES-module Worker and it
 will be parsed as a classic script and rejected.
+
+## 2026-12-04 — the support widget needs a truthful "operator online"
+
+**Symptom.** The floating Brevo chatbox is meant to replace the in-app Support
+button while an operator is live, but the Support button stayed on screen with
+the switch ON and an operator logged in.
+
+**Cause.** `support_presence` was only stamped by `GET /api/admin/chat`, i.e.
+only when an operator had the dock's inbox tab open. An operator simply using
+the app (dashboard, settings, any page) wrote nothing, so `supportPresence()`
+returned 0 and the app fell back to the Support button.
+
+**Fix.** Two additive changes to the deployed bundle (`worker/app-worker.js`):
+- `GET /api/me` stamps `support_presence` when the caller's role is `admin`, so
+  any page of the app held open by an operator is a heartbeat.
+- `GET /api/public-settings` returns `support: { online, brevo_id }` so the
+  widget can read both the admin switch and live availability in one
+  unauthenticated call (works for signed-out visitors too).
+
+**How it was uploaded.** Content-only PUT to
+`/accounts/<id>/workers/scripts/app/content` with the multipart metadata part
+declaring `{"main_module":"worker.js"}` and the file part typed
+`application/javascript+module`. Bindings were verified after upload: 32
+bindings intact (D1 `DB`, `BOOK_DB`, KV `CACHE`, Hyperdrive, 27 secrets) and the
+`fetch` + `scheduled` handlers present.

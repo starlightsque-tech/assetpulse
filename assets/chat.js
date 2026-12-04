@@ -50,7 +50,8 @@
   /* ---- the five-minute appearance cycle -------------------------------- */
   var CYCLE_MS = 5 * 60 * 1000;   // the button comes back once every 5 minutes
   var SHOW_MS = 30 * 1000;        // ...and stays on screen this long
-  var STATE_MS = 90 * 1000;       // how often availability is re-checked
+  var STATE_MS = 60 * 1000;       // how often availability is re-checked
+  var STATE_IDLE_MS = 90 * 1000;  // ...and for signed-out visitors
 
   var loading = false;
   var loaded = false;
@@ -187,7 +188,9 @@
 
   /* ------------------------------------------------------ availability */
   function decide() {
-    if (state.role === 'admin') return 'support';
+    /* the operator dock stays on the console screens, where the inbox is the
+       job; on the investor app the admin sees exactly what an investor sees */
+    if (state.role === 'admin' && /^\/(admin|portal|internal)/.test(location.pathname)) return 'support';
     /* the Brevo chatbox is shown only when BOTH are true: the operator left it
        switched ON in the admin panel, and an operator is actually online in the
        app right now. Either one failing hands the corner to the Support pill. */
@@ -202,40 +205,31 @@
     emit();
   }
 
+  /* One unauthenticated call gives both answers: the admin's on/off switch and
+     whether an operator is live in the app right now. Because it needs no
+     session it also works for a visitor who is not signed in. */
   function readSettings() {
     return fetch('/api/public-settings', {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (d && typeof d.livechat_visible === 'boolean') {
-          state.brevoOn = d.livechat_visible;
-          state.ready = true;
-        }
-      })
-      .catch(function () {});
-  }
-
-  function readPresence() {
-    return fetch('/api/chat/status', {
-      headers: { accept: 'application/json' },
-      credentials: 'same-origin',
-    })
       .then(function (r) {
-        if (!r.ok) return null;
+        if (!r.ok) throw new Error('settings ' + r.status);
         return r.json();
       })
       .then(function (d) {
         if (!d || typeof d !== 'object') return false;
-        state.adminOnline = !!d.online;
-        if (d.role) state.role = d.role;
+        if (typeof d.livechat_visible === 'boolean') state.brevoOn = d.livechat_visible;
+        if (d.support && typeof d.support.online === 'boolean') state.adminOnline = d.support.online;
         state.ready = true;
         return true;
       })
       .catch(function () { return false; });
   }
 
+  /* The operator's own browser keeps their presence alive: /api/me stamps the
+     support_presence row, so an admin with any page of the app open counts as
+     online and the Brevo chatbox owns the corner for everybody. */
   function readRole() {
     return fetch('/api/me', {
       headers: { accept: 'application/json' },
@@ -249,18 +243,20 @@
   }
 
   var retryTimer = null;
+
   function refresh() {
-    return Promise.all([readSettings(), readPresence()])
-      .then(function (r) {
+    var beat = state.role === 'admin' ? readRole() : Promise.resolve();
+    return beat
+      .then(function () { return readSettings(); })
+      .then(function (ok) {
         apply();
-        /* a visitor who has not been given a session yet (a guest on a public
-           page) cannot read availability — ask again shortly instead of
-           leaving them on the wrong button for a minute and a half */
+        /* a cold or failed read is retried shortly instead of leaving the app
+           on the wrong button for a whole minute */
         clearTimeout(retryTimer);
-        if (r[1] === false) {
+        if (ok === false) {
           retryTimer = setTimeout(function () {
             if (!document.hidden) refresh();
-          }, 6000);
+          }, 8000);
         }
       })
       .catch(function () {});
@@ -275,9 +271,8 @@
     emit();
     clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
-      /* an opened chat, or an operator reading their queue, never hides */
+      /* an opened chat never hides — it stays until the visit ends */
       if (state.opened) return;
-      if (state.role === 'admin') return;
       state.visible = false;
       paintBrevo();
       emit();
@@ -326,6 +321,12 @@
     if (document.hidden) return;
     refresh();
   }, STATE_MS);
+  /* visitors who are not operators do not need a heartbeat, so their check is
+     a little lighter */
+  setInterval(function () {
+    if (document.hidden || state.role === 'admin') return;
+    refresh();
+  }, STATE_IDLE_MS);
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) refresh();
   });
