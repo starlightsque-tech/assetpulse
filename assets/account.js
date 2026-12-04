@@ -3542,6 +3542,46 @@ ADMIN_TABS.email = async (panel) => {
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
   const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'brevo_conversations_id', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'credibility_fee_pct', 'credibility_fee_min', 'unfreeze_fee_pct', 'unfreeze_fee_min', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
   const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
+
+  /* ---- live support: which floating button the app shows, and when ---- */
+  const liveOn = String(get('livechat_visible') || '') === '1';
+  const liveCard = document.createElement('div');
+  liveCard.className = 'card p-4';
+  liveCard.innerHTML = `<div class="flex items-start justify-between gap-3">
+      <div>
+        <h2 class="display text-[13.5px] font-bold">Brevo chatbox</h2>
+        <p class="mt-1 text-[11px] text-muted">The app shows one floating support button in the bottom-right corner, once every 5 minutes.</p>
+      </div>
+      <button type="button" role="switch" aria-checked="${liveOn}" data-live-toggle
+        style="flex:none;display:inline-flex;align-items:center;gap:8px;border:1px solid #d7dde8;background:${liveOn ? '#0f7b4f' : '#f1f3f7'};color:${liveOn ? '#fff' : '#41556f'};border-radius:999px;padding:7px 14px;font:700 11.5px Inter,system-ui,sans-serif;cursor:pointer">
+        <span style="width:9px;height:9px;border-radius:99px;background:${liveOn ? '#34d399' : '#c2cad6'}"></span>
+        <span data-live-label>${liveOn ? 'ON' : 'OFF'}</span>
+      </button>
+    </div>
+    <div class="mt-3 rounded-lg bg-[#f7f9fc] p-3 text-[11px] leading-relaxed text-muted" data-live-help>
+      ${liveOn
+        ? '<b class="text-ink">On</b> — the Brevo chatbox is always shown (even when no operator is online). The Support worker button is hidden.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is shown only while an operator is online. When nobody is online the app shows the Support worker button instead.'}
+    </div>`;
+  liveCard.querySelector('[data-live-toggle]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    const next = btn.getAttribute('aria-checked') !== 'true';
+    btn.disabled = true;
+    try {
+      await api('/api/admin/settings', { method: 'POST', body: JSON.stringify({ key: 'livechat_visible', value: next ? '1' : '0' }) });
+      btn.setAttribute('aria-checked', String(next));
+      btn.style.background = next ? '#0f7b4f' : '#f1f3f7';
+      btn.style.color = next ? '#fff' : '#41556f';
+      btn.querySelector('span:first-child').style.background = next ? '#34d399' : '#c2cad6';
+      btn.querySelector('[data-live-label]').textContent = next ? 'ON' : 'OFF';
+      liveCard.querySelector('[data-live-help]').innerHTML = next
+        ? '<b class="text-ink">On</b> — the Brevo chatbox is always shown (even when no operator is online). The Support worker button is hidden.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is shown only while an operator is online. When nobody is online the app shows the Support worker button instead.';
+      toast(next ? 'Brevo chatbox turned ON.' : 'Brevo chatbox turned OFF.');
+    } catch (err) { toast(err.message, 'err'); }
+    finally { btn.disabled = false; }
+  };
+
   panel.innerHTML = `<div class="card p-4">
     <h2 class="display text-[13.5px] font-bold">Application settings</h2>
     <p class="mt-1 text-[11px] text-muted">Prices are operator reference values used for the portfolio display and conversions. Payment methods, tier limits and home stats each have their own tab.</p>
@@ -3577,6 +3617,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <button class="btn btn-dark mt-4" data-save>Save settings</button>
   </div>`;
+  /* the live-support switch sits above the general settings form */
+  panel.insertBefore(liveCard, panel.firstChild);
   /* the operator can see exactly which package is live, and which build the
      device running this page has installed (the app puts its version in the UA) */
   const apkLive = panel.querySelector('[data-apk-live]');

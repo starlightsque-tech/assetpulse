@@ -392,7 +392,7 @@
       '.apc-quick button:hover{background:#eef4ff}',
       '.apc-follow{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 10px}',
       '.apc-stop{height:36px;padding:0 11px;border-radius:10px;border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;font:700 11.5px Inter,sans-serif;cursor:pointer}',
-      '@media (max-width:520px){.apc-panel{right:6px;left:6px;bottom:6px;width:auto;height:min(78dvh,640px);border-radius:16px}.apc-launcher{right:10px;bottom:94px}}',
+      '@media (max-width:520px){.apc-panel{right:6px;left:6px;bottom:6px;width:auto;height:min(78dvh,640px);border-radius:16px}.apc-launcher{right:12px;bottom:18px}}',
     ].join('');
     document.head.appendChild(style);
   }
@@ -449,6 +449,13 @@
     el.sub = panel.querySelector('[data-apc-sub]');
 
     launch.onclick = function () { setOpen(true); };
+    /* assets/chat.js may already know which control owns the corner — adopt its
+       answer before the pill is ever painted, so it never flashes on screen
+       when the Brevo chatbox is the one that should be showing */
+    var vs = window.APSupportVisibility && window.APSupportVisibility.state
+      ? window.APSupportVisibility.state() : null;
+    if (vs && !vs.admin) launcherAllowed = vs.mode === 'support' && vs.visible;
+    syncLauncher();
     avoidInstallBar();
     panel.querySelector('[data-apc-min]').onclick = function () { setOpen(false); };
     panel.querySelector('[data-apc-hide]').onclick = function () { setOpen(false); };
@@ -1267,7 +1274,7 @@
     state.open = open;
     store.set(MAX_OPEN, open ? '1' : '0');
     el.panel.hidden = !open;
-    el.launcher.style.display = open ? 'none' : 'flex';
+    syncLauncher();
     if (open) {
       if (!state.messages.length) paint();
       restoreDraft();
@@ -1277,6 +1284,16 @@
     }
     if (!open) state.unseen = 0;
     paintCount();
+  }
+
+  /* Only one support control is on screen at a time: assets/chat.js decides
+     whether this pill or the Brevo chatbox owns the bottom-right corner, and
+     when inside the five-minute appearance window either one is visible.
+     launcherAllowed is that decision; state.open still overrides it. */
+  var launcherAllowed = true;
+  function syncLauncher() {
+    if (!el.launcher) return;
+    el.launcher.style.display = (launcherAllowed && !state.open) ? 'flex' : 'none';
   }
 
   /* The install banner now stops at the middle of the screen, so it no longer
@@ -1664,6 +1681,16 @@
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden) load();
       });
+      /* assets/chat.js owns the choice between the Brevo chatbox and this pill */
+      if (window.APSupportVisibility && window.APSupportVisibility.subscribe) {
+        window.APSupportVisibility.subscribe(function (d) {
+          if (!d) return;
+          if (d.admin) { launcherAllowed = true; }
+          else launcherAllowed = d.mode === 'support' && d.visible;
+          if (state.me && state.me.role === 'admin') launcherAllowed = true;
+          syncLauncher();
+        });
+      }
       window.APSupport.mounted = true;
     }).catch(function () {});
   }
@@ -1681,6 +1708,8 @@
     guideMeta: guideMeta,
     lastGuideMeta: function () { return state.lastGuide; },
     openLiveChat: openLiveChat,
+    /* driven by assets/chat.js: is this pill allowed on screen right now? */
+    setLauncherVisible: function (v) { launcherAllowed = !!v; syncLauncher(); },
     /* end the walkthrough from a page that has finished its job (for example an
        approved reversal, which no longer needs to be circled) */
     stop: function () { stopGuideLocal(); },
