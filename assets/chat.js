@@ -244,19 +244,31 @@
 
   var retryTimer = null;
 
+  var lagRetries = 0;
+
   function refresh() {
     var beat = state.role === 'admin' ? readRole() : Promise.resolve();
     return beat
       .then(function () { return readSettings(); })
       .then(function (ok) {
         apply();
-        /* a cold or failed read is retried shortly instead of leaving the app
-           on the wrong button for a whole minute */
         clearTimeout(retryTimer);
+        /* a failed read is retried shortly instead of leaving the app on the
+           wrong button for a whole minute */
         if (ok === false) {
           retryTimer = setTimeout(function () {
             if (!document.hidden) refresh();
           }, 8000);
+          return;
+        }
+        /* the operator's own heartbeat and the presence read can land a beat
+           apart; look again so the switch flips without a page waiting a full
+           minute */
+        if (state.role === 'admin' && state.brevoOn && !state.adminOnline && lagRetries < 3) {
+          lagRetries += 1;
+          retryTimer = setTimeout(function () {
+            if (!document.hidden) refresh();
+          }, 2500);
         }
       })
       .catch(function () {});
