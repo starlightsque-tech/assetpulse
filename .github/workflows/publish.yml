@@ -122,6 +122,7 @@ jobs:
 
       - name: Move the latest-published pin
         if: env.CF_TOKEN != ''
+        continue-on-error: true
         run: |
           git tag -f -a "v${VERSION}" -m "Assetpulse ${VERSION} (build ${GITHUB_SHA})"
           git tag -f -a latest-published -m "Assetpulse latest published build ${VERSION} (build ${GITHUB_SHA})"
