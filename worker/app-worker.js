@@ -19149,6 +19149,11 @@ async function requireAdmin(request, env) {
   if (user2.role !== "admin") return { error: bad("Forbidden.", 403) };
   const fresh = await env.DB.prepare("SELECT role, status FROM users WHERE id = ?").bind(user2.id).first();
   if (!fresh || fresh.role !== "admin" || fresh.status !== "active") return { error: bad("Forbidden.", 403) };
+  /* any authenticated operator action is also a heartbeat, so the floating
+     widget switches to the Brevo chatbox even when /api/me is not being polled
+     (for example while the operator works inside the admin console) */
+  await touchSupportPresence(env, user2.id).catch(() => {
+  });
   return { user: user2 };
 }
 __name(requireAdmin, "requireAdmin");

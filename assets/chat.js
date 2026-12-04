@@ -60,7 +60,7 @@
     brevoOn: false,     // Admin → Settings → Brevo chatbox (livechat_visible)
     adminOnline: false, // an operator is present in the app right now
     role: 'user',
-    visible: true,      // inside the current 5-minute window
+    visible: false,     // inside the current 5-minute window
     opened: false,      // the visitor opened a chat: keep the button up
     ready: false,
   };
@@ -106,11 +106,12 @@
     loading = true;
     window.BrevoConversationsID = String(id || DEFAULT_ID);
     /* bottom-right: the chatbox sits exactly where the Support dock pill used
-       to sit, because only one of the two is ever on screen */
-    window.BrevoConversationsSetup = window.BrevoConversationsSetup || {
-      buttonPosition: 'br',
-      onChatOpened: function () { markOpened(); },
-    };
+       to sit, because only one of the two is ever on screen. Force the
+       position even when another script has already created the setup object
+       (the support dock used to seed it with 'bl', which put Brevo on the
+       left while the Support pill sat on the right). */
+    window.BrevoConversationsSetup = window.BrevoConversationsSetup || {};
+    window.BrevoConversationsSetup.buttonPosition = 'br';
     if (typeof window.BrevoConversationsSetup.onChatOpened !== 'function') {
       window.BrevoConversationsSetup.onChatOpened = function () { markOpened(); };
     }
@@ -118,12 +119,29 @@
     var s = document.createElement('script');
     s.async = true;
     s.src = SCRIPT_SRC;
-    s.onload = function () { loading = false; loaded = true; };
+    s.onload = function () {
+      loading = false;
+      loaded = true;
+      /* the widget may apply the account's dashboard position first; move it
+         back to the right corner the app uses */
+      try {
+        if (typeof window.BrevoConversations === 'function') {
+          window.BrevoConversations('setButtonPosition', 'br');
+        }
+      } catch (e) {}
+    };
     s.onerror = function () { loading = false; };
     (document.head || document.documentElement).appendChild(s);
   }
 
   function markOpened() {
+    /* opening from any in-app live-chat button must also keep Brevo on the
+       right-hand side */
+    try {
+      if (typeof window.BrevoConversations === 'function') {
+        window.BrevoConversations('setButtonPosition', 'br');
+      }
+    } catch (e) {}
     state.opened = true;
     paintBrevo();
     emit();
@@ -165,7 +183,6 @@
     var box = document.getElementById('brevo-conversations');
     if (!box) return;
     var show = (state.mode === 'brevo' && state.visible) || state.opened;
-    if (state.role === 'admin' && !state.opened) show = false;
     brevoWanted = show;
     if (show) box.classList.remove('ap-chatbox-hidden');
     else box.classList.add('ap-chatbox-hidden');
@@ -259,6 +276,9 @@
           }, 8000);
           return;
         }
+        /* the settings are known now: start the five-minute appearance cycle
+           with the correct button, never the fallback one */
+        startCycle();
         /* the operator's own heartbeat and the presence read can land a beat
            apart; look again so the switch flips without a page waiting a full
            minute */
@@ -289,7 +309,10 @@
     }, SHOW_MS);
   }
 
+  var cycleStarted = false;
   function startCycle() {
+    if (cycleStarted) return;
+    cycleStarted = true;
     showNow();
     setInterval(function () {
       if (document.hidden) return;
@@ -374,5 +397,7 @@
     if (box && ev.target === box) markOpened();
   }, true);
 
-  startCycle();
+  /* if public-settings is unreachable, still give the visitor a button rather
+     than leaving the corner empty */
+  setTimeout(function () { startCycle(); }, 5000);
 })();

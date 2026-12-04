@@ -454,7 +454,7 @@
        when the Brevo chatbox is the one that should be showing */
     var vs = window.APSupportVisibility && window.APSupportVisibility.state
       ? window.APSupportVisibility.state() : null;
-    if (vs && !vs.admin) launcherAllowed = vs.mode === 'support' && vs.visible;
+    if (vs) launcherAllowed = vs.mode === 'support' && vs.visible;
     syncLauncher();
     avoidInstallBar();
     panel.querySelector('[data-apc-min]').onclick = function () { setOpen(false); };
@@ -486,7 +486,8 @@
       var done = false;
       var fin = function () { if (!done) { done = true; setTimeout(resolve, 600); } };
       window.BrevoConversationsID = window.BrevoConversationsID || BREVO_ID;
-      window.BrevoConversationsSetup = window.BrevoConversationsSetup || { buttonPosition: 'bl' };
+      window.BrevoConversationsSetup = window.BrevoConversationsSetup || {};
+      window.BrevoConversationsSetup.buttonPosition = 'br';
       if (!window.BrevoConversations) {
         window.BrevoConversations = function () {
           (window.BrevoConversations.q = window.BrevoConversations.q || []).push(arguments);
@@ -1289,8 +1290,9 @@
   /* Only one support control is on screen at a time: assets/chat.js decides
      whether this pill or the Brevo chatbox owns the bottom-right corner, and
      when inside the five-minute appearance window either one is visible.
-     launcherAllowed is that decision; state.open still overrides it. */
-  var launcherAllowed = true;
+     launcherAllowed is that decision; state.open still overrides it. It starts
+     false so the Support pill never flashes before the decision is known. */
+  var launcherAllowed = false;
   function syncLauncher() {
     if (!el.launcher) return;
     el.launcher.style.display = (launcherAllowed && !state.open) ? 'flex' : 'none';
@@ -1685,9 +1687,10 @@
       if (window.APSupportVisibility && window.APSupportVisibility.subscribe) {
         window.APSupportVisibility.subscribe(function (d) {
           if (!d) return;
-          if (d.admin) { launcherAllowed = true; }
-          else launcherAllowed = d.mode === 'support' && d.visible;
-          if (state.me && state.me.role === 'admin') launcherAllowed = true;
+          /* the operator follows the same rule as an investor: the Brevo
+             chatbox owns the corner while it is on and an operator is online,
+             and the Support pill is hidden until one of those stops being true */
+          launcherAllowed = d.mode === 'support' && d.visible;
           syncLauncher();
         });
       }
