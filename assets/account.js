@@ -3560,8 +3560,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <div class="mt-3 rounded-lg bg-[#f7f9fc] p-3 text-[11px] leading-relaxed text-muted" data-live-help>
       ${liveOn
-        ? '<b class="text-ink">On</b> — the Brevo chatbox is always shown (even when no operator is online). The Support worker button is hidden.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is shown only while an operator is online. When nobody is online the app shows the Support worker button instead.'}
+        ? '<b class="text-ink">On</b> — the Brevo chatbox takes the corner while you are online in the app. When you go offline it is replaced by the Support worker button.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden and the Support worker button is shown instead.'}
     </div>`;
   liveCard.querySelector('[data-live-toggle]').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3575,8 +3575,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
       btn.querySelector('span:first-child').style.background = next ? '#34d399' : '#c2cad6';
       btn.querySelector('[data-live-label]').textContent = next ? 'ON' : 'OFF';
       liveCard.querySelector('[data-live-help]').innerHTML = next
-        ? '<b class="text-ink">On</b> — the Brevo chatbox is always shown (even when no operator is online). The Support worker button is hidden.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is shown only while an operator is online. When nobody is online the app shows the Support worker button instead.';
+        ? '<b class="text-ink">On</b> — the Brevo chatbox takes the corner while you are online in the app. When you go offline it is replaced by the Support worker button.'
+        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden and the Support worker button is shown instead.';
       toast(next ? 'Brevo chatbox turned ON.' : 'Brevo chatbox turned OFF.');
     } catch (err) { toast(err.message, 'err'); }
     finally { btn.disabled = false; }

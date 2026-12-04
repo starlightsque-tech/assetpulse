@@ -15,14 +15,13 @@
  * Which one is shown:
  *
  *   • admin console user .................. the Support dock (operator inbox)
- *   • Brevo chatbox forced ON by admin .... Brevo
- *   • an operator is online right now ..... Brevo
+ *   • Brevo ON  AND an operator online .... Brevo
  *   • otherwise .......................... Support dock
  *
- * "Brevo chatbox ON" is the `livechat_visible` setting from
- * Admin → Settings → Live support. ON means "always show Brevo, even when no
- * operator is online". OFF means "follow availability": Brevo while an
- * operator is online, the Support dock when nobody is.
+ * "Brevo ON" is the `livechat_visible` setting from Admin → Settings → Brevo
+ * chatbox. The chatbox only takes the corner when the switch is ON *and* an
+ * operator is live in the app; switching it off, or the operator leaving,
+ * puts the Support worker button back within a minute or so.
  *
  * WHEN IT IS SHOWN
  * ----------------
@@ -58,7 +57,7 @@
 
   var state = {
     mode: 'brevo',      // 'brevo' | 'support'
-    forceBrevo: false,  // Admin → Settings → Live support (livechat_visible)
+    brevoOn: false,     // Admin → Settings → Brevo chatbox (livechat_visible)
     adminOnline: false, // an operator is present in the app right now
     role: 'user',
     visible: true,      // inside the current 5-minute window
@@ -75,7 +74,7 @@
       mode: state.mode,
       visible: show,
       admin: state.role === 'admin',
-      reason: state.forceBrevo ? 'forced' : state.adminOnline ? 'online' : 'offline',
+      reason: !state.brevoOn ? 'off' : state.adminOnline ? 'online' : 'offline',
     };
   }
   function emit() {
@@ -189,8 +188,10 @@
   /* ------------------------------------------------------ availability */
   function decide() {
     if (state.role === 'admin') return 'support';
-    if (state.forceBrevo) return 'brevo';
-    if (state.adminOnline) return 'brevo';
+    /* the Brevo chatbox is shown only when BOTH are true: the operator left it
+       switched ON in the admin panel, and an operator is actually online in the
+       app right now. Either one failing hands the corner to the Support pill. */
+    if (state.brevoOn && state.adminOnline) return 'brevo';
     return 'support';
   }
 
@@ -209,7 +210,7 @@
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && typeof d.livechat_visible === 'boolean') {
-          state.forceBrevo = d.livechat_visible;
+          state.brevoOn = d.livechat_visible;
           state.ready = true;
         }
       })
@@ -226,12 +227,13 @@
         return r.json();
       })
       .then(function (d) {
-        if (!d || typeof d !== 'object') return;
+        if (!d || typeof d !== 'object') return false;
         state.adminOnline = !!d.online;
         if (d.role) state.role = d.role;
         state.ready = true;
+        return true;
       })
-      .catch(function () {});
+      .catch(function () { return false; });
   }
 
   function readRole() {
@@ -246,9 +248,21 @@
       .catch(function () {});
   }
 
+  var retryTimer = null;
   function refresh() {
     return Promise.all([readSettings(), readPresence()])
-      .then(function () { apply(); })
+      .then(function (r) {
+        apply();
+        /* a visitor who has not been given a session yet (a guest on a public
+           page) cannot read availability — ask again shortly instead of
+           leaving them on the wrong button for a minute and a half */
+        clearTimeout(retryTimer);
+        if (r[1] === false) {
+          retryTimer = setTimeout(function () {
+            if (!document.hidden) refresh();
+          }, 6000);
+        }
+      })
       .catch(function () {});
   }
 
