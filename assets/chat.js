@@ -338,6 +338,14 @@
     if (document.getElementById('brevo-conversations') || tries > 40) clearInterval(boot);
   }, 500);
 
+  /* Brevo re-renders its own wrapper on some events (resize, returning to the
+     tab). Re-assert the decision so a hidden chatbox can never pop back into
+     the corner while the Support pill owns it. */
+  setInterval(function () {
+    if (document.hidden) return;
+    paintBrevo();
+  }, 4000);
+
   /* ------------------------------------------------ support buttons */
   document.addEventListener('click', function (ev) {
     var el = ev.target && ev.target.closest
