@@ -119,6 +119,12 @@
   function applyChattivStyle() {
     var root = shadow();
     if (!root) return;
+    /* the host is held hidden until the shadow style below is in place, so the
+       launcher never flashes on a page where the Support pill owns the corner */
+    var hold = document.getElementById('ap-chattiv-hold');
+    if (hold && hold.parentNode) hold.parentNode.removeChild(hold);
+    var host = widgetHost();
+    if (host && host.style.display === 'none') host.style.display = '';
     var show = (state.mode === 'chattiv' && (state.visible || state.opened)) || state.opened;
     var css =
       /* Chattiv's own config decides left/right; the app always uses the
@@ -316,6 +322,16 @@
   if (/[?&]chattiv=open\b/.test(location.search)) state.opened = true;
 
   ensureWidget();
+
+  /* hold the host hidden for the few hundred milliseconds between Chattiv
+     mounting and the shadow style being applied */
+  (function () {
+    if (document.getElementById('ap-chattiv-hold')) return;
+    var st = document.createElement('style');
+    st.id = 'ap-chattiv-hold';
+    st.textContent = '#chattiv-widget{display:none!important}';
+    (document.head || document.documentElement).appendChild(st);
+  })();
 
   /* role first, so an operator never briefly sees the Chattiv launcher before
      the Support pill takes over (or the other way round) */
