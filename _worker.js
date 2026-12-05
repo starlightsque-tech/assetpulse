@@ -711,6 +711,15 @@ export default {
         headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' },
       });
     }
+    /* /admin/tracker is the live visitor dashboard. Pages has no file with that
+       extensionless name, so serve admin/tracker.html as HTML, never cached. */
+    if (url.pathname === '/admin/tracker') {
+      const page = await env.ASSETS.fetch(new Request(new URL('/admin/tracker.html', url.origin).toString(), request));
+      const h = new Headers(page.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'no-store');
+      return new Response(page.body, { status: page.status, headers: h });
+    }
     /* /team/<slug> is a client-rendered profile, but Pages has no file with that
        extensionless name and would answer it as an octet-stream download. Serve
        the profile shell as HTML so the router can read the slug. */

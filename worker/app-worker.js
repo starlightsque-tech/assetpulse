@@ -9257,6 +9257,630 @@ function cardExpiry() {
 }
 __name(cardExpiry, "cardExpiry");
 var accent = /* @__PURE__ */ __name((label) => `<p style="font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#17a9ef;font-weight:700;margin:0 0 6px">${label}</p>`, "accent");
+/* ===========================================================================
+   Live visitor tracker — self-hosted, first-party.
+   Public ingest (/api/track, /api/track/config, /api/track/pixel.gif) and the
+   admin JSON API under /api/admin/tracker/*. No cookies are set, no raw IP is
+   stored and no form values are ever accepted.
+   =========================================================================== */
+var TRK_KINDS = ["pageview", "route", "click", "scroll", "form", "beat", "leave"];
+var TRK_BOT_RE = /(bot|crawler|spider|headless|curl|wget|python|monitor|preview|facebookexternalhit|slurp|bingpreview|lighthouse)/i;
+var trkSchemaReady = false;
+
+function trkStr(v, max) {
+  return String(v == null ? "" : v).replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
+}
+__name(trkStr, "trkStr");
+
+function trkNum(v, min, max, dflt) {
+  const x = Number(v);
+  if (!Number.isFinite(x)) return dflt;
+  return Math.min(max, Math.max(min, Math.round(x)));
+}
+__name(trkNum, "trkNum");
+
+async function ensureTrackerSchema(env) {
+  if (trkSchemaReady) return;
+  await env.DB.batch([
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS tracker_settings (
+         id INTEGER PRIMARY KEY CHECK(id=1),
+         enabled INTEGER DEFAULT 0,
+         alerts INTEGER DEFAULT 1,
+         alert_cooldown_seconds INTEGER DEFAULT 60,
+         retention_days INTEGER DEFAULT 30,
+         installed_at TEXT,
+         installed_by TEXT,
+         updated_at TEXT
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS tracker_sessions (
+         id TEXT PRIMARY KEY,
+         visitor_id TEXT,
+         first_seen TEXT,
+         last_seen TEXT,
+         pageviews INTEGER DEFAULT 0,
+         event_count INTEGER DEFAULT 0,
+         entry_path TEXT,
+         last_path TEXT,
+         last_title TEXT,
+         referrer TEXT,
+         country TEXT,
+         region TEXT,
+         city TEXT,
+         timezone TEXT,
+         device TEXT,
+         browser TEXT,
+         os TEXT,
+         screen TEXT,
+         language TEXT,
+         ip_hash TEXT,
+         is_bot INTEGER DEFAULT 0,
+         is_admin INTEGER DEFAULT 0,
+         user_id INTEGER,
+         user_label TEXT,
+         duration_ms INTEGER DEFAULT 0
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS tracker_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         session_id TEXT,
+         visitor_id TEXT,
+         ts TEXT,
+         kind TEXT,
+         path TEXT,
+         title TEXT,
+         label TEXT,
+         value TEXT,
+         x REAL,
+         y REAL
+       )`
+    ),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_sessions_last ON tracker_sessions(last_seen)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_sessions_vid ON tracker_sessions(visitor_id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_events_sid ON tracker_events(session_id, id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_events_id ON tracker_events(id)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_events_ts ON tracker_events(ts)"),
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO tracker_settings (id, enabled, alerts, alert_cooldown_seconds, retention_days) VALUES (1, 0, 1, 60, 30)"
+    ),
+  ]);
+  trkSchemaReady = true;
+}
+__name(ensureTrackerSchema, "ensureTrackerSchema");
+
+async function trackerSettings(env) {
+  await ensureTrackerSchema(env);
+  const row = await env.DB.prepare("SELECT * FROM tracker_settings WHERE id = 1").first();
+  const s = row || {};
+  return {
+    enabled: !!Number(s.enabled || 0),
+    alerts: s.alerts == null ? true : !!Number(s.alerts),
+    heartbeat: 20,
+    alert_cooldown_seconds: Number(s.alert_cooldown_seconds) || 60,
+    retention_days: Number(s.retention_days) || 30,
+    installed_at: s.installed_at || null,
+    installed_by: s.installed_by || null,
+    updated_at: s.updated_at || null,
+  };
+}
+__name(trackerSettings, "trackerSettings");
+
+function trkUa(ua) {
+  const u = String(ua || "");
+  const device = /iPad|Tablet|PlayBook|Silk/i.test(u)
+    ? "tablet"
+    : /Mobi|Android|iPhone|iPod|Windows Phone|IEMobile|Opera Mini/i.test(u)
+      ? "mobile"
+      : "desktop";
+  const os = /Windows/i.test(u) ? "Windows"
+    : /Android/i.test(u) ? "Android"
+      : /iPhone|iPad|iPod/i.test(u) ? "iOS"
+        : /Mac OS X|Macintosh/i.test(u) ? "macOS"
+          : /CrOS/i.test(u) ? "ChromeOS"
+            : /Linux/i.test(u) ? "Linux" : "Other";
+  const browser = /Edg\//i.test(u) ? "Edge"
+    : /OPR\/|Opera/i.test(u) ? "Opera"
+      : /SamsungBrowser/i.test(u) ? "Samsung"
+        : /Firefox\//i.test(u) ? "Firefox"
+          : /Chrome\//i.test(u) ? "Chrome"
+            : /Safari\//i.test(u) ? "Safari" : "Other";
+  return { device, os, browser };
+}
+__name(trkUa, "trkUa");
+
+async function trkHashIp(request, env) {
+  const ip = request.headers.get("cf-connecting-ip")
+    || String(request.headers.get("x-forwarded-for") || "").split(",")[0].trim()
+    || "";
+  if (!ip) return null;
+  const secret = String(env.SESSION_SECRET || env.VAPID_SUBJECT || "assetpulse-tracker");
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip + "|" + secret));
+    return Array.from(new Uint8Array(buf)).slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return null;
+  }
+}
+__name(trkHashIp, "trkHashIp");
+
+function trkFlag(cc) {
+  const code = String(cc || "").toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return "";
+  try {
+    return String.fromCodePoint(0x1f1e6 + code.charCodeAt(0) - 65, 0x1f1e6 + code.charCodeAt(1) - 65);
+  } catch (_) {
+    return "";
+  }
+}
+__name(trkFlag, "trkFlag");
+
+async function trkIsAdminCookie(request, env) {
+  try {
+    const cookie = request.headers.get("cookie") || "";
+    const m = /(?:^|;\s*)ap_session=([^;]+)/.exec(cookie);
+    if (!m) return null;
+    const token = decodeURIComponent(m[1]);
+    if (!token) return null;
+    const row = await env.DB.prepare(
+      `SELECT u.id, u.full_name, u.email
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token = ? AND u.role = 'admin' LIMIT 1`
+    ).bind(token).first();
+    if (!row) return null;
+    return { id: Number(row.id), label: String(row.full_name || row.email || "admin").slice(0, 60) };
+  } catch (_) {
+    return null;
+  }
+}
+__name(trkIsAdminCookie, "trkIsAdminCookie");
+
+async function trkCleanup(env, settings) {
+  const days = Number(settings && settings.retention_days) || 30;
+  if (!env.CACHE) return;
+  try {
+    const guard = await env.CACHE.get("trk:cleanup");
+    if (guard) return;
+    await env.CACHE.put("trk:cleanup", "1", { expirationTtl: 600 });
+  } catch (_) {
+    return;
+  }
+  try {
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM tracker_events WHERE ts < ?").bind(cutoff),
+      env.DB.prepare("DELETE FROM tracker_sessions WHERE last_seen < ?").bind(cutoff),
+    ]);
+  } catch (_) {
+  }
+}
+__name(trkCleanup, "trkCleanup");
+
+function trkGif() {
+  const b64 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+__name(trkGif, "trkGif");
+
+async function trackerIngest(request, env, settings) {
+  if (!settings.enabled) return json3({ ok: true, enabled: false });
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (declared > 16384) return bad("Payload too large.", 413);
+  let raw = "";
+  try {
+    raw = await request.text();
+  } catch (_) {
+    return bad("Bad request.", 400);
+  }
+  if (!raw || raw.length > 16384) return bad("Payload too large.", 413);
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch (_) {
+    return bad("Bad request.", 400);
+  }
+  const sid = trkStr(payload && payload.sid, 64);
+  const vid = trkStr(payload && payload.vid, 64);
+  const events = payload && Array.isArray(payload.events) ? payload.events.slice(0, 40) : [];
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(sid) || !/^[A-Za-z0-9_-]{6,64}$/.test(vid)) {
+    return bad("Bad session.", 400);
+  }
+  if (!events.length) return json3({ ok: true, stored: 0 });
+
+  const ua = request.headers.get("user-agent") || "";
+  const isBot = TRK_BOT_RE.test(ua) ? 1 : 0;
+  const meta = trkUa(ua);
+  const cf = request.cf || {};
+  const country = trkStr(cf.country || request.headers.get("cf-ipcountry") || "", 4).toUpperCase() || null;
+  const region = trkStr(cf.region || "", 80) || null;
+  const city = trkStr(cf.city || "", 80) || null;
+  const tz = trkStr(cf.timezone || (payload && payload.tz) || "", 60) || null;
+  const nowIso = new Date().toISOString();
+
+  const existing = await env.DB.prepare("SELECT id, first_seen, is_admin FROM tracker_sessions WHERE id = ?").bind(sid).first().catch(() => null);
+  const isNewSession = !existing;
+
+  let admin = null;
+  if (isNewSession) admin = await trkIsAdminCookie(request, env);
+  else if (Number(existing.is_admin)) admin = { id: null, label: "admin" };
+  const isAdmin = admin ? 1 : 0;
+
+  const ipHash = await trkHashIp(request, env);
+
+  let pageviews = 0;
+  let lastPath = null;
+  let lastTitle = null;
+  let entryPath = null;
+  let referrer = null;
+  let screen = null;
+  let language = null;
+  let duration = 0;
+  const rows = [];
+  for (const ev of events) {
+    if (!ev || typeof ev !== "object") continue;
+    const kind = trkStr(ev.kind, 16).toLowerCase();
+    if (TRK_KINDS.indexOf(kind) === -1) continue;
+    const path = trkStr(ev.path, 300) || "/";
+    const title = trkStr(ev.title, 160) || null;
+    const label = trkStr(ev.label, 100) || null;
+    const value = trkStr(ev.value, 200) || null;
+    const x = Number.isFinite(Number(ev.x)) ? Math.max(0, Math.min(100, Number(ev.x))) : null;
+    const y = Number.isFinite(Number(ev.y)) ? Math.max(0, Math.min(100, Number(ev.y))) : null;
+    const ts = trkStr(ev.ts, 40) || nowIso;
+    if (kind === "pageview" || kind === "route") {
+      pageviews += 1;
+      if (!entryPath) entryPath = path;
+      if (!referrer && ev.referrer) referrer = trkStr(ev.referrer, 300);
+      if (!screen && ev.screen) screen = trkStr(ev.screen, 20);
+      if (!language && ev.lang) language = trkStr(ev.lang, 20);
+    }
+    if (kind === "leave" && value && /^\d{1,9}$/.test(value)) duration = Math.max(duration, Number(value));
+    if (kind !== "beat") {
+      lastPath = path;
+      lastTitle = title || lastTitle;
+    }
+    rows.push([sid, vid, ts, kind, path, title, label, value, x, y]);
+  }
+  if (!rows.length) return json3({ ok: true, stored: 0 });
+
+  const firstSeen = existing && existing.first_seen ? existing.first_seen : nowIso;
+  if (existing) {
+    await env.DB.prepare(
+      `UPDATE tracker_sessions SET last_seen = ?, pageviews = pageviews + ?, event_count = event_count + ?,
+              last_path = COALESCE(?, last_path), last_title = COALESCE(?, last_title),
+              duration_ms = CASE WHEN duration_ms > ? THEN duration_ms ELSE ? END
+        WHERE id = ?`
+    ).bind(nowIso, pageviews, rows.length, lastPath, lastTitle, duration, duration, sid).run();
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO tracker_sessions
+         (id, visitor_id, first_seen, last_seen, pageviews, event_count, entry_path, last_path, last_title,
+          referrer, country, region, city, timezone, device, browser, os, screen, language, ip_hash,
+          is_bot, is_admin, user_id, user_label, duration_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen,
+         pageviews = tracker_sessions.pageviews + excluded.pageviews,
+         event_count = tracker_sessions.event_count + excluded.event_count,
+         last_path = COALESCE(excluded.last_path, tracker_sessions.last_path),
+         last_title = COALESCE(excluded.last_title, tracker_sessions.last_title)`
+    ).bind(
+      sid, vid, nowIso, nowIso, pageviews, rows.length,
+      entryPath || lastPath || "/", lastPath || entryPath || "/", lastTitle,
+      referrer, country, region, city, tz, meta.device, meta.browser, meta.os,
+      screen, language, ipHash, isBot, isAdmin,
+      admin && admin.id ? admin.id : null, admin ? admin.label : null, duration
+    ).run();
+  }
+
+  try {
+    await env.DB.batch(
+      rows.map((r) => env.DB.prepare(
+        `INSERT INTO tracker_events (session_id, visitor_id, ts, kind, path, title, label, value, x, y)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(...r))
+    );
+  } catch (_) {
+  }
+
+  /* ---- alert the admins about a genuinely new visitor (best effort) ---- */
+  if (settings.alerts && isNewSession && !isBot && !isAdmin && pageviews > 0) {
+    try {
+      const seenBefore = await env.DB.prepare(
+        "SELECT 1 AS n FROM tracker_sessions WHERE visitor_id = ? AND id != ? LIMIT 1"
+      ).bind(vid, sid).first().catch(() => null);
+      let allowed = !seenBefore;
+      if (!allowed && env.CACHE) {
+        const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
+        allowed = !cooled;
+      }
+      if (allowed) {
+        const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 60);
+        if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
+        const where = [city, country].filter(Boolean).join(", ");
+        const body = `${trkFlag(country)} ${where || "Unknown location"} · ${meta.browser} on ${meta.device} · ${lastPath || entryPath || "/"}`;
+        const pushRes = await pushToAdmins(env, {
+          title: "New visitor on Assetpulse",
+          body,
+          url: "/admin/tracker?session=" + encodeURIComponent(sid),
+          tag: "trk-" + sid,
+          kind: "tracker",
+        }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
+        if (env.CACHE) await env.CACHE.put("trk:lastpush", JSON.stringify({ at: new Date().toISOString(), sid, body, result: pushRes }), { expirationTtl: 3600 }).catch(() => {});
+      }
+    } catch (_) {
+    }
+  }
+
+  if (Math.random() < 0.05) {
+    const cleanup = trkCleanup(env, settings);
+    try {
+      if (typeof cleanup.then === "function") await cleanup;
+    } catch (_) {
+    }
+  }
+  return json3({ ok: true, stored: rows.length, enabled: true });
+}
+__name(trackerIngest, "trackerIngest");
+
+async function trackerPublicRoutes(ctx) {
+  const { request, env, path, method } = ctx;
+  if (path === "/api/track/config" && method === "GET") {
+    const s = await trackerSettings(env);
+    return json3({
+      ok: true,
+      enabled: s.enabled,
+      heartbeat: s.heartbeat,
+      alerts: s.alerts,
+      installed_at: s.installed_at,
+    });
+  }
+  if (path === "/api/track" && method === "POST") {
+    const s = await trackerSettings(env);
+    return trackerIngest(request, env, s);
+  }
+  if (path === "/api/track/pixel.gif" && method === "GET") {
+    return new Response(trkGif(), {
+      headers: {
+        "content-type": "image/gif",
+        "cache-control": "no-store, no-cache, must-revalidate",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  }
+  return null;
+}
+__name(trackerPublicRoutes, "trackerPublicRoutes");
+
+async function trackerAdminRoutes(ctx) {
+  const { env, url, path, method, body, user, json, bad } = ctx;
+  if (!path.startsWith("/api/admin/tracker")) return null;
+  const settings = await trackerSettings(env);
+  const now = Date.now();
+  const iso = (ms) => new Date(ms).toISOString();
+
+  if (path === "/api/admin/tracker/overview" && method === "GET") {
+    await trkCleanup(env, settings).catch(() => {});
+    const hours = trkNum(url.searchParams.get("hours"), 1, 720, 24);
+    const since = iso(now - hours * 3600000);
+    const liveSince = iso(now - 90000);
+    const [live, agg, pages, countries, devices, browsers, refs, hourly, recent] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM tracker_sessions WHERE last_seen >= ? AND is_bot = 0").bind(liveSince).first().catch(() => null),
+      env.DB.prepare(
+        `SELECT COUNT(DISTINCT visitor_id) AS visitors, COUNT(*) AS sessions,
+                COALESCE(SUM(pageviews),0) AS pageviews,
+                COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END),0) AS avg_ms,
+                COALESCE(SUM(CASE WHEN pageviews <= 1 THEN 1 ELSE 0 END),0) AS bounce
+           FROM tracker_sessions WHERE first_seen >= ? AND is_bot = 0`
+      ).bind(since).first().catch(() => null),
+      env.DB.prepare(
+        "SELECT path, COUNT(*) AS n FROM tracker_events WHERE kind = 'pageview' AND ts >= ? GROUP BY path ORDER BY n DESC LIMIT 8"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        "SELECT country, COUNT(*) AS n FROM tracker_sessions WHERE first_seen >= ? AND is_bot = 0 GROUP BY country ORDER BY n DESC LIMIT 8"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        "SELECT device, COUNT(*) AS n FROM tracker_sessions WHERE first_seen >= ? AND is_bot = 0 GROUP BY device ORDER BY n DESC"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        "SELECT browser, COUNT(*) AS n FROM tracker_sessions WHERE first_seen >= ? AND is_bot = 0 GROUP BY browser ORDER BY n DESC LIMIT 6"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        "SELECT referrer, COUNT(*) AS n FROM tracker_sessions WHERE first_seen >= ? AND is_bot = 0 AND referrer IS NOT NULL AND referrer != '' GROUP BY referrer ORDER BY n DESC LIMIT 8"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        "SELECT substr(ts,1,13) AS hour, COUNT(DISTINCT session_id) AS n FROM tracker_events WHERE ts >= ? GROUP BY hour ORDER BY hour"
+      ).bind(since).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, country, city,
+                device, browser, pageviews, duration_ms, is_admin, is_bot
+           FROM tracker_sessions WHERE first_seen >= ? ORDER BY first_seen DESC LIMIT 20`
+      ).bind(iso(now - 86400000)).all().catch(() => ({ results: [] })),
+    ]);
+    const buckets = [];
+    const map = {};
+    (hourly.results || []).forEach((r) => { map[r.hour] = Number(r.n) || 0; });
+    for (let i = hours - 1; i >= 0; i -= 1) {
+      const h = new Date(now - i * 3600000);
+      const key = h.toISOString().slice(0, 13);
+      buckets.push({ hour: key + ":00:00Z", n: map[key] || 0 });
+    }
+    const referrers = (refs.results || []).map((r) => {
+      let host = String(r.referrer || "");
+      try { host = new URL(host).hostname.replace(/^www\./, ""); } catch (_) {}
+      return { host: host || "direct", n: Number(r.n) || 0 };
+    });
+    const a = agg || {};
+    return json({
+      ok: true,
+      settings,
+      stats: {
+        live: Number(live && live.n) || 0,
+        visitors: Number(a.visitors) || 0,
+        sessions: Number(a.sessions) || 0,
+        pageviews: Number(a.pageviews) || 0,
+        avg_ms: Math.round(Number(a.avg_ms) || 0),
+        bounce: Number(a.bounce) || 0,
+        bounce_rate: Number(a.sessions) ? Math.round((Number(a.bounce) / Number(a.sessions)) * 100) : 0,
+      },
+      top_pages: pages.results || [],
+      top_countries: countries.results || [],
+      devices: devices.results || [],
+      browsers: browsers.results || [],
+      referrers,
+      hourly: buckets,
+      alerts: (recent.results || []).filter((r) => !Number(r.is_bot) && !Number(r.is_admin)),
+      recent: recent.results || [],
+      hours,
+      generated_at: new Date().toISOString(),
+    });
+  }
+
+  if (path === "/api/admin/tracker/live" && method === "GET") {
+    const win = trkNum(url.searchParams.get("window"), 60, 7200, 900);
+    const after = trkNum(url.searchParams.get("after"), 0, 1e12, 0);
+    const since = iso(now - win * 1000);
+    const { results } = await env.DB.prepare(
+      `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, referrer,
+              country, region, city, device, browser, os, pageviews, event_count, duration_ms,
+              is_admin, is_bot, language
+         FROM tracker_sessions
+        WHERE last_seen >= ? OR (? > 0 AND id IN (SELECT session_id FROM tracker_events WHERE id > ?))
+        ORDER BY last_seen DESC LIMIT 80`
+    ).bind(since, after, after).all().catch(() => ({ results: [] }));
+    const sessions = results || [];
+    const ids = sessions.map((s) => s.id);
+    const trails = {};
+    if (ids.length) {
+      const q = ids.map(() => "?").join(",");
+      const ev = await env.DB.prepare(
+        `SELECT id, session_id, ts, kind, path, label, value FROM tracker_events
+          WHERE session_id IN (${q}) ORDER BY id DESC LIMIT 600`
+      ).bind(...ids).all().catch(() => ({ results: [] }));
+      for (const e of ev.results || []) {
+        (trails[e.session_id] = trails[e.session_id] || []);
+        if (trails[e.session_id].length < 12) trails[e.session_id].push(e);
+      }
+    }
+    const maxEvent = await env.DB.prepare("SELECT COALESCE(MAX(id),0) AS id FROM tracker_events").first().catch(() => null);
+    return json({
+      ok: true,
+      now: new Date().toISOString(),
+      window: win,
+      last_event_id: Number(maxEvent && maxEvent.id) || 0,
+      sessions: sessions.map((s) => ({ ...s, trail: trails[s.id] || [] })),
+    });
+  }
+
+  if (path === "/api/admin/tracker/events" && method === "GET") {
+    const after = trkNum(url.searchParams.get("after"), 0, 1e12, 0);
+    const limit = trkNum(url.searchParams.get("limit"), 1, 300, 100);
+    const { results } = await env.DB.prepare(
+      `SELECT e.id, e.session_id, e.ts, e.kind, e.path, e.title, e.label, e.value,
+              s.country, s.city, s.device, s.browser, s.is_admin, s.is_bot, s.visitor_id
+         FROM tracker_events e LEFT JOIN tracker_sessions s ON s.id = e.session_id
+        ${after > 0 ? "WHERE e.id > ?" : ""}
+        ORDER BY e.id DESC LIMIT ?`
+    ).bind(...(after > 0 ? [after, limit] : [limit])).all().catch(() => ({ results: [] }));
+    return json({ ok: true, events: results || [], after, limit });
+  }
+
+  if (path === "/api/admin/tracker/session" && method === "GET") {
+    const sid = trkStr(url.searchParams.get("id"), 64);
+    if (!sid) return bad("Session id is required.", 400);
+    const session = await env.DB.prepare("SELECT * FROM tracker_sessions WHERE id = ?").bind(sid).first();
+    if (!session) return bad("Session not found.", 404);
+    const { results } = await env.DB.prepare(
+      "SELECT id, ts, kind, path, title, label, value, x, y FROM tracker_events WHERE session_id = ? ORDER BY id"
+    ).bind(sid).all().catch(() => ({ results: [] }));
+    return json({ ok: true, session, events: results || [] });
+  }
+
+  if (path === "/api/admin/tracker/settings" && method === "POST") {
+    const b = body || {};
+    const sets = [];
+    const vals = [];
+    if (b.enabled != null) { sets.push("enabled = ?"); vals.push(b.enabled === true || Number(b.enabled) === 1 || b.enabled === "1" ? 1 : 0); }
+    if (b.alerts != null) { sets.push("alerts = ?"); vals.push(b.alerts === true || Number(b.alerts) === 1 || b.alerts === "1" ? 1 : 0); }
+    if (b.alert_cooldown_seconds != null) { sets.push("alert_cooldown_seconds = ?"); vals.push(trkNum(b.alert_cooldown_seconds, 10, 86400, 60)); }
+    if (b.retention_days != null) { sets.push("retention_days = ?"); vals.push(trkNum(b.retention_days, 1, 365, 30)); }
+    if (!sets.length) return bad("Nothing to update.");
+    sets.push("updated_at = ?");
+    vals.push(new Date().toISOString());
+    const current = await env.DB.prepare("SELECT installed_at FROM tracker_settings WHERE id = 1").first();
+    if (b.enabled != null && !(current && current.installed_at)) {
+      sets.push("installed_at = ?", "installed_by = ?");
+      vals.push(new Date().toISOString(), trkStr((user && (user.username || user.email)) || "admin", 80) || "admin-panel");
+    }
+    await env.DB.prepare(`UPDATE tracker_settings SET ${sets.join(", ")} WHERE id = 1`).bind(...vals).run();
+    const s = await trackerSettings(env);
+    return json({ ok: true, settings: s });
+  }
+
+  if (path === "/api/admin/tracker/test-push" && method === "POST") {
+    const r = await pushToAdmins(env, {
+      title: "Assetpulse tracker test",
+      body: "Push alerts are working — you will get a ping when a new visitor arrives.",
+      url: "/admin/tracker",
+      tag: "trk-test",
+      kind: "tracker",
+    }, 0).catch(() => ({ sent: 0, total: 0, error: "push_failed" }));
+    return json({ ok: !!r && (r.sent > 0 || r.total > 0), sent: Number(r && r.sent) || 0, total: Number(r && r.total) || 0, detail: (r && r.error) || (r && r.skipped) || null });
+  }
+
+  if (path === "/api/admin/tracker/clear" && method === "POST") {
+    const b = body || {};
+    if (b.confirm !== true && b.confirm !== "true" && b.confirm !== 1) return bad("Send {confirm:true} to clear tracker data.");
+    const days = b.older_than_days != null ? trkNum(b.older_than_days, 0, 3650, 0) : 0;
+    let sessions = 0;
+    let events = 0;
+    if (days > 0) {
+      const cutoff = iso(now - days * 86400000);
+      const e = await env.DB.prepare("DELETE FROM tracker_events WHERE ts < ?").bind(cutoff).run().catch(() => null);
+      const s = await env.DB.prepare("DELETE FROM tracker_sessions WHERE last_seen < ?").bind(cutoff).run().catch(() => null);
+      events = Number(e && e.meta && e.meta.changes) || 0;
+      sessions = Number(s && s.meta && s.meta.changes) || 0;
+    } else {
+      const e = await env.DB.prepare("DELETE FROM tracker_events").run().catch(() => null);
+      const s = await env.DB.prepare("DELETE FROM tracker_sessions").run().catch(() => null);
+      events = Number(e && e.meta && e.meta.changes) || 0;
+      sessions = Number(s && s.meta && s.meta.changes) || 0;
+    }
+    return json({ ok: true, deleted_sessions: sessions, deleted_events: events });
+  }
+
+  if (path === "/api/admin/tracker/export.csv" && method === "GET") {
+    const days = trkNum(url.searchParams.get("days"), 1, 365, 30);
+    const { results } = await env.DB.prepare(
+      `SELECT id, visitor_id, first_seen, last_seen, pageviews, event_count, entry_path, last_path,
+              referrer, country, region, city, device, browser, os, language, duration_ms, is_bot, is_admin
+         FROM tracker_sessions WHERE last_seen >= ? ORDER BY last_seen DESC LIMIT 10000`
+    ).bind(iso(now - days * 86400000)).all().catch(() => ({ results: [] }));
+    const esc = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const head = "session_id,visitor_id,first_seen,last_seen,pageviews,events,entry_path,last_path,referrer,country,region,city,device,browser,os,language,duration_ms,is_bot,is_admin";
+    const csv = [head].concat((results || []).map((r) => [
+      r.id, r.visitor_id, r.first_seen, r.last_seen, r.pageviews, r.event_count, r.entry_path, r.last_path,
+      r.referrer, r.country, r.region, r.city, r.device, r.browser, r.os, r.language, r.duration_ms,
+      r.is_bot, r.is_admin,
+    ].map(esc).join(","))).join("\n");
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="assetpulse-visitors-${new Date().toISOString().slice(0, 10)}.csv"`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+
+  return null;
+}
+__name(trackerAdminRoutes, "trackerAdminRoutes");
+
 async function featureRoutes(ctx) {
   const { env, path, method, body: readBody, user: user2, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, prices: prices2, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -10072,6 +10696,12 @@ __name(sendReminder, "sendReminder");
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
+  {
+    const trkAdmin = await trackerAdminRoutes({
+      env, url: ctx.url, path, method, body, user: admin, json: json4, bad: bad2
+    });
+    if (trkAdmin) return trkAdmin;
+  }
   if (path === "/api/admin/deposits" && method === "GET") {
     await ensureDepositCreditSchema(env).catch(() => {
     });
@@ -18962,11 +19592,14 @@ async function pushToAdmins(env, payload, excludeUserId = null) {
   if (!vapid) return { sent: 0, skipped: "no_vapid" };
   try {
     await ensurePushSubscriptions(env);
+    /* A bare `? IS NULL` cannot be typed by Postgres; -1 excludes nobody and
+       keeps the same behaviour the D1 build had. */
+    const exclude = excludeUserId == null ? -1 : (Number(excludeUserId) || -1);
     const { results } = await env.DB.prepare(
       `SELECT s.id, s.endpoint, s.p256dh, s.auth
          FROM push_subscriptions s JOIN users u ON u.id = s.user_id
-        WHERE u.role = 'admin' AND (? IS NULL OR s.user_id != ?)`
-    ).bind(excludeUserId, excludeUserId).all();
+        WHERE u.role = 'admin' AND s.user_id != ?`
+    ).bind(exclude).all();
     let sent = 0;
     for (const row of results || []) {
       try {
@@ -21934,6 +22567,10 @@ async function api(request, env, url) {
       env.DB.prepare(`UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?`).bind(thread.id)
     ]);
     return json3({ ok: true, property: "", message: "We will keep chatting here." });
+  }
+  {
+    const trkPublic = await trackerPublicRoutes({ request, env, path, method });
+    if (trkPublic) return trkPublic;
   }
   if (path === "/api/push/key" && method === "GET") {
     const vapid = vapidFromEnv(env);

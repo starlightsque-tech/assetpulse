@@ -2254,7 +2254,10 @@ VIEWS.admin = async () => {
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div><h1 class="display text-[18px] font-bold">Admin console</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side · support build v4</p></div>
-      <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
+      <div class="flex items-center gap-1.5">
+        <a class="btn btn-green btn-sm" href="/admin/tracker">Live visitor tracker</a>
+        <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
+      </div>
     </div>
     <div class="flex flex-wrap gap-1.5" data-tabs>${tabs.map(([id, label], i) => `<button class="btn ${i === 0 ? 'btn-dark' : 'btn-ghost'} btn-sm" data-tab="${id}">${label}</button>`).join('')}</div>
     <div data-panel></div>
