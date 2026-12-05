@@ -703,10 +703,10 @@ export default {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
     }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
-    /* tawk.to was removed in favour of the Chattiv widget. Keep the old
+    /* tawk.to was removed in favour of the Zoho SalesIQ widget. Keep the old
        bootstrap path from silently returning the SPA shell as JavaScript. */
     if (url.pathname === '/tawk.js') {
-      return new Response('// tawk.to removed — live chat is Chattiv', {
+      return new Response('// tawk.to removed — live chat is Zoho', {
         status: 404,
         headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' },
       });

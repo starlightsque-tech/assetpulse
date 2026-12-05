@@ -451,7 +451,7 @@
     launch.onclick = function () { setOpen(true); };
     /* assets/chat.js may already know which control owns the corner — adopt its
        answer before the pill is ever painted, so it never flashes on screen
-       when the Chattiv chatbox is the one that should be showing */
+       when the Zoho chatbox is the one that should be showing */
     var vs = window.APSupportVisibility && window.APSupportVisibility.state
       ? window.APSupportVisibility.state() : null;
     if (vs) launcherAllowed = vs.mode === 'support' && vs.visible;
@@ -476,7 +476,7 @@
 
   var liveChatWanted = false;
 
-  /* chat.js owns the Chattiv widget on every page and exposes the one opener
+  /* chat.js owns the Zoho SalesIQ widget on every page and exposes the one opener
      every support control uses; the fallback is that same opener, defined by
      app.js when chat.js itself could not run. */
   function openLiveChat() {
@@ -1259,7 +1259,7 @@
   }
 
   /* Only one support control is on screen at a time: assets/chat.js decides
-     whether this pill or the Chattiv chatbox owns the bottom-right corner, and
+     whether this pill or the Zoho chatbox owns the bottom-right corner, and
      when inside the five-minute appearance window either one is visible.
      launcherAllowed is that decision; state.open still overrides it. It starts
      false so the Support pill never flashes before the decision is known. */
@@ -1654,11 +1654,11 @@
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden) load();
       });
-      /* assets/chat.js owns the choice between the Chattiv chatbox and this pill */
+      /* assets/chat.js owns the choice between the Zoho chatbox and this pill */
       if (window.APSupportVisibility && window.APSupportVisibility.subscribe) {
         window.APSupportVisibility.subscribe(function (d) {
           if (!d) return;
-          /* the operator follows the same rule as an investor: the Chattiv
+          /* the operator follows the same rule as an investor: the Zoho
              chatbox owns the corner while it is on and an operator is online,
              and the Support pill is hidden until one of those stops being true */
           launcherAllowed = d.mode === 'support' && d.visible;

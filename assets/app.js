@@ -725,23 +725,21 @@ if ('serviceWorker' in navigator) {
 }
 
 
-/* ------------------------------------------------- live chat (Chattiv)
-   The Chattiv widget is installed on every page and driven by /assets/chat.js.
-   Only a safety net lives here: if chat.js failed to load, define the opener so
-   the in-app livechat buttons still open Chattiv through its public API. */
+/* ------------------------------------------------- live chat (Zoho SalesIQ)
+   SalesIQ is installed on every page and driven by /assets/chat.js. Only a
+   safety net lives here: if chat.js failed to load, define the opener so the
+   in-app livechat buttons still open the chat through Zoho's documented API. */
 
 if (typeof window.openSupportChat !== 'function') {
   window.openSupportChat = function openSupportChat() {
     try {
-      if (window.Chattiv && typeof window.Chattiv.open === 'function') {
-        window.Chattiv.open();
+      var S = window.$zoho && window.$zoho.salesiq;
+      if (S && S.floatwindow && typeof S.floatwindow.visible === 'function') {
+        S.floatwindow.visible('show');
         return true;
       }
-      if (!window.Chattiv || Array.isArray(window.Chattiv)) {
-        window.Chattiv = window.Chattiv || [];
-        window.Chattiv.push('open');
-        return true;
-      }
+      var btn = document.getElementById('zsiq_float');
+      if (btn) { btn.click(); return true; }
     } catch (e) {}
     return false;
   };

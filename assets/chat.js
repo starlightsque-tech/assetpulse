@@ -1,5 +1,5 @@
 /**
- * Assetpulse — support widget controller (Chattiv chatbox + Support dock).
+ * Assetpulse — support widget controller (Zoho SalesIQ + Support dock).
  *
  * Loaded by every page of the app (public pages, the investor account and the
  * admin console).
@@ -9,17 +9,17 @@
  * Two floating support controls exist in the app and only ONE of them is ever
  * shown at a time, in the same place (bottom-right):
  *
- *   1. the Chattiv live-chat widget  (#chattiv-widget)
+ *   1. the Zoho SalesIQ chat widget  (#zsiq_float launcher)
  *   2. the assetpulse Support dock pill (assets/support-dock.js)
  *
  * Which one is shown:
  *
- *   • live chat ON  AND an operator online .... Chattiv
+ *   • live chat ON  AND an operator online .... Zoho
  *   • otherwise ............................. Support dock
  *
  * "live chat ON" is the `livechat_visible` setting from Admin → Settings →
- * Chattiv chatbox. Chattiv only takes the corner when the switch is ON *and*
- * an operator is live in the app; switching it off, or the operator leaving,
+ * Zoho chatbox. Zoho only takes the corner when the switch is ON *and* an
+ * operator is live in the app; switching it off, or the operator leaving,
  * puts the Support worker button back within a minute or so.
  *
  * WHEN IT IS SHOWN
@@ -29,22 +29,20 @@
  * chat (or presses any live-chat button in the app) it stays visible for the
  * rest of the visit.
  *
- * The Chattiv snippet itself is installed on every page
- * (https://app.chattiv.com/widget.js, data-site 7moq6thmhsp1cq8wylxf). This
- * controller only drives its visibility and its public API — it never loads a
- * second copy of the widget.
+ * The Zoho SalesIQ snippet itself is installed on every page; this controller
+ * never loads a widget, it only drives Zoho's documented JavaScript API:
  *
- * Every support control in the app ([data-livechat], [data-support-chat],
- * [data-livechat-drawer], [data-open-chat], the support dock's "Connect with
- * live chat" buttons, and window.openSupportChat()) opens the Chattiv chat via
- * its verified public API: window.Chattiv.open().
+ *   $zoho.salesiq.floatbutton.position("bottomright")
+ *   $zoho.salesiq.floatbutton.visible("show" | "hide")
+ *   $zoho.salesiq.floatwindow.visible("show" | "hide")   // the chat window
+ *
+ * Zoho documents `.floatwindow.open(callback)` as an EVENT handler (fired
+ * after a visitor opens the chat), not as an opener, so the opener here is
+ * `.floatwindow.visible("show")` with a click on #zsiq_float as the fallback.
  */
 (function () {
   if (window.__apChatBooted) return;
   window.__apChatBooted = true;
-
-  var SITE_ID = '7moq6thmhsp1cq8wylxf';
-  var WIDGET_SRC = 'https://app.chattiv.com/widget.js';
 
   /* ---- the five-minute appearance cycle -------------------------------- */
   var CYCLE_MS = 5 * 60 * 1000;   // the button comes back once every 5 minutes
@@ -53,13 +51,14 @@
   var STATE_IDLE_MS = 90 * 1000;  // ...and for signed-out visitors
 
   var state = {
-    mode: 'chattiv',    // 'chattiv' | 'support'
-    liveOn: false,      // Admin → Settings → Chattiv chatbox (livechat_visible)
+    mode: 'zoho',       // 'zoho' | 'support'
+    liveOn: false,      // Admin → Settings → Zoho chatbox (livechat_visible)
     adminOnline: false, // an operator is present in the app right now
     selfAdmin: false,   // the person looking at THIS page is an operator
     role: 'user',
     visible: false,     // inside the current 5-minute window
     opened: false,      // the visitor opened a chat: keep the button up
+    pendingOpen: false, // an in-app button asked to open before Zoho was ready
     ready: false,
   };
 
@@ -88,124 +87,96 @@
     state: function () { return current(); },
   };
 
-  /* --------------------------------------------------- Chattiv plumbing */
-  /* The snippet is in the page itself; this is only a guarded fallback for a
-     page where it was missed. Chattiv's loader has its own __chattivLoaded
-     guard, and we check for the existing element first, so no page can end up
-     with two widget instances. */
-  function ensureWidget() {
-    if (window.__chattivLoaded) return;
-    if (document.querySelector('script[data-site][src*="widget.js"]')) return;
-    var s = document.createElement('script');
-    s.async = true;
-    s.src = WIDGET_SRC;
-    s.setAttribute('data-site', SITE_ID);
-    (document.head || document.documentElement).appendChild(s);
-  }
-
-  /* The widget mounts a <div id="chattiv-widget"> host with an OPEN shadow
-     root. That is where the launcher and the panel live, so the launcher is
-     hidden/shown through a style element inside that shadow root (external CSS
-     cannot reach it). */
-  function widgetHost() {
-    return document.getElementById('chattiv-widget');
-  }
-
-  function shadow() {
-    var host = widgetHost();
-    return host && host.shadowRoot ? host.shadowRoot : null;
-  }
-
-  function applyChattivStyle() {
-    var root = shadow();
-    if (!root) return;
-    /* the host is held hidden until the shadow style below is in place, so the
-       launcher never flashes on a page where the Support pill owns the corner */
-    var hold = document.getElementById('ap-chattiv-hold');
-    if (hold && hold.parentNode) hold.parentNode.removeChild(hold);
-    var host = widgetHost();
-    if (host && host.style.display === 'none') host.style.display = '';
-    var show = (state.mode === 'chattiv' && (state.visible || state.opened)) || state.opened;
-    var css =
-      /* Chattiv's own config decides left/right; the app always uses the
-         bottom-right corner, so the position is forced here. */
-      '.root{left:auto!important;right:18px!important}' +
-      '.root.left{left:auto!important;right:18px!important}' +
-      (show ? '' : '.launch{display:none!important}') +
-      '@media (max-width:480px){.root.open{left:0!important;right:0!important}}';
-    var el = root.getElementById ? root.getElementById('ap-chattiv-style') : null;
-    if (!el) {
-      el = document.createElement('style');
-      el.id = 'ap-chattiv-style';
-      root.appendChild(el);
-    }
-    if (el.textContent !== css) el.textContent = css;
-  }
-
-  /* Chattiv re-renders the shadow root on some events; keep re-asserting the
-     position and the visibility of the launcher. */
-  function watchChattiv() {
-    applyChattivStyle();
-    var root = shadow();
-    if (!root || root.__apBound) return;
-    root.__apBound = true;
-    /* a click on the launcher (or anywhere in the panel) means the visitor is
-       in a conversation: keep the control up for the rest of the visit */
-    root.addEventListener('click', function () {
-      if (!state.opened) {
-        state.opened = true;
-        applyChattivStyle();
-        emit();
-      }
-    }, true);
+  /* --------------------------------------------------- Zoho plumbing */
+  /* The widget is created by the page's own snippet. Everything below waits
+     for its API object instead of assuming it is there at parse time. */
+  function zohoApi() {
+    var Z = window.$zoho;
+    var S = Z && Z.salesiq;
+    return (S && S.floatbutton && typeof S.floatbutton.visible === 'function') ? S : null;
   }
 
   function markOpened() {
     state.opened = true;
-    applyChattivStyle();
+    applyZoho();
     emit();
+  }
+
+  function openZohoChat(S) {
+    try {
+      /* documented way to display the chat (float) window */
+      S.floatwindow.visible('show');
+      return true;
+    } catch (e) {}
+    /* last resort: the widget's own launcher */
+    var btn = document.getElementById('zsiq_float');
+    if (btn) {
+      try { btn.click(); return true; } catch (e) {}
+    }
+    return false;
+  }
+
+  /* Zoho fires these when the visitor opens/minimises the chat; use the
+     documented floatwindow.open() event handler to keep the control up. */
+  function bindZoho(S) {
+    if (S.__apBound) return;
+    S.__apBound = true;
+    try {
+      S.floatwindow.open(function () { markOpened(); });
+    } catch (e) {}
+    try {
+      S.floatbutton.click(function () { markOpened(); });
+    } catch (e) {}
+  }
+
+  function applyZoho() {
+    var S = zohoApi();
+    var html = document.documentElement;
+    var show = (state.mode === 'zoho' && (state.visible || state.opened)) || state.opened;
+    if (!S) {
+      /* the launcher is held hidden until the decision above is known and the
+         API is usable, so it never flashes in the Support pill's window */
+      html.classList.add('ap-siq-hold');
+      return;
+    }
+    html.classList.remove('ap-siq-hold');
+    bindZoho(S);
+    /* the launcher always shares the Support pill's bottom-right corner */
+    try { S.floatbutton.position('bottomright'); } catch (e) {}
+    try { S.floatbutton.visible(show ? 'show' : 'hide'); } catch (e) {}
+    if (show) html.classList.remove('ap-siq-off');
+    else html.classList.add('ap-siq-off');
+    if (state.pendingOpen) {
+      state.pendingOpen = false;
+      openZohoChat(S);
+    }
   }
 
   /* ------------------------------------------------ public API */
   window.openSupportChat = function openSupportChat() {
     markOpened();
-    try {
-      if (window.Chattiv && typeof window.Chattiv.open === 'function') {
-        window.Chattiv.open();
-        return true;
-      }
-      /* Chattiv drains its queue (an array of API method names) as soon as the
-         widget boots. */
-      if (!window.Chattiv || Array.isArray(window.Chattiv)) {
-        window.Chattiv = window.Chattiv || [];
-        window.Chattiv.push('open');
-        return true;
-      }
-    } catch (e) {}
-    /* last resort: press the widget's own launcher */
-    var root = shadow();
-    var btn = root && root.querySelector('.launch');
-    if (btn) {
-      try { btn.click(); return true; } catch (e) {}
-    }
-    return false;
+    var S = zohoApi();
+    if (S) return openZohoChat(S);
+    /* Zoho is still booting: open as soon as its API appears */
+    state.pendingOpen = true;
+    return true;
   };
 
   /* ------------------------------------------------------ availability */
   function decide() {
-    /* Chattiv needs the admin switch ON and an operator online. An operator
-       with any page of the app open IS online by definition — that
-       self-confirmation is what stops the Support pill replacing Chattiv on
-       the operator's own screen while /api/me and /api/public-settings are
-       still a heartbeat apart. */
-    if (state.liveOn && (state.adminOnline || state.selfAdmin)) return 'chattiv';
+    /* Zoho needs the admin switch ON and an operator online. An operator with
+       any page of the app open IS online by definition — that self-
+       confirmation is what stops the Support pill replacing Zoho on the
+       operator's own screen while /api/me and /api/public-settings are still
+       a heartbeat apart. */
+    if (state.liveOn && (state.adminOnline || state.selfAdmin)) return 'zoho';
     return 'support';
   }
 
   function apply() {
     var next = decide();
     if (next !== state.mode) state.mode = next;
-    applyChattivStyle();
+    applyZoho();
     emit();
   }
 
@@ -225,7 +196,7 @@
         if (!d || typeof d !== 'object') return false;
         if (typeof d.livechat_visible === 'boolean') state.liveOn = d.livechat_visible;
         /* a signed-in operator is online because this page is open: never let
-           a stale presence row hide Chattiv from them */
+           a stale presence row hide Zoho from them */
         if (d.support && typeof d.support.online === 'boolean') state.adminOnline = d.support.online || state.selfAdmin;
         state.ready = true;
         return true;
@@ -235,7 +206,7 @@
 
   /* The operator's own browser keeps their presence alive: /api/me stamps the
      support_presence row, so an admin with any page of the app open counts as
-     online and Chattiv owns the corner for everybody. */
+     online and Zoho owns the corner for everybody. */
   function readRole() {
     return fetch('/api/me', {
       headers: { accept: 'application/json' },
@@ -294,14 +265,14 @@
 
   function showNow() {
     state.visible = true;
-    applyChattivStyle();
+    applyZoho();
     emit();
     clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
       /* an opened chat never hides — it stays until the visit ends */
       if (state.opened) return;
       state.visible = false;
-      applyChattivStyle();
+      applyZoho();
       emit();
     }, SHOW_MS);
   }
@@ -317,24 +288,24 @@
     }, CYCLE_MS);
   }
 
-  /* Chattiv's own "open on load" link (?chattiv=open) is a conversation: keep
-     the control up. */
-  if (/[?&]chattiv=open\b/.test(location.search)) state.opened = true;
-
-  ensureWidget();
-
-  /* hold the host hidden for the few hundred milliseconds between Chattiv
-     mounting and the shadow style being applied */
-  (function () {
-    if (document.getElementById('ap-chattiv-hold')) return;
+  /* SalesIQ renders light DOM, so a single stylesheet is enough: pin the
+     launcher to the bottom-right and keep it hidden until the visibility
+     decision is known or while the Support pill owns the corner. */
+  function injectStyle() {
+    if (document.getElementById('ap-siq-style')) return;
     var st = document.createElement('style');
-    st.id = 'ap-chattiv-hold';
-    st.textContent = '#chattiv-widget{display:none!important}';
+    st.id = 'ap-siq-style';
+    st.textContent =
+      '#zsiq_float{right:18px!important;left:auto!important}' +
+      'html.ap-siq-hold #zsiq_float,html.ap-siq-off #zsiq_float{display:none!important}';
     (document.head || document.documentElement).appendChild(st);
-  })();
+  }
 
-  /* role first, so an operator never briefly sees the Chattiv launcher before
+  /* role first, so an operator never briefly sees the Zoho launcher before
      the Support pill takes over (or the other way round) */
+  injectStyle();
+  document.documentElement.classList.add('ap-siq-hold');
+
   readRole().then(function () {
     state.mode = decide();
     apply();
@@ -366,24 +337,24 @@
     if (!document.hidden) refresh();
   });
 
-  /* the admin panel calls this after flipping the Chattiv switch, so the app
+  /* the admin panel calls this after flipping the Zoho switch, so the app
      changes button the moment the switch is saved */
   window.APSupportRefresh = refresh;
 
-  /* the widget mounts a moment after the page load, and may be replaced */
+  /* Zoho mounts a moment after the page load; keep applying the decision until
+     its API is available, then leave it to the intervals below. */
   var tries = 0;
   var boot = setInterval(function () {
     tries += 1;
-    watchChattiv();
-    if ((shadow() && tries > 4) || tries > 60) clearInterval(boot);
-  }, 500);
+    applyZoho();
+    if ((zohoApi() && tries > 2) || tries > 100) clearInterval(boot);
+  }, 300);
 
-  /* Chattiv re-renders its launcher on some events (resize, returning to the
-     tab). Re-assert the decision so a hidden launcher can never pop back into
-     the corner while the Support pill owns it. */
+  /* Re-assert the decision so a hidden launcher can never pop back into the
+     corner while the Support pill owns it, and keep the position pinned. */
   setInterval(function () {
     if (document.hidden) return;
-    applyChattivStyle();
+    applyZoho();
   }, 4000);
 
   /* ------------------------------------------------ support buttons */

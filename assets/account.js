@@ -541,7 +541,7 @@ VIEWS.dashboard = async () => {
 };
 
 function openChat() {
-  /* One routing path for every support control: hand off to the Chattiv
+  /* One routing path for every support control: hand off to the Zoho
      chatbox driven by chat.js on every page. If chat.js has not installed yet
      (or a CSP/network error blocked it), keep the investor in the in-app case
      chat so support is never a dead end. */
@@ -3549,7 +3549,7 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
   liveCard.className = 'card p-4';
   liveCard.innerHTML = `<div class="flex items-start justify-between gap-3">
       <div>
-        <h2 class="display text-[13.5px] font-bold">Chattiv chatbox</h2>
+        <h2 class="display text-[13.5px] font-bold">Zoho chatbox</h2>
         <p class="mt-1 text-[11px] text-muted">The app shows one floating support button in the bottom-right corner, once every 5 minutes.</p>
       </div>
       <button type="button" role="switch" aria-checked="${liveOn}" data-live-toggle
@@ -3560,8 +3560,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <div class="mt-3 rounded-lg bg-[#f7f9fc] p-3 text-[11px] leading-relaxed text-muted" data-live-help>
       ${liveOn
-        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Chattiv chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
-        : '<b class="text-ink">Off</b> — the Chattiv chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.'}
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Zoho chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Zoho chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.'}
     </div>`;
   liveCard.querySelector('[data-live-toggle]').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3575,12 +3575,12 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
       btn.querySelector('span:first-child').style.background = next ? '#34d399' : '#c2cad6';
       btn.querySelector('[data-live-label]').textContent = next ? 'ON' : 'OFF';
       liveCard.querySelector('[data-live-help]').innerHTML = next
-        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Chattiv chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
-        : '<b class="text-ink">Off</b> — the Chattiv chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.';
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Zoho chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Zoho chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.';
       /* re-read the choice on this page straight away, so the floating button
          changes without waiting for the next one-minute poll */
       if (window.APSupportRefresh) { try { window.APSupportRefresh(); } catch (e) {} }
-      toast(next ? 'Chattiv chatbox turned ON — only the Chattiv button will show while you are online.' : 'Chattiv chatbox turned OFF — the Support worker button will show instead.');
+      toast(next ? 'Zoho chatbox turned ON — only the Zoho button will show while you are online.' : 'Zoho chatbox turned OFF — the Support worker button will show instead.');
     } catch (err) { toast(err.message, 'err'); }
     finally { btn.disabled = false; }
   };
