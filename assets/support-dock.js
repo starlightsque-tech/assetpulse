@@ -1658,9 +1658,8 @@
       if (window.APSupportVisibility && window.APSupportVisibility.subscribe) {
         window.APSupportVisibility.subscribe(function (d) {
           if (!d) return;
-          /* the operator follows the same rule as an investor: the Zoho
-             chatbox owns the corner while it is on and an operator is online,
-             and the Support pill is hidden until one of those stops being true */
+          /* the Zoho switch wins the corner while it is ON; this pill is the
+             permanent fallback when Zoho is OFF and support_visible is ON */
           launcherAllowed = d.mode === 'support' && d.visible;
           if (d.mode !== 'support' && state.open) setOpen(false);
           syncLauncher();

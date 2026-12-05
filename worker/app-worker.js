@@ -20197,8 +20197,10 @@ async function api(request, env, url) {
       },
       prices: px,
       livechat_visible: await setting3(env, "livechat_visible", "0") === "1",
-      /* which floating support button the app should show right now: the Brevo
-         chatbox needs BOTH the switch on and an operator live in the app */
+      /* independent switch for the Support worker button; defaults ON */
+      support_visible: await setting3(env, "support_visible", "1") === "1",
+      /* presence is still reported for the admin presence tools; the widget
+         choice no longer depends on an operator being online */
       support: {
         online: online,
         brevo_id: String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "").trim()
@@ -23842,6 +23844,7 @@ ${reply.body}` };
         "price_USDT",
         "site_url",
         "livechat_visible",
+        "support_visible",
         "livechat_property",
         "brevo_conversations_id",
         "kyc_required_for_withdrawal",
