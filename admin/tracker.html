@@ -166,6 +166,42 @@
   .tl .txt{font-size:11.5px;color:#cbd5e1;word-break:break-word}
   .tl .when{font-size:9.5px;color:var(--dim);font-variant-numeric:tabular-nums}
   .empty{color:var(--dim);font-size:11.5px;text-align:center;padding:18px 8px}
+
+  .jg-note{font-size:10px;color:var(--dim);margin-bottom:8px;line-height:1.45}
+  .jg-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap}
+  .jrow{display:flex;align-items:center;gap:9px;padding:8px 9px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);cursor:pointer;margin-bottom:6px;transition:border-color .15s}
+  .jrow:hover{border-color:#33445a}
+  .jrow .flag{font-size:15px}
+  .jrow .main{flex:1;min-width:0}
+  .jrow .l1{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .jrow .l2{font-size:10.5px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .jrow .meta{text-align:right;flex:none}
+  .jrow .meta .t{font-variant-numeric:tabular-nums;font-size:11px;color:#93c5fd;font-weight:600}
+  .jrow .meta .n{font-size:9.5px;color:var(--dim)}
+  .pp{display:flex;gap:3px;margin-top:4px;overflow:hidden}
+  .pp i{font-style:normal;font-size:9px;color:#94a3b8;background:#0f141b;border:1px solid #202836;border-radius:5px;padding:1px 4px;white-space:nowrap;max-width:88px;overflow:hidden;text-overflow:ellipsis}
+  .tabs{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:10px}
+  .tabs button{border:0;border-radius:0;background:transparent;color:var(--muted);padding:6px 11px;font-size:11px}
+  .tabs button.on{background:#22303f;color:#cfe1ff}
+  .sum{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:4px 0 12px}
+  .sum div{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:7px 9px}
+  .sum .k{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+  .sum .v{font-size:13px;font-weight:700;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .route{position:relative;padding-left:20px}
+  .route:before{content:"";position:absolute;left:7px;top:8px;bottom:8px;width:2px;background:linear-gradient(180deg,#1a6def,#22d3ee44);border-radius:2px}
+  .pg{position:relative;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:9px 11px;margin-bottom:8px}
+  .pg:before{content:"";position:absolute;left:-17px;top:14px;width:9px;height:9px;border-radius:99px;background:#3b82f6;box-shadow:0 0 0 3px #10151d}
+  .pg .h{display:flex;align-items:baseline;gap:8px}
+  .pg .path{font-weight:700;font-size:12.5px;color:#e8edf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pg .ttl{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pg .time{margin-left:auto;font-variant-numeric:tabular-nums;font-size:11px;font-weight:700;color:#5eead4;white-space:nowrap}
+  .pg .bar{height:5px;background:#0f141b;border-radius:99px;margin:7px 0 6px;overflow:hidden}
+  .pg .bar i{display:block;height:100%;background:linear-gradient(90deg,#1a6def,#22d3ee);border-radius:99px}
+  .pg .facts{display:flex;gap:8px;flex-wrap:wrap;font-size:9.5px;color:var(--muted)}
+  .chips{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+  .chip{font-size:9.5px;color:#fcd34d;background:rgba(240,180,41,.1);border:1px solid rgba(240,180,41,.25);border-radius:5px;padding:1px 5px}
+  .chip.f{color:#f9a8d4;background:rgba(244,114,182,.1);border-color:rgba(244,114,182,.25)}
+  .chip.s{color:#c4b5fd;background:rgba(167,139,250,.1);border-color:rgba(167,139,250,.25)}
   .toast{position:fixed;left:50%;bottom:18px;transform:translate(-50%,20px);opacity:0;pointer-events:none;background:#1d2530;border:1px solid #2c3846;color:#e8edf5;padding:9px 14px;border-radius:10px;font-size:12px;z-index:80;transition:.2s;box-shadow:0 14px 34px -18px #000}
   .toast.show{opacity:1;transform:translate(-50%,0)}
   .toast.err{border-color:rgba(239,68,68,.5);color:#fecaca}
@@ -205,6 +241,7 @@
       <div class="alert-title">Alerts on this device: <span id="device-state">Checking…</span></div>
       <div class="alert-meta" id="device-hint">Get a push notification the moment a brand-new visitor lands on Assetpulse.</div>
       <div class="alert-meta" id="alert-policy">—</div>
+      <div class="alert-meta" id="delivery-line">Delivery: checking…</div>
     </div>
     <div class="alert-actions">
       <button class="btn btn-primary" id="btn-device-alerts">Enable alerts on this device</button>
@@ -237,6 +274,26 @@
         </div>
         <div class="panel-b">
           <div class="visitors" id="visitors"><div class="empty">Loading visitors…</div></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-h">
+          <h2>Journeys — last 24 hours</h2>
+          <div class="tools">
+            <div class="seg" id="range-seg">
+              <button data-hours="24" class="on">24h</button>
+              <button data-hours="6">6h</button>
+              <button data-hours="1">1h</button>
+              <button data-hours="720">All</button>
+            </div>
+            <input class="search" id="journey-search" placeholder="Search city, path, device" autocomplete="off">
+          </div>
+        </div>
+        <div class="panel-b">
+          <div class="jg-note">Time on page is measured between pageviews, not by a timer — the last page is capped at 30 minutes.</div>
+          <div id="journeys"><div class="empty">Loading journeys…</div></div>
+          <div class="jg-foot" id="journey-foot"></div>
         </div>
       </section>
 
@@ -283,6 +340,6 @@
 </aside>
 <div class="toast" id="toast"></div>
 
-<script src="/assets/admin-tracker.js?v=2" defer></script>
+<script src="/assets/admin-tracker.js?v=3" defer></script>
 </body>
 </html>

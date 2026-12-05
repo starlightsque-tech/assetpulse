@@ -16,6 +16,11 @@
     timer: null,
     clockTimer: null,
     drawerSession: null,
+    drawer: null,
+    journeyHours: 24,
+    journeyQ: '',
+    journeyOffset: 0,
+    journeyLimit: 10,
     authed: true,
   };
 
@@ -412,25 +417,29 @@
   }
 
   /* ---------------------------------------------------------- drawer */
-  async function openSession(sid) {
+  async function openSession(sid, hours) {
+    var h = Number(hours) || Number(state.journeyHours) || 24;
     var veil = $('#veil');
     var drawer = $('#drawer');
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden', 'false');
     veil.classList.add('open');
-    $('#d-title').textContent = 'Session';
+    $('#d-title').textContent = 'Journey';
     $('#d-sub').textContent = sid;
-    $('#d-body').innerHTML = '<div class="empty">Loading timeline…</div>';
+    $('#d-body').innerHTML = '<div class="empty">Loading journey…</div>';
     try {
-      var d = await api('/api/admin/tracker/session?id=' + encodeURIComponent(sid));
-      renderDrawer(d.session, d.events || []);
-      if (location.search.indexOf('session=' + sid) === -1) {
-        try { history.replaceState(null, '', '/admin/tracker?session=' + encodeURIComponent(sid)); } catch (_) {}
-      }
+      var d = await api('/api/admin/tracker/session?id=' + encodeURIComponent(sid) + '&hours=' + h);
+      state.drawerSession = sid;
+      state.drawer = d;
+      renderDrawer(d.session, d.journey, d.timeline || d.events || [], d.hours);
+      try {
+        history.replaceState(null, '', '/admin/tracker?session=' + encodeURIComponent(sid) + '&hours=' + (d.hours || h));
+      } catch (_) {}
     } catch (e) {
       $('#d-body').innerHTML = '<div class="empty">' + esc(e.message || 'Could not load this session.') + '</div>';
     }
   }
+
   function closeDrawer() {
     $('#drawer').classList.remove('open');
     $('#drawer').setAttribute('aria-hidden', 'true');
@@ -439,34 +448,100 @@
     try { history.replaceState(null, '', '/admin/tracker'); } catch (_) {}
   }
 
-  function renderDrawer(s, events) {
-    state.drawerSession = s.id;
-    $('#d-title').textContent = [s.city, s.country].filter(Boolean).join(', ') || 'Visitor';
-    $('#d-sub').textContent = [s.browser, s.device, s.os, (Number(s.pageviews) || 0) + ' pageviews', flag(s.country)].join(' · ');
-    var meta =
-      '<div class="kv"><span class="k">Session</span><span class="v">' + esc(s.id) + '</span></div>' +
-      '<div class="kv"><span class="k">Visitor</span><span class="v">' + esc(s.visitor_id || '—') + '</span></div>' +
-      '<div class="kv"><span class="k">First seen</span><span class="v">' + esc(hhmmss(s.first_seen)) + ' · ' + esc(ago(s.first_seen)) + '</span></div>' +
-      '<div class="kv"><span class="k">Last seen</span><span class="v">' + esc(hhmmss(s.last_seen)) + ' · ' + esc(ago(s.last_seen)) + '</span></div>' +
-      '<div class="kv"><span class="k">Time on site</span><span class="v">' + fmtDuration(sessDuration(s)) + '</span></div>' +
-      '<div class="kv"><span class="k">Entry / last</span><span class="v">' + esc(s.entry_path || '') + ' › ' + esc(s.last_path || '') + '</span></div>' +
-      '<div class="kv"><span class="k">Referrer</span><span class="v">' + esc(s.referrer || 'direct') + '</span></div>' +
-      '<div class="kv"><span class="k">Screen / language</span><span class="v">' + esc(s.screen || '—') + ' · ' + esc(s.language || '—') + '</span></div>' +
-      (Number(s.is_admin) ? '<div class="kv"><span class="k">Flag</span><span class="v">admin (' + esc(s.user_label || '') + ')</span></div>' : '') +
-      (Number(s.is_bot) ? '<div class="kv"><span class="k">Flag</span><span class="v">bot / crawler</span></div>' : '');
+  function shortTime(ts) {
+    if (!ts) return '—';
+    var t = new Date(ts);
+    if (isNaN(t.getTime())) return '—';
+    return t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  function shortDur(ms) {
+    var sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+    if (sec < 60) return sec + 's';
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    return m + 'm ' + (s < 10 ? '0' + s : s) + 's';
+  }
+
+  function journeyHtml(j) {
+    if (!j || !j.pages || !j.pages.length) {
+      return '<div class="empty">No pageviews recorded in this window.</div>';
+    }
+    var pages = j.pages;
+    var longest = 1;
+    var busiest = pages[0];
+    pages.forEach(function (p) {
+      if (p.duration_ms > longest) longest = p.duration_ms;
+      if ((p.clicks || []).length > (busiest.clicks || []).length) busiest = p;
+    });
+    var t = j.totals || {};
+    var sum = '<div class="sum">' +
+      '<div><div class="k">Pages</div><div class="v">' + (t.pages || pages.length) + '</div></div>' +
+      '<div><div class="k">Clicks</div><div class="v">' + (t.clicks || 0) + '</div></div>' +
+      '<div><div class="k">Longest page</div><div class="v">' + esc(pages.reduce(function (a, b) { return b.duration_ms > a.duration_ms ? b : a; }, pages[0]).path) + ' · ' + shortDur(longest) + '</div></div>' +
+      '<div><div class="k">Busiest page</div><div class="v">' + esc(busiest.path) + ' · ' + (busiest.clicks || []).length + ' click' + ((busiest.clicks || []).length === 1 ? '' : 's') + '</div></div>' +
+      '</div>';
+    var cards = pages.map(function (p, i) {
+      var w = Math.max(4, Math.round((p.duration_ms / longest) * 100));
+      var chips = (p.clicks || []).map(function (c) {
+        return '<span class="chip">' + esc(c.label || 'click') + ' · ' + esc(shortTime(c.ts)) + '</span>';
+      }).join('');
+      if (p.scroll_max) chips += '<span class="chip s">scroll ' + p.scroll_max + '%</span>';
+      if (p.forms && p.forms.length) chips += p.forms.map(function (f) { return '<span class="chip f">form: ' + esc(f) + '</span>'; }).join('');
+      return '<div class="pg">' +
+        '<div class="h"><span class="path">' + (i + 1) + '. ' + esc(p.path) + '</span>' +
+        '<span class="time">' + shortDur(p.duration_ms) + '</span></div>' +
+        (p.title ? '<div class="ttl">' + esc(p.title) + '</div>' : '') +
+        '<div class="bar"><i style="width:' + w + '%"></i></div>' +
+        '<div class="facts"><span>in ' + esc(shortTime(p.entered_at)) + '</span><span>out ' + esc(shortTime(p.left_at)) + '</span>' +
+        '<span>' + (p.clicks || []).length + ' click' + ((p.clicks || []).length === 1 ? '' : 's') + '</span>' +
+        '<span>' + (p.event_count || 0) + ' events</span></div>' +
+        (chips ? '<div class="chips">' + chips + '</div>' : '') +
+        '</div>';
+    }).join('');
+    return sum + '<div class="route">' + cards + '</div>';
+  }
+
+  function timelineHtml(events) {
     var items = (events || []).map(function (e) {
       var detail = e.kind === 'click' ? (e.label || '') + (e.value ? ' → ' + e.value : '')
         : e.kind === 'scroll' ? 'reached ' + (e.value || '') + '%'
           : e.kind === 'form' ? 'field: ' + (e.label || '')
             : e.kind === 'beat' ? 'heartbeat' + (e.value ? ' (' + e.value + ')' : '')
-              : e.kind === 'leave' ? 'left after ' + fmtDuration(Number(e.value) || 0)
+              : e.kind === 'leave' ? 'left after ' + shortDur(Number(e.value) || 0)
                 : (e.title || '');
-      return '<div class="item k-' + esc(e.kind) + '"><div class="when">' + esc(hhmmss(e.ts)) + '</div>' +
+      return '<div class="item k-' + esc(e.kind) + '"><div class="when">' + esc(shortTime(e.ts)) + '</div>' +
         '<div class="txt"><b>' + esc(e.kind) + '</b> ' + esc(e.path || '') + (detail ? ' — ' + esc(detail) : '') + '</div></div>';
     }).join('');
-    $('#d-body').innerHTML = '<div style="margin-bottom:10px">' + meta + '</div>' +
-      '<div class="tiny muted" style="margin:8px 0 2px">Timeline · ' + (events || []).length + ' events</div>' +
-      '<div class="tl">' + (items || '<div class="empty">No events recorded.</div>') + '</div>';
+    return '<div class="tl">' + (items || '<div class="empty">No events recorded.</div>') + '</div>';
+  }
+
+  function renderDrawer(s, j, events, hours) {
+    var t = (j && j.totals) || {};
+    var head =
+      '<div class="kv"><span class="k">Visitor</span><span class="v">' + esc(s.visitor_id || '—').slice(0, 18) + '…</span></div>' +
+      '<div class="kv"><span class="k">Where</span><span class="v">' + flag(s.country) + ' ' + esc([s.city, s.country].filter(Boolean).join(', ') || 'Unknown') + '</span></div>' +
+      '<div class="kv"><span class="k">Device</span><span class="v">' + esc([s.browser, 'on', s.device, s.os].filter(Boolean).join(' ')) + '</span></div>' +
+      '<div class="kv"><span class="k">First seen</span><span class="v">' + esc(shortTime(t.started_at || s.first_seen)) + ' · ' + esc(ago(t.started_at || s.first_seen)) + '</span></div>' +
+      '<div class="kv"><span class="k">Total time</span><span class="v">' + shortDur(t.duration_ms) + '</span></div>' +
+      '<div class="kv"><span class="k">Pages / clicks</span><span class="v">' + (t.pages || 0) + ' pages · ' + (t.clicks || 0) + ' clicks</span></div>' +
+      '<div class="kv"><span class="k">Entry → exit</span><span class="v">' + esc(t.entry_path || '') + ' → ' + esc(t.exit_path || '') + '</span></div>' +
+      (Number(s.is_admin) ? '<div class="kv"><span class="k">Flag</span><span class="v">admin</span></div>' : '') +
+      (Number(s.is_bot) ? '<div class="kv"><span class="k">Flag</span><span class="v">bot / crawler</span></div>' : '');
+    $('#d-title').textContent = [s.city, s.country].filter(Boolean).join(', ') || 'Visitor journey';
+    $('#d-sub').textContent = (hours ? 'last ' + (hours >= 720 ? '30 days' : hours + 'h') : 'all time') + ' · ' + s.id;
+    $('#d-body').innerHTML =
+      '<div style="margin-bottom:10px">' + head + '</div>' +
+      '<div class="tabs" id="d-tabs"><button data-view="journey" class="on">Journey</button><button data-view="raw">Raw events (' + (events || []).length + ')</button></div>' +
+      '<div id="d-journey">' + journeyHtml(j) + '</div>' +
+      '<div id="d-raw" class="hidden"><div class="tiny muted" style="margin:0 0 6px">Every raw event, oldest first</div>' + timelineHtml(events) + '</div>';
+    document.querySelectorAll('#d-tabs button').forEach(function (b) {
+      b.onclick = function () {
+        var v = b.getAttribute('data-view');
+        document.querySelectorAll('#d-tabs button').forEach(function (x) { x.classList.toggle('on', x === b); });
+        $('#d-journey').classList.toggle('hidden', v !== 'journey');
+        $('#d-raw').classList.toggle('hidden', v !== 'raw');
+      };
+    });
   }
 
   /* ------------------------------------------------------------ push */
@@ -563,6 +638,7 @@
       }
       await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
       await refreshDeviceState();
+      setTimeout(refreshDelivery, 1500);
       toast('Alerts enabled on this device — sending a test alert…');
       try {
         var r = await api('/api/admin/tracker/test-push', { method: 'POST', body: {} });
@@ -617,6 +693,77 @@
     state.timer = setInterval(function () { pollLive(); }, ms);
   }
 
+  async function refreshDelivery() {
+    try {
+      var d = await api('/api/admin/tracker/push-status');
+      var el = $('#delivery-line');
+      if (!el) return;
+      var bits = [d.devices + ' device' + (d.devices === 1 ? '' : 's') + ' subscribed'];
+      if (d.last_attempt_at) {
+        bits.push('last attempt ' + shortTime(d.last_attempt_at) +
+          ' → ' + (d.last_result ? d.last_result.sent + '/' + d.last_result.total + ' accepted' : 'n/a'));
+      } else {
+        bits.push('no push attempted yet');
+      }
+      el.textContent = 'Delivery: ' + bits.join(' · ');
+      el.title = 'Web Push returns HTTP 201/202 from the push service = accepted for delivery. There is no OS-level read receipt, so this is not proof that the phone displayed it.';
+    } catch (_) {}
+  }
+
+  async function loadJourneys() {
+    var box = $('#journeys');
+    if (!box) return;
+    try {
+      var qs = 'hours=' + state.journeyHours + '&audience=' + encodeURIComponent(state.filter) +
+        '&limit=' + state.journeyLimit + '&offset=' + state.journeyOffset +
+        (state.journeyQ ? '&q=' + encodeURIComponent(state.journeyQ) : '');
+      var d = await api('/api/admin/tracker/visitors?' + qs);
+      renderJourneys(d);
+    } catch (e) {
+      box.innerHTML = '<div class="empty">' + esc(e.message || 'Could not load journeys.') + '</div>';
+    }
+  }
+
+  function renderJourneys(d) {
+    var box = $('#journeys');
+    var list = (d && d.visitors) || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">No journeys in this window yet.</div>';
+      var f0 = $('#journey-foot');
+      if (f0) f0.innerHTML = '<span class="tiny muted">0 visitors</span>';
+      return;
+    }
+    box.innerHTML = list.map(function (v) {
+      var pp = (v.path_preview || []).map(function (p) { return '<i>' + esc(p) + '</i>'; }).join('<span class="sep" style="color:#334155">›</span>');
+      return '<div class="jrow" data-sid="' + esc(v.id) + '">' +
+        '<span class="flag">' + flag(v.country) + '</span>' +
+        '<div class="main">' +
+        '<div class="l1">' + esc([v.city, v.country].filter(Boolean).join(', ') || 'Unknown') +
+        ' <span class="tiny muted">' + esc(v.browser || '?') + ' · ' + esc(v.device || '?') + '</span></div>' +
+        '<div class="l2">' + esc(v.last_action || ('viewed ' + (v.last_path || '/'))) + '</div>' +
+        (pp ? '<div class="pp">' + pp + '</div>' : '') +
+        '</div>' +
+        '<div class="meta"><div class="t">' + shortDur(v.duration_ms) + '</div>' +
+        '<div class="n">' + (v.pageviews || 0) + ' pages · ' + (v.clicks || 0) + ' clicks</div>' +
+        '<div class="n">' + esc(ago(v.last_seen)) + '</div></div>' +
+        '</div>';
+    }).join('');
+    var from = (d.offset || 0) + 1;
+    var to = Math.min((d.offset || 0) + list.length, d.total || 0);
+    var f = $('#journey-foot');
+    if (f) {
+      f.innerHTML = '<span class="tiny muted">Showing ' + from + '–' + to + ' of ' + (d.total || 0) + '</span>' +
+        '<span style="display:flex;gap:5px">' +
+        '<button class="btn btn-ghost" id="jg-prev"' + (d.offset > 0 ? '' : ' disabled') + '>Prev</button>' +
+        '<button class="btn btn-ghost" id="jg-next"' + (to < (d.total || 0) ? '' : ' disabled') + '>Next</button>' +
+        '</span>';
+      var prev = $('#jg-prev');
+      var next = $('#jg-next');
+      if (prev) prev.onclick = function () { state.journeyOffset = Math.max(0, state.journeyOffset - state.journeyLimit); loadJourneys(); };
+      if (next) next.onclick = function () { state.journeyOffset += state.journeyLimit; loadJourneys(); };
+    }
+  }
+
   function boot() {
     $('#clock').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     state.clockTimer = setInterval(tickTimer, 1000);
@@ -633,8 +780,9 @@
     $('#btn-test-push').onclick = async function () {
       try {
         var r = await api('/api/admin/tracker/test-push', { method: 'POST', body: {} });
-        if (r.total === 0) toast('No device is subscribed yet — enable alerts on this device first.');
-        else toast('Test sent to ' + r.sent + ' of ' + r.total + ' device(s).');
+        if (r.total === 0) toast('No device is subscribed yet — enable alerts on this device first.', true);
+        else toast('Push service accepted the alert: ' + r.sent + ' of ' + r.total + ' device(s) at ' + shortTime(r.attempted_at) + '.');
+        refreshDelivery();
       } catch (e) { toast(e.message || 'Test alert failed.', true); }
     };
     $('#btn-export').onclick = function () { location.href = '/api/admin/tracker/export.csv?days=30'; };
@@ -670,22 +818,55 @@
     });
     $('#visitors').addEventListener('click', function (e) {
       var card = e.target.closest('.vcard');
-      if (card) openSession(card.getAttribute('data-sid'));
+      if (card) openSession(card.getAttribute('data-sid'), state.journeyHours);
     });
+    var jbox = $('#journeys');
+    if (jbox) jbox.addEventListener('click', function (e) {
+      var row = e.target.closest('.jrow');
+      if (row) openSession(row.getAttribute('data-sid'), state.journeyHours);
+    });
+    document.querySelectorAll('#range-seg button').forEach(function (b) {
+      b.onclick = function () {
+        state.journeyHours = Number(b.getAttribute('data-hours')) || 24;
+        state.journeyOffset = 0;
+        document.querySelectorAll('#range-seg button').forEach(function (x) { x.classList.toggle('on', x === b); });
+        loadJourneys();
+      };
+    });
+    var js = $('#journey-search');
+    if (js) {
+      var jt = null;
+      js.addEventListener('input', function () {
+        state.journeyQ = this.value.trim();
+        state.journeyOffset = 0;
+        clearTimeout(jt);
+        jt = setTimeout(loadJourneys, 250);
+      });
+    }
     $('#d-close').onclick = closeDrawer;
     $('#veil').onclick = closeDrawer;
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
     document.addEventListener('visibilitychange', schedule);
 
     refreshDeviceState();
+    refreshDelivery();
     navigator.serviceWorker && navigator.serviceWorker.addEventListener('message', refreshDeviceState);
 
-    var deep = new URLSearchParams(location.search).get('session');
+    var params = new URLSearchParams(location.search);
+    var deep = params.get('session');
+    var deepHours = Number(params.get('hours')) || 0;
+    if (deepHours) {
+      state.journeyHours = deepHours;
+      document.querySelectorAll('#range-seg button').forEach(function (x) {
+        x.classList.toggle('on', Number(x.getAttribute('data-hours')) === deepHours);
+      });
+    }
     loadOverview().then(function () {
       updatePolicy(state.settings);
       pollLive();
+      loadJourneys();
       schedule();
-      if (deep) openSession(deep);
+      if (deep) openSession(deep, deepHours || state.journeyHours);
     });
   }
 

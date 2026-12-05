@@ -9665,7 +9665,7 @@ async function trackerIngest(request, env, settings) {
           tag: "trk-" + sid,
           kind: "tracker",
         }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
-        if (env.CACHE) await env.CACHE.put("trk:lastpush", JSON.stringify({ at: new Date().toISOString(), sid, body, result: pushRes }), { expirationTtl: 3600 }).catch(() => {});
+        await trkRecordPush(env, body, pushRes);
       }
     } catch (_) {
     }
@@ -9710,6 +9710,107 @@ async function trackerPublicRoutes(ctx) {
   return null;
 }
 __name(trackerPublicRoutes, "trackerPublicRoutes");
+
+/* Records the last push attempt for the dashboard's "delivery check" line. */
+async function trkRecordPush(env, body, result) {
+  if (!env.CACHE) return;
+  const at = new Date().toISOString();
+  try {
+    await env.CACHE.put("trk:lastpush", JSON.stringify({
+      at,
+      attempted_at: at,
+      body: String(body || "").slice(0, 200),
+      sent: Number(result && result.sent) || 0,
+      total: Number(result && result.total) || 0,
+      error: (result && (result.error || result.skipped)) || null,
+    }), { expirationTtl: 86400 });
+  } catch (_) {
+  }
+}
+__name(trkRecordPush, "trkRecordPush");
+
+/* Builds the page-by-page journey from a session's ordered events. */
+function trkJourney(events, session) {
+  const CAP = 30 * 60 * 1000;
+  const pages = [];
+  let cur = null;
+  const close = (endTs) => {
+    if (!cur) return;
+    const end = Math.max(cur._t, Number(endTs) || cur._t);
+    cur.left_at = new Date(end).toISOString();
+    cur.duration_ms = Math.min(CAP, Math.max(0, end - cur._t));
+    delete cur._t;
+    pages.push(cur);
+    cur = null;
+  };
+  for (const e of (events || [])) {
+    const t = Date.parse(e.ts) || 0;
+    if (e.kind === "pageview" || e.kind === "route") {
+      close(t);
+      cur = {
+        path: e.path || "/",
+        title: e.title || null,
+        entered_at: e.ts,
+        left_at: null,
+        duration_ms: 0,
+        clicks: [],
+        scroll_max: 0,
+        forms: [],
+        event_count: 1,
+        _t: t,
+      };
+      continue;
+    }
+    if (!cur) {
+      cur = { path: e.path || "/", title: e.title || null, entered_at: e.ts, left_at: null, duration_ms: 0, clicks: [], scroll_max: 0, forms: [], event_count: 0, _t: t };
+    }
+    cur.event_count += 1;
+    if (e.kind === "click") {
+      cur.clicks.push({ label: String(e.label || "").slice(0, 80), ts: e.ts, x: e.x == null ? null : Number(e.x), y: e.y == null ? null : Number(e.y) });
+    } else if (e.kind === "scroll") {
+      const v = Number(e.value);
+      if (Number.isFinite(v)) cur.scroll_max = Math.max(cur.scroll_max, Math.min(100, v));
+    } else if (e.kind === "form") {
+      const l = String(e.label || "").slice(0, 60);
+      if (l && cur.forms.indexOf(l) === -1) cur.forms.push(l);
+    }
+  }
+  const lastTs = events && events.length ? (Date.parse(events[events.length - 1].ts) || 0) : 0;
+  close(lastTs || (cur && cur._t) || Date.now());
+
+  let clicks = 0;
+  let duration = 0;
+  let scrollMax = 0;
+  for (const p of pages) {
+    clicks += p.clicks.length;
+    duration += p.duration_ms;
+    scrollMax = Math.max(scrollMax, p.scroll_max);
+  }
+  const s = session || {};
+  return {
+    pages,
+    totals: {
+      pages: pages.length,
+      clicks,
+      duration_ms: duration,
+      scroll_max: scrollMax,
+      started_at: s.first_seen || (pages[0] && pages[0].entered_at) || null,
+      ended_at: s.last_seen || (pages.length ? pages[pages.length - 1].left_at : null),
+      country: s.country || null,
+      city: s.city || null,
+      device: s.device || null,
+      browser: s.browser || null,
+      os: s.os || null,
+      referrer: s.referrer || null,
+      entry_path: (pages[0] && pages[0].path) || s.entry_path || null,
+      exit_path: (pages.length && pages[pages.length - 1].path) || s.last_path || null,
+      visitor_id: s.visitor_id || null,
+      is_admin: Number(s.is_admin) || 0,
+      is_bot: Number(s.is_bot) || 0,
+    },
+  };
+}
+__name(trkJourney, "trkJourney");
 
 async function trackerAdminRoutes(ctx) {
   const { env, url, path, method, body, user, json, bad } = ctx;
@@ -9856,12 +9957,117 @@ async function trackerAdminRoutes(ctx) {
   if (path === "/api/admin/tracker/session" && method === "GET") {
     const sid = trkStr(url.searchParams.get("id"), 64);
     if (!sid) return bad("Session id is required.", 400);
+    const hoursParam = url.searchParams.get("hours");
+    const hours = hoursParam ? trkNum(hoursParam, 1, 720, 24) : 0;
     const session = await env.DB.prepare("SELECT * FROM tracker_sessions WHERE id = ?").bind(sid).first();
     if (!session) return bad("Session not found.", 404);
+    const since = hours ? iso(now - hours * 3600000) : null;
     const { results } = await env.DB.prepare(
-      "SELECT id, ts, kind, path, title, label, value, x, y FROM tracker_events WHERE session_id = ? ORDER BY id"
-    ).bind(sid).all().catch(() => ({ results: [] }));
-    return json({ ok: true, session, events: results || [] });
+      `SELECT id, ts, kind, path, title, label, value, x, y FROM tracker_events
+        WHERE session_id = ? ${since ? "AND ts >= ?" : ""} ORDER BY id`
+    ).bind(...(since ? [sid, since] : [sid])).all().catch(() => ({ results: [] }));
+    const events = results || [];
+    const journey = trkJourney(events, session);
+    return json({ ok: true, hours: hours || null, session, journey, timeline: events, events });
+  }
+
+  if (path === "/api/admin/tracker/visitors" && method === "GET") {
+    const hours = trkNum(url.searchParams.get("hours"), 1, 720, 24);
+    const aud = trkAudience(url.searchParams.get("audience"));
+    const limit = trkNum(url.searchParams.get("limit"), 1, 200, 100);
+    const offset = trkNum(url.searchParams.get("offset"), 0, 100000, 0);
+    const q = trkStr(url.searchParams.get("q"), 80).toLowerCase();
+    const since = iso(now - hours * 3600000);
+    const conds = ["last_seen >= ?"];
+    const binds = [since];
+    const audSql = trkAudienceSql(aud).replace(/^ AND /, "");
+    if (audSql) conds.push(audSql);
+    if (q) {
+      conds.push("(LOWER(last_path) LIKE ? OR LOWER(entry_path) LIKE ? OR LOWER(country) LIKE ? OR LOWER(city) LIKE ? OR LOWER(device) LIKE ? OR LOWER(browser) LIKE ?)");
+      const like = "%" + q + "%";
+      binds.push(like, like, like, like, like, like);
+    }
+    const where = "WHERE " + conds.join(" AND ");
+    const tot = await env.DB.prepare(`SELECT COUNT(*) AS n FROM tracker_sessions ${where}`).bind(...binds).first().catch(() => null);
+    const { results } = await env.DB.prepare(
+      `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title,
+              country, city, device, browser, os, pageviews, event_count, duration_ms, is_admin, is_bot
+         FROM tracker_sessions ${where} ORDER BY last_seen DESC LIMIT ? OFFSET ?`
+    ).bind(...binds, limit, offset).all().catch(() => ({ results: [] }));
+    const rows = results || [];
+    const ids = rows.map((r) => r.id);
+    const byId = {};
+    if (ids.length) {
+      const ph = ids.map(() => "?").join(",");
+      const ev = await env.DB.prepare(
+        `SELECT id, session_id, ts, kind, path, title, label, value FROM tracker_events
+          WHERE session_id IN (${ph}) ORDER BY id LIMIT 5000`
+      ).bind(...ids).all().catch(() => ({ results: [] }));
+      for (const e of ev.results || []) (byId[e.session_id] = byId[e.session_id] || []).push(e);
+    }
+    const visitors = rows.map((r) => {
+      const evs = byId[r.id] || [];
+      const preview = [];
+      let clicks = 0;
+      let exitPath = r.last_path || null;
+      let lastAction = null;
+      for (const e of evs) {
+        if (e.kind === "pageview" || e.kind === "route") {
+          const p = e.path || "/";
+          if (preview[preview.length - 1] !== p && preview.length < 6) preview.push(p);
+          exitPath = p;
+        }
+        if (e.kind === "click") clicks += 1;
+        if (e.kind !== "beat") {
+          if (e.kind === "click") lastAction = "clicked: " + (e.label || e.path || "");
+          else if (e.kind === "scroll") lastAction = "scrolled " + (e.value || "") + "%";
+          else if (e.kind === "form") lastAction = "focused: " + (e.label || "field");
+          else if (e.kind === "pageview" || e.kind === "route") lastAction = "viewed " + (e.path || "/");
+          else if (e.kind === "leave") lastAction = "left the page";
+        }
+      }
+      return {
+        id: r.id,
+        visitor_id: r.visitor_id,
+        first_seen: r.first_seen,
+        last_seen: r.last_seen,
+        duration_ms: Number(r.duration_ms) || 0,
+        pageviews: Number(r.pageviews) || 0,
+        clicks,
+        entry_path: r.entry_path,
+        exit_path: exitPath,
+        country: r.country,
+        city: r.city,
+        device: r.device,
+        browser: r.browser,
+        os: r.os,
+        last_path: r.last_path,
+        last_title: r.last_title,
+        last_action: lastAction,
+        path_preview: preview,
+        is_admin: Number(r.is_admin) || 0,
+        is_bot: Number(r.is_bot) || 0,
+      };
+    });
+    return json({ ok: true, hours, audience: aud, total: Number(tot && tot.n) || 0, limit, offset, visitors });
+  }
+
+  if (path === "/api/admin/tracker/push-status" && method === "GET") {
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM push_subscriptions s JOIN users u ON u.id = s.user_id WHERE u.role = 'admin'"
+    ).first().catch(() => null);
+    let last = null;
+    try { last = env.CACHE ? await env.CACHE.get("trk:lastpush") : null; } catch (_) {}
+    let parsed = null;
+    try { parsed = last ? JSON.parse(last) : null; } catch (_) {}
+    return json({
+      ok: true,
+      devices: Number(row && row.n) || 0,
+      vapid: !!vapidFromEnv(env),
+      last_attempt_at: (parsed && (parsed.attempted_at || parsed.at)) || null,
+      last_result: parsed ? { sent: Number(parsed.sent) || 0, total: Number(parsed.total) || 0 } : null,
+      last_body: (parsed && parsed.body) || null,
+    });
   }
 
   if (path === "/api/admin/tracker/settings" && method === "POST") {
@@ -9886,14 +10092,23 @@ async function trackerAdminRoutes(ctx) {
   }
 
   if (path === "/api/admin/tracker/test-push" && method === "POST") {
+    const stamp = new Date().toISOString();
+    const pushBody = "Device alerts are working · " + stamp;
     const r = await pushToAdmins(env, {
-      title: "Assetpulse tracker test",
-      body: "Push alerts are working — you will get a ping when a new visitor arrives.",
+      title: "Assetpulse test alert",
+      body: pushBody,
       url: "/admin/tracker",
       tag: "trk-test",
       kind: "tracker",
     }, 0).catch(() => ({ sent: 0, total: 0, error: "push_failed" }));
-    return json({ ok: !!r && (r.sent > 0 || r.total > 0), sent: Number(r && r.sent) || 0, total: Number(r && r.total) || 0, detail: (r && r.error) || (r && r.skipped) || null });
+    await trkRecordPush(env, pushBody, r);
+    return json({
+      ok: !!r && (r.sent > 0 || r.total > 0),
+      sent: Number(r && r.sent) || 0,
+      total: Number(r && r.total) || 0,
+      attempted_at: stamp,
+      detail: (r && r.error) || (r && r.skipped) || null,
+    });
   }
 
   if (path === "/api/admin/tracker/clear" && method === "POST") {
@@ -22674,6 +22889,39 @@ async function api(request, env, url) {
        ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id,
          p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`
     ).bind(user2.id, endpoint2, p256dh, authKey, norm(request.headers.get("user-agent"), 200)).run();
+    /* Immediate end-to-end proof for the freshly subscribed device: one
+       confirmation push, only when the tracker alerts are on, at most once a
+       day per user. Fire-and-forget — it can never fail the subscribe call. */
+    try {
+      const ua = norm(request.headers.get("user-agent"), 200);
+      const p = (async () => {
+        const st5 = await trackerSettings(env).catch(() => null);
+        if (!st5 || !st5.alerts || !st5.enabled) return;
+        if (env.CACHE) {
+          const key = "trk:welcomepush:" + user2.id;
+          const seen = await env.CACHE.get(key).catch(() => null);
+          if (seen) return;
+          await env.CACHE.put(key, new Date().toISOString(), { expirationTtl: 86400 }).catch(() => {});
+        }
+        const meta = trkUa(ua);
+        const vapid2 = vapidFromEnv(env);
+        if (!vapid2) return;
+        const res = await sendWebPush(
+          { endpoint: endpoint2, keys: { p256dh, auth: authKey } },
+          {
+            title: "Alerts enabled on this device",
+            body: "You will get a ping for new visitors — " + meta.browser + " on " + meta.os,
+            url: "/admin/tracker",
+            tag: "trk-welcome",
+            kind: "tracker",
+          },
+          vapid2
+        ).catch(() => ({ ok: false }));
+        await trkRecordPush(env, "Alerts enabled on this device · " + meta.browser + " on " + meta.os, { sent: res && res.ok ? 1 : 0, total: 1 });
+      })().catch(() => {});
+      if (env.__ctx && typeof env.__ctx.waitUntil === "function") env.__ctx.waitUntil(p);
+    } catch (_) {
+    }
     return json3({ ok: true, message: "Push notifications enabled on this device." });
   }
   if (path === "/api/push/unsubscribe" && method === "POST") {
