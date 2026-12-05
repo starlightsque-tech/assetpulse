@@ -6,11 +6,11 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.05-1004` |
-| Published at | `2026-12-05 10:04 UTC` |
+| Version | `2026.12.05-1023` |
+| Published at | `2026-12-05 10:23 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `bd02a62d87231e463cd8ed03ea99a94c9729056b` |
+| Build commit | `dba4a0fcbcd5f3d0432e0bd1123015476823abf4` |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
