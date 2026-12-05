@@ -55,6 +55,22 @@
   .banner{border:1px solid rgba(240,180,41,.35);background:rgba(240,180,41,.08);color:#fcd97a;border-radius:10px;padding:9px 12px;font-size:12px;margin-bottom:12px;display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
   .banner.err{border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08);color:#fecaca}
 
+  .alert-card{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:linear-gradient(180deg,#17212e,#141a23);border:1px solid #243347;border-radius:var(--radius);padding:12px 14px;margin-bottom:12px}
+  .alert-card.on{border-color:rgba(16,185,129,.45);background:linear-gradient(180deg,#12251f,#131c22)}
+  .alert-ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:18px;background:rgba(59,130,246,.14);border:1px solid rgba(59,130,246,.25);flex:none}
+  .alert-card.on .alert-ico{background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.35)}
+  .alert-txt{flex:1;min-width:180px}
+  .alert-title{font-size:13px;font-weight:700}
+  .alert-title .ok{color:#6ee7b7}
+  .alert-title .off{color:#fcd34d}
+  .alert-meta{font-size:10.5px;color:var(--muted);margin-top:2px}
+  .alert-actions{display:flex;gap:6px;flex-wrap:wrap}
+  .saved{color:#6ee7b7;font-size:10.5px}
+  .switch{width:42px;height:24px;border-radius:99px;background:#2a3441;border:1px solid #33404f;position:relative;padding:0;flex:none;cursor:pointer;transition:background .18s}
+  .switch span{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:99px;background:#8b97a9;transition:transform .18s,background .18s}
+  .switch.on{background:#0f7a55;border-color:#12a06f}
+  .switch.on span{transform:translateX(18px);background:#eafff6}
+
   .stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
   @media(min-width:700px){.stats{grid-template-columns:repeat(5,minmax(0,1fr))}}
   .stat{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:var(--radius);padding:11px 12px;position:relative;overflow:hidden}
@@ -172,8 +188,6 @@
     <div class="actions">
       <a class="btn btn-ghost" href="/admin" id="back-admin">Admin console</a>
       <button class="btn btn-green" id="btn-install">Install tracker</button>
-      <button class="btn" id="btn-alerts-device">Enable alerts on this device</button>
-      <button class="btn" id="btn-test-push">Send test alert</button>
       <button class="btn" id="btn-export">Export CSV</button>
       <button class="btn btn-danger" id="btn-clear">Clear data</button>
       <button class="btn" id="btn-pause" title="Pause live updates">Pause</button>
@@ -184,6 +198,19 @@
     <span id="banner-text"></span>
     <a class="btn btn-ghost" href="/login?next=/admin/tracker" id="banner-link">Sign in</a>
   </div>
+
+  <section class="alert-card" id="alert-card">
+    <div class="alert-ico" id="alert-ico">🔔</div>
+    <div class="alert-txt">
+      <div class="alert-title">Alerts on this device: <span id="device-state">Checking…</span></div>
+      <div class="alert-meta" id="device-hint">Get a push notification the moment a brand-new visitor lands on Assetpulse.</div>
+      <div class="alert-meta" id="alert-policy">—</div>
+    </div>
+    <div class="alert-actions">
+      <button class="btn btn-primary" id="btn-device-alerts">Enable alerts on this device</button>
+      <button class="btn" id="btn-test-push">Send test alert</button>
+    </div>
+  </section>
 
   <section class="stats" id="stats">
     <div class="stat live-now"><div class="cap">Live now</div><div class="val" id="s-live">—</div><div class="hint">active in 90s</div></div>
@@ -200,9 +227,10 @@
           <h2>Visitors on site</h2>
           <div class="tools">
             <div class="seg" id="filter-seg">
-              <button data-filter="all" class="on">All</button>
-              <button data-filter="humans">Humans</button>
-              <button data-filter="noadmin">No admin</button>
+              <button data-filter="humans" class="on">Humans</button>
+              <button data-filter="all">All</button>
+              <button data-filter="admin">Admin</button>
+              <button data-filter="bots">Bots</button>
             </div>
             <input class="search" id="search" placeholder="Search path or country" autocomplete="off">
           </div>
@@ -255,6 +283,6 @@
 </aside>
 <div class="toast" id="toast"></div>
 
-<script src="/assets/admin-tracker.js?v=1" defer></script>
+<script src="/assets/admin-tracker.js?v=2" defer></script>
 </body>
 </html>

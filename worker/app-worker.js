@@ -9266,6 +9266,7 @@ var accent = /* @__PURE__ */ __name((label) => `<p style="font-size:11px;letter-
 var TRK_KINDS = ["pageview", "route", "click", "scroll", "form", "beat", "leave"];
 var TRK_BOT_RE = /(bot|crawler|spider|headless|curl|wget|python|monitor|preview|facebookexternalhit|slurp|bingpreview|lighthouse)/i;
 var trkSchemaReady = false;
+var trkMigrated = false;
 
 function trkStr(v, max) {
   return String(v == null ? "" : v).replace(/[\u0000-\u001f]/g, " ").trim().slice(0, max);
@@ -9285,9 +9286,9 @@ async function ensureTrackerSchema(env) {
     env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS tracker_settings (
          id INTEGER PRIMARY KEY CHECK(id=1),
-         enabled INTEGER DEFAULT 0,
+         enabled INTEGER DEFAULT 1,
          alerts INTEGER DEFAULT 1,
-         alert_cooldown_seconds INTEGER DEFAULT 60,
+         alert_cooldown_seconds INTEGER DEFAULT 300,
          retention_days INTEGER DEFAULT 30,
          installed_at TEXT,
          installed_by TEXT,
@@ -9344,12 +9345,49 @@ async function ensureTrackerSchema(env) {
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_events_id ON tracker_events(id)"),
     env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_trk_events_ts ON tracker_events(ts)"),
     env.DB.prepare(
-      "INSERT OR IGNORE INTO tracker_settings (id, enabled, alerts, alert_cooldown_seconds, retention_days) VALUES (1, 0, 1, 60, 30)"
+      "INSERT OR IGNORE INTO tracker_settings (id, enabled, alerts, alert_cooldown_seconds, retention_days) VALUES (1, 1, 1, 300, 30)"
     ),
   ]);
   trkSchemaReady = true;
+  if (!trkMigrated) await trkMigrateSettings(env).catch(() => {});
 }
 __name(ensureTrackerSchema, "ensureTrackerSchema");
+
+/* One-time settings migration (2026-12-05): raise the alert cooldown to five
+   minutes and pin 30-day retention. Guarded by a KV marker so an admin's own
+   later edits are never overwritten again. */
+async function trkMigrateSettings(env) {
+  let done = false;
+  try {
+    if (env.CACHE) done = !!(await env.CACHE.get("trk:settings-v2"));
+  } catch (_) {
+  }
+  if (done) {
+    trkMigrated = true;
+    return;
+  }
+  const nowIso = new Date().toISOString();
+  const row = await env.DB.prepare(
+    "SELECT alert_cooldown_seconds, retention_days FROM tracker_settings WHERE id = 1"
+  ).first().catch(() => null);
+  if (!row) {
+    await env.DB.prepare(
+      `INSERT INTO tracker_settings (id, enabled, alerts, alert_cooldown_seconds, retention_days, installed_at, installed_by, updated_at)
+       VALUES (1, 1, 1, 300, 30, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
+    ).bind(nowIso, "admin-panel", nowIso).run();
+  } else if (Number(row.alert_cooldown_seconds) === 60) {
+    /* untouched pre-2026-12-05 defaults — move them to the new policy once */
+    await env.DB.prepare(
+      "UPDATE tracker_settings SET alert_cooldown_seconds = 300, retention_days = 30, alerts = 1, updated_at = ? WHERE id = 1"
+    ).bind(nowIso).run();
+  }
+  try {
+    if (env.CACHE) await env.CACHE.put("trk:settings-v2", nowIso);
+  } catch (_) {
+  }
+  trkMigrated = true;
+}
+__name(trkMigrateSettings, "trkMigrateSettings");
 
 async function trackerSettings(env) {
   await ensureTrackerSchema(env);
@@ -9436,6 +9474,22 @@ async function trkIsAdminCookie(request, env) {
   }
 }
 __name(trkIsAdminCookie, "trkIsAdminCookie");
+
+function trkAudience(raw) {
+  const a = trkStr(raw, 12).toLowerCase();
+  return a === "all" || a === "admin" || a === "bots" || a === "humans" ? a : "humans";
+}
+__name(trkAudience, "trkAudience");
+
+/* SQL fragment for the audience filter; `p` is the table alias prefix ("s."). */
+function trkAudienceSql(aud, p) {
+  const pre = p || "";
+  if (aud === "all") return "";
+  if (aud === "admin") return ` AND COALESCE(${pre}is_admin,0) = 1`;
+  if (aud === "bots") return ` AND COALESCE(${pre}is_bot,0) = 1`;
+  return ` AND COALESCE(${pre}is_bot,0) = 0 AND COALESCE(${pre}is_admin,0) = 0`;
+}
+__name(trkAudienceSql, "trkAudienceSql");
 
 async function trkCleanup(env, settings) {
   const days = Number(settings && settings.retention_days) || 30;
@@ -9587,19 +9641,20 @@ async function trackerIngest(request, env, settings) {
   } catch (_) {
   }
 
-  /* ---- alert the admins about a genuinely new visitor (best effort) ---- */
+  /* ---- alert the admins about a genuinely NEW visitor (first-ever visitor id).
+     One alert per cooldown window (default 5 min); never for bots or admins. */
   if (settings.alerts && isNewSession && !isBot && !isAdmin && pageviews > 0) {
     try {
       const seenBefore = await env.DB.prepare(
         "SELECT 1 AS n FROM tracker_sessions WHERE visitor_id = ? AND id != ? LIMIT 1"
       ).bind(vid, sid).first().catch(() => null);
       let allowed = !seenBefore;
-      if (!allowed && env.CACHE) {
+      if (allowed && env.CACHE) {
         const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
-        allowed = !cooled;
+        if (cooled) allowed = false;
       }
       if (allowed) {
-        const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 60);
+        const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 300);
         if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
         const where = [city, country].filter(Boolean).join(", ");
         const body = `${trkFlag(country)} ${where || "Unknown location"} · ${meta.browser} on ${meta.device} · ${lastPath || entryPath || "/"}`;
@@ -9669,7 +9724,7 @@ async function trackerAdminRoutes(ctx) {
     const since = iso(now - hours * 3600000);
     const liveSince = iso(now - 90000);
     const [live, agg, pages, countries, devices, browsers, refs, hourly, recent] = await Promise.all([
-      env.DB.prepare("SELECT COUNT(*) AS n FROM tracker_sessions WHERE last_seen >= ? AND is_bot = 0").bind(liveSince).first().catch(() => null),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM tracker_sessions WHERE last_seen >= ? AND is_bot = 0 AND is_admin = 0").bind(liveSince).first().catch(() => null),
       env.DB.prepare(
         `SELECT COUNT(DISTINCT visitor_id) AS visitors, COUNT(*) AS sessions,
                 COALESCE(SUM(pageviews),0) AS pageviews,
@@ -9743,13 +9798,15 @@ async function trackerAdminRoutes(ctx) {
   if (path === "/api/admin/tracker/live" && method === "GET") {
     const win = trkNum(url.searchParams.get("window"), 60, 7200, 900);
     const after = trkNum(url.searchParams.get("after"), 0, 1e12, 0);
+    const aud = trkAudience(url.searchParams.get("audience"));
     const since = iso(now - win * 1000);
     const { results } = await env.DB.prepare(
       `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, referrer,
               country, region, city, device, browser, os, pageviews, event_count, duration_ms,
               is_admin, is_bot, language
          FROM tracker_sessions
-        WHERE last_seen >= ? OR (? > 0 AND id IN (SELECT session_id FROM tracker_events WHERE id > ?))
+        WHERE (last_seen >= ? OR (? > 0 AND id IN (SELECT session_id FROM tracker_events WHERE id > ?)))
+        ${trkAudienceSql(aud)}
         ORDER BY last_seen DESC LIMIT 80`
     ).bind(since, after, after).all().catch(() => ({ results: [] }));
     const sessions = results || [];
@@ -9771,6 +9828,7 @@ async function trackerAdminRoutes(ctx) {
       ok: true,
       now: new Date().toISOString(),
       window: win,
+      audience: aud,
       last_event_id: Number(maxEvent && maxEvent.id) || 0,
       sessions: sessions.map((s) => ({ ...s, trail: trails[s.id] || [] })),
     });
@@ -9779,14 +9837,20 @@ async function trackerAdminRoutes(ctx) {
   if (path === "/api/admin/tracker/events" && method === "GET") {
     const after = trkNum(url.searchParams.get("after"), 0, 1e12, 0);
     const limit = trkNum(url.searchParams.get("limit"), 1, 300, 100);
+    const aud = trkAudience(url.searchParams.get("audience"));
+    const cond = [];
+    if (after > 0) cond.push("e.id > ?");
+    const audSql = trkAudienceSql(aud, "s.").replace(/^ AND /, "");
+    if (audSql) cond.push(audSql);
+    const where = cond.length ? `WHERE ${cond.join(" AND ")}` : "";
     const { results } = await env.DB.prepare(
       `SELECT e.id, e.session_id, e.ts, e.kind, e.path, e.title, e.label, e.value,
               s.country, s.city, s.device, s.browser, s.is_admin, s.is_bot, s.visitor_id
          FROM tracker_events e LEFT JOIN tracker_sessions s ON s.id = e.session_id
-        ${after > 0 ? "WHERE e.id > ?" : ""}
+        ${where}
         ORDER BY e.id DESC LIMIT ?`
     ).bind(...(after > 0 ? [after, limit] : [limit])).all().catch(() => ({ results: [] }));
-    return json({ ok: true, events: results || [], after, limit });
+    return json({ ok: true, events: results || [], after, limit, audience: aud });
   }
 
   if (path === "/api/admin/tracker/session" && method === "GET") {
@@ -21294,6 +21358,24 @@ async function api(request, env, url) {
     try {
       const verifyRow = await env.DB.prepare("SELECT verify_token FROM users WHERE id = ?").bind(userId).first();
       if (verifyRow?.verify_token) verifyUrl = `${await siteUrl(env)}/verify?token=${verifyRow.verify_token}`;
+    } catch (_) {
+    }
+    /* Tell the admins a new account exists. Fire-and-forget: it never blocks or
+       fails sign-up, and it carries only the username and the email domain. */
+    try {
+      const domain = String(mail_).split("@")[1] || "unknown";
+      const alert = (async () => {
+        const st4 = await trackerSettings(env).catch(() => null);
+        if (!st4 || !st4.alerts || !st4.enabled) return;
+        await pushToAdmins(env, {
+          title: "New user registered",
+          body: `${uname} · ${domain}`,
+          url: "/admin?tab=users",
+          tag: "signup-" + (userId || uname),
+          kind: "tracker",
+        }, 0).catch(() => {});
+      })().catch(() => {});
+      if (env.__ctx && typeof env.__ctx.waitUntil === "function") env.__ctx.waitUntil(alert);
     } catch (_) {
     }
     return json3(

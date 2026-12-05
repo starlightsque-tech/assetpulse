@@ -9,7 +9,7 @@
     sessions: [],
     events: [],
     lastEventId: 0,
-    filter: 'all',
+    filter: 'humans',
     search: '',
     paused: false,
     hours: 24,
@@ -192,27 +192,69 @@
     $('#breakdown').innerHTML = html || '<div class="empty">No data yet</div>';
   }
 
+  var COOLDOWNS = [[60, '1 minute'], [300, '5 minutes'], [600, '10 minutes'], [900, '15 minutes'], [1800, '30 minutes']];
+  var RETENTIONS = [7, 14, 30, 60, 90, 180, 365];
+
+  function plainCooldown(sec) {
+    var secs = Number(sec) || 300;
+    for (var i = 0; i < COOLDOWNS.length; i++) if (COOLDOWNS[i][0] === secs) return COOLDOWNS[i][1];
+    if (secs % 60 === 0) return (secs / 60) + ' minutes';
+    return secs + ' seconds';
+  }
+  function policyText(s) {
+    if (!s) return '';
+    return 'Alert at most once every ' + plainCooldown(s.alert_cooldown_seconds) +
+      ' · Data kept ' + (Number(s.retention_days) || 30) + ' days';
+  }
+
   function renderSettings(s) {
     if (!s) { $('#settings').innerHTML = '<div class="empty">—</div>'; return; }
+    var cooldown = Number(s.alert_cooldown_seconds) || 300;
+    var retention = Number(s.retention_days) || 30;
+    var cOpts = COOLDOWNS.map(function (c) {
+      return '<option value="' + c[0] + '"' + (c[0] === cooldown ? ' selected' : '') + '>Every ' + c[1] + '</option>';
+    }).join('');
+    var rOpts = RETENTIONS.map(function (d) {
+      return '<option value="' + d + '"' + (d === retention ? ' selected' : '') + '>' + d + ' days</option>';
+    }).join('');
     $('#settings').innerHTML =
-      '<div class="kv"><span class="k">Tracker</span><span class="v">' + (s.enabled ? '<span class="pill act">enabled</span>' : '<span class="pill idle">disabled</span>') + '</span></div>' +
-      '<div class="kv"><span class="k">Push alerts</span><span class="v">' + (s.alerts ? 'on' : 'off') + '</span></div>' +
-      '<div class="kv"><span class="k">Alert cooldown</span><span class="v">' + (s.alert_cooldown_seconds || 60) + 's</span></div>' +
-      '<div class="kv"><span class="k">Retention</span><span class="v">' + (s.retention_days || 30) + ' days</span></div>' +
-      '<div class="kv"><span class="k">Installed</span><span class="v">' + esc(s.installed_at ? hhmm(s.installed_at) + ' · ' + (s.installed_by || '') : 'not installed') + '</span></div>' +
-      '<div style="display:flex;gap:6px;margin-top:9px;flex-wrap:wrap">' +
-      '<button class="btn" id="btn-toggle-alerts">' + (s.alerts ? 'Turn alerts off' : 'Turn alerts on') + '</button>' +
-      '<button class="btn" id="btn-retention">Retention ' + (s.retention_days || 30) + 'd</button>' +
-      '</div>';
-    var ab = $('#btn-toggle-alerts');
-    if (ab) ab.onclick = function () { return saveSettings({ alerts: !s.alerts }); };
-    var rb = $('#btn-retention');
-    if (rb) rb.onclick = function () {
-      var v = prompt('Keep visitor data for how many days? (1–365)', String(s.retention_days || 30));
-      if (!v) return;
-      var n = Math.round(Number(v));
-      if (!(n >= 1 && n <= 365)) return toast('Enter a number between 1 and 365.', true);
-      return saveSettings({ retention_days: n });
+      '<div class="kv"><span class="k">Tracker</span><span class="v">' +
+      (s.enabled ? '<span class="pill act">enabled</span>' : '<span class="pill idle">disabled</span>') + '</span></div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid #1b222c">' +
+      '<div><div style="font-size:12px;font-weight:600">Push alerts</div>' +
+      '<div class="tiny muted">New visitor &amp; new signup · never bots/admin</div></div>' +
+      '<button class="switch' + (s.alerts ? ' on' : '') + '" id="sw-alerts" role="switch" aria-checked="' + (s.alerts ? 'true' : 'false') + '"><span></span></button>' +
+      '</div>' +
+      '<label class="tiny muted" style="display:block;margin:9px 0 3px">Alert cooldown</label>' +
+      '<select class="search" id="sel-cooldown" style="max-width:none;width:100%">' + cOpts + '</select>' +
+      '<label class="tiny muted" style="display:block;margin:9px 0 3px">Keep visitor data</label>' +
+      '<select class="search" id="sel-retention" style="max-width:none;width:100%">' + rOpts + '</select>' +
+      '<div class="tiny" id="plain-summary" style="margin-top:9px;color:#93c5fd">' + esc(policyText(s)) + '</div>' +
+      '<button class="btn btn-primary" id="btn-save-settings" style="width:100%;margin-top:9px">Save settings</button>' +
+      '<div class="kv" style="margin-top:6px"><span class="k">Installed</span><span class="v">' +
+      esc(s.installed_at ? hhmm(s.installed_at) + ' · ' + (s.installed_by || '') : 'not installed') + '</span></div>';
+
+    var sw = $('#sw-alerts');
+    if (sw) sw.onclick = function () {
+      var on = !sw.classList.contains('on');
+      sw.classList.toggle('on', on);
+      sw.setAttribute('aria-checked', on ? 'true' : 'false');
+    };
+    var selC = $('#sel-cooldown');
+    var selR = $('#sel-retention');
+    function preview() {
+      $('#plain-summary').textContent = 'Alert at most once every ' + plainCooldown(selC.value) +
+        ' · Data kept ' + selR.value + ' days';
+    }
+    if (selC) selC.onchange = preview;
+    if (selR) selR.onchange = preview;
+    var sb = $('#btn-save-settings');
+    if (sb) sb.onclick = function () {
+      return saveSettings({
+        alerts: !!sw.classList.contains('on'),
+        alert_cooldown_seconds: Number(selC.value),
+        retention_days: Number(selR.value),
+      });
     };
   }
 
@@ -221,18 +263,31 @@
       var d = await api('/api/admin/tracker/settings', { method: 'POST', body: patch });
       state.settings = d.settings;
       renderSettings(d.settings);
+      updatePolicy(d.settings);
       $('#state-label').textContent = d.settings.enabled ? 'tracker installed' : 'tracker paused';
       $('#btn-install').textContent = d.settings.enabled ? 'Uninstall tracker' : 'Install tracker';
       $('#live-dot').classList.toggle('off', !d.settings.enabled);
-      toast('Tracker settings saved.');
+      toast('Settings saved — ' + plainCooldown(d.settings.alert_cooldown_seconds) + ' cooldown, ' +
+        (d.settings.retention_days || 30) + ' day retention.');
       loadOverview();
     } catch (e) { toast(e.message || 'Could not save settings.', true); }
   }
 
+  function updatePolicy(s) {
+    var el = $('#alert-policy');
+    if (el && s) el.textContent = policyText(s);
+  }
+
   /* ------------------------------------------------------------ live */
+  function inAudience(s, aud) {
+    if (aud === 'humans') return !Number(s.is_bot) && !Number(s.is_admin);
+    if (aud === 'admin') return !!Number(s.is_admin);
+    if (aud === 'bots') return !!Number(s.is_bot);
+    return true;
+  }
+
   function matches(s) {
-    if (state.filter === 'humans' && Number(s.is_bot)) return false;
-    if (state.filter === 'noadmin' && (Number(s.is_bot) || Number(s.is_admin))) return false;
+    if (!inAudience(s, state.filter)) return false;
     if (state.search) {
       var q = state.search.toLowerCase();
       var hay = [s.last_path, s.entry_path, s.country, s.city, s.device, s.browser].join(' ').toLowerCase();
@@ -319,10 +374,13 @@
   async function pollLive() {
     if (!state.authed || state.paused) return;
     try {
-      var live = await api('/api/admin/tracker/live?window=900&after=' + state.lastEventId);
+      var q = 'audience=' + encodeURIComponent(state.filter) + '&window=900&after=' + state.lastEventId;
+      var live = await api('/api/admin/tracker/live?' + q);
       state.sessions = live.sessions || [];
       renderVisitors();
-      var ev = await api('/api/admin/tracker/events' + (state.lastEventId ? '?after=' + state.lastEventId + '&limit=120' : '?limit=80'));
+      var eq = 'audience=' + encodeURIComponent(state.filter) + '&limit=' + (state.lastEventId ? 120 : 80) +
+        (state.lastEventId ? '&after=' + state.lastEventId : '');
+      var ev = await api('/api/admin/tracker/events?' + eq);
       var incoming = ev.events || [];
       if (incoming.length) {
         var maxId = state.lastEventId;
@@ -420,31 +478,120 @@
     return out;
   }
 
-  async function enableDeviceAlerts() {
-    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
-      return toast('This browser does not support Web Push. On iPhone, add Assetpulse to the Home Screen first.', true);
+  function pushSupported() {
+    return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  }
+
+  async function currentSubscription() {
+    try {
+      var reg = await navigator.serviceWorker.getRegistration('/');
+      if (!reg) return null;
+      return await reg.pushManager.getSubscription();
+    } catch (_) { return null; }
+  }
+
+  function iosHint() {
+    return 'On iPhone/iPad: iOS 16.4+, tap Share → Add to Home Screen, open Assetpulse from that icon, then enable alerts.';
+  }
+
+  async function refreshDeviceState() {
+    var stateEl = $('#device-state');
+    var btn = $('#btn-device-alerts');
+    var card = $('#alert-card');
+    var hint = $('#device-hint');
+    if (!stateEl || !btn) return;
+    if (!pushSupported()) {
+      stateEl.innerHTML = '<span class="off">not supported</span>';
+      btn.disabled = true;
+      btn.textContent = 'Alerts not supported in this browser';
+      if (hint) hint.textContent = 'This browser cannot receive Web Push. ' + iosHint();
+      return;
     }
-    var btn = $('#btn-alerts-device');
+    if (Notification.permission === 'denied') {
+      stateEl.innerHTML = '<span class="off">blocked</span>';
+      btn.disabled = false;
+      btn.textContent = 'Alerts are blocked — how to fix';
+      if (hint) hint.textContent = 'Notifications are blocked for this site. Open this site’s settings in your browser → Notifications → Allow, then reload. ' + iosHint();
+      return;
+    }
+    var sub = await currentSubscription();
+    btn.disabled = false;
+    if (sub) {
+      card.classList.add('on');
+      stateEl.innerHTML = '<span class="ok">On</span>';
+      btn.textContent = 'Turn off alerts on this device';
+      btn.className = 'btn btn-green';
+      if (hint) hint.textContent = 'This device will buzz when a brand-new visitor arrives or someone signs up.';
+    } else {
+      card.classList.remove('on');
+      stateEl.innerHTML = '<span class="off">Off</span>';
+      btn.textContent = 'Enable alerts on this device';
+      btn.className = 'btn btn-primary';
+      if (hint) hint.textContent = 'Get a push notification the moment a brand-new visitor lands on Assetpulse.';
+    }
+  }
+
+  async function enableDeviceAlerts() {
+    var btn = $('#btn-device-alerts');
+    if (!pushSupported()) {
+      toast('This browser cannot receive Web Push. ' + iosHint(), true);
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      toast('Notifications are blocked for this site — allow them in the browser settings. ' + iosHint(), true);
+      return;
+    }
     btn.disabled = true;
+    var label = btn.textContent;
     btn.innerHTML = '<span class="spin"></span> Enabling…';
     try {
       var perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
-      if (perm !== 'granted') { toast('Notifications were not allowed in this browser.', true); return; }
+      if (perm !== 'granted') {
+        toast('Notifications were not allowed. ' + iosHint(), true);
+        btn.textContent = label;
+        return;
+      }
       var reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       await navigator.serviceWorker.ready;
-      var cfg = await api('/api/push/key');
-      if (!cfg || !cfg.publicKey) throw new Error('Push is not configured on this deployment yet.');
+      var cfg = await api('/api/push/key').catch(function (e) { throw new Error(e.message || 'Push key unavailable'); });
+      if (!cfg || !cfg.enabled || !cfg.publicKey) {
+        throw new Error('Push is not configured on this deployment yet (no VAPID key). Ask the owner to set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY.');
+      }
       var sub = await reg.pushManager.getSubscription();
       if (!sub) {
         sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64Bytes(cfg.publicKey) });
       }
       await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
-      btn.textContent = 'Alerts enabled on this device';
-      btn.classList.add('btn-green');
-      toast('Device alerts enabled — you will be pinged when a new visitor arrives.');
+      await refreshDeviceState();
+      toast('Alerts enabled on this device — sending a test alert…');
+      try {
+        var r = await api('/api/admin/tracker/test-push', { method: 'POST', body: {} });
+        if (r.total === 0) toast('Saved, but the server has no subscription yet — try again in a moment.', true);
+        else toast('Alerts on. Test sent to ' + r.sent + ' of ' + r.total + ' device(s).');
+      } catch (_) { toast('Alerts enabled on this device.'); }
     } catch (e) {
       toast(e.message || 'Could not enable device alerts.', true);
-      btn.textContent = 'Enable alerts on this device';
+      btn.textContent = label;
+    } finally {
+      btn.disabled = false;
+      if (btn.textContent === label) refreshDeviceState();
+    }
+  }
+
+  async function disableDeviceAlerts() {
+    var btn = $('#btn-device-alerts');
+    btn.disabled = true;
+    try {
+      var sub = await currentSubscription();
+      var endpoint = sub && sub.endpoint;
+      if (sub) { try { await sub.unsubscribe(); } catch (_) {} }
+      if (endpoint) {
+        await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: endpoint } }).catch(function () {});
+      }
+      await refreshDeviceState();
+      toast('Alerts turned off on this device.');
+    } catch (e) {
+      toast(e.message || 'Could not turn alerts off.', true);
     } finally {
       btn.disabled = false;
     }
@@ -456,7 +603,12 @@
     document.querySelectorAll('#filter-seg button').forEach(function (b) {
       b.classList.toggle('on', b.getAttribute('data-filter') === f);
     });
+    state.sessions = [];
+    state.events = [];
+    state.lastEventId = 0;
     renderVisitors();
+    renderStream();
+    pollLive();
   }
 
   function schedule() {
@@ -473,7 +625,11 @@
       var on = !(state.settings && state.settings.enabled);
       return saveSettings({ enabled: on });
     };
-    $('#btn-alerts-device').onclick = enableDeviceAlerts;
+    $('#btn-device-alerts').onclick = async function () {
+      var sub = await currentSubscription();
+      if (sub) return disableDeviceAlerts();
+      return enableDeviceAlerts();
+    };
     $('#btn-test-push').onclick = async function () {
       try {
         var r = await api('/api/admin/tracker/test-push', { method: 'POST', body: {} });
@@ -521,8 +677,12 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
     document.addEventListener('visibilitychange', schedule);
 
+    refreshDeviceState();
+    navigator.serviceWorker && navigator.serviceWorker.addEventListener('message', refreshDeviceState);
+
     var deep = new URLSearchParams(location.search).get('session');
     loadOverview().then(function () {
+      updatePolicy(state.settings);
       pollLive();
       schedule();
       if (deep) openSession(deep);
