@@ -1,5 +1,5 @@
 /**
- * Assetpulse — support widget controller (Brevo chatbox + Support dock).
+ * Assetpulse — support widget controller (Chattiv chatbox + Support dock).
  *
  * Loaded by every page of the app (public pages, the investor account and the
  * admin console).
@@ -9,17 +9,17 @@
  * Two floating support controls exist in the app and only ONE of them is ever
  * shown at a time, in the same place (bottom-right):
  *
- *   1. the Brevo Conversations chatbox  (#brevo-conversations)
+ *   1. the Chattiv live-chat widget  (#chattiv-widget)
  *   2. the assetpulse Support dock pill (assets/support-dock.js)
  *
  * Which one is shown:
  *
- *   • Brevo ON  AND an operator online .... Brevo
- *   • otherwise .......................... Support dock
+ *   • live chat ON  AND an operator online .... Chattiv
+ *   • otherwise ............................. Support dock
  *
- * "Brevo ON" is the `livechat_visible` setting from Admin → Settings → Brevo
- * chatbox. The chatbox only takes the corner when the switch is ON *and* an
- * operator is live in the app; switching it off, or the operator leaving,
+ * "live chat ON" is the `livechat_visible` setting from Admin → Settings →
+ * Chattiv chatbox. Chattiv only takes the corner when the switch is ON *and*
+ * an operator is live in the app; switching it off, or the operator leaving,
  * puts the Support worker button back within a minute or so.
  *
  * WHEN IT IS SHOWN
@@ -29,22 +29,22 @@
  * chat (or presses any live-chat button in the app) it stays visible for the
  * rest of the visit.
  *
- * The widget id is the Brevo Conversations ID from
- * Admin → Settings → brevo_conversations_id. Every support control in the app
- * ([data-livechat], [data-support-chat], [data-livechat-drawer],
- * [data-open-chat], the support dock's "Connect with live chat" buttons, and
- * window.openSupportChat()) opens this chatbox.
+ * The Chattiv snippet itself is installed on every page
+ * (https://app.chattiv.com/widget.js, data-site 7moq6thmhsp1cq8wylxf). This
+ * controller only drives its visibility and its public API — it never loads a
+ * second copy of the widget.
  *
- * The widget is loaded once, from Brevo's own CDN. Calls made before the
- * script finishes booting are queued (the same queue shape Brevo's own
- * installation snippet uses) and replayed by the widget on load.
+ * Every support control in the app ([data-livechat], [data-support-chat],
+ * [data-livechat-drawer], [data-open-chat], the support dock's "Connect with
+ * live chat" buttons, and window.openSupportChat()) opens the Chattiv chat via
+ * its verified public API: window.Chattiv.open().
  */
 (function () {
   if (window.__apChatBooted) return;
   window.__apChatBooted = true;
 
-  var DEFAULT_ID = '6b037aaacaa060c8c308f13a';
-  var SCRIPT_SRC = 'https://conversations-widget.brevo.com/brevo-conversations.js';
+  var SITE_ID = '7moq6thmhsp1cq8wylxf';
+  var WIDGET_SRC = 'https://app.chattiv.com/widget.js';
 
   /* ---- the five-minute appearance cycle -------------------------------- */
   var CYCLE_MS = 5 * 60 * 1000;   // the button comes back once every 5 minutes
@@ -52,12 +52,9 @@
   var STATE_MS = 60 * 1000;       // how often availability is re-checked
   var STATE_IDLE_MS = 90 * 1000;  // ...and for signed-out visitors
 
-  var loading = false;
-  var loaded = false;
-
   var state = {
-    mode: 'brevo',      // 'brevo' | 'support'
-    brevoOn: false,     // Admin → Settings → Brevo chatbox (livechat_visible)
+    mode: 'chattiv',    // 'chattiv' | 'support'
+    liveOn: false,      // Admin → Settings → Chattiv chatbox (livechat_visible)
     adminOnline: false, // an operator is present in the app right now
     selfAdmin: false,   // the person looking at THIS page is an operator
     role: 'user',
@@ -75,7 +72,7 @@
       mode: state.mode,
       visible: show,
       admin: state.role === 'admin',
-      reason: !state.brevoOn ? 'off' : state.adminOnline ? 'online' : 'offline',
+      reason: !state.liveOn ? 'off' : state.adminOnline ? 'online' : 'offline',
     };
   }
   function emit() {
@@ -91,138 +88,118 @@
     state: function () { return current(); },
   };
 
-  /* --------------------------------------------------- Brevo boot plumbing */
-  /* Brevo's queue: before the widget loads this function collects commands in
-     .q; the widget drains that queue as soon as it boots. */
-  function installQueue() {
-    if (!window.BrevoConversations || typeof window.BrevoConversations !== 'function') {
-      window.BrevoConversations = function () {
-        (window.BrevoConversations.q = window.BrevoConversations.q || []).push(arguments);
-      };
-    }
-  }
-
-  function load(id) {
-    if (loading || loaded) return;
-    loading = true;
-    window.BrevoConversationsID = String(id || DEFAULT_ID);
-    /* bottom-right: the chatbox sits exactly where the Support dock pill used
-       to sit, because only one of the two is ever on screen. Force the
-       position even when another script has already created the setup object
-       (the support dock used to seed it with 'bl', which put Brevo on the
-       left while the Support pill sat on the right). */
-    window.BrevoConversationsSetup = window.BrevoConversationsSetup || {};
-    window.BrevoConversationsSetup.buttonPosition = 'br';
-    if (typeof window.BrevoConversationsSetup.onChatOpened !== 'function') {
-      window.BrevoConversationsSetup.onChatOpened = function () { markOpened(); };
-    }
-    installQueue();
+  /* --------------------------------------------------- Chattiv plumbing */
+  /* The snippet is in the page itself; this is only a guarded fallback for a
+     page where it was missed. Chattiv's loader has its own __chattivLoaded
+     guard, and we check for the existing element first, so no page can end up
+     with two widget instances. */
+  function ensureWidget() {
+    if (window.__chattivLoaded) return;
+    if (document.querySelector('script[data-site][src*="widget.js"]')) return;
     var s = document.createElement('script');
     s.async = true;
-    s.src = SCRIPT_SRC;
-    s.onload = function () {
-      loading = false;
-      loaded = true;
-      /* the widget may apply the account's dashboard position first; move it
-         back to the right corner the app uses */
-      try {
-        if (typeof window.BrevoConversations === 'function') {
-          window.BrevoConversations('setButtonPosition', 'br');
-        }
-      } catch (e) {}
-    };
-    s.onerror = function () { loading = false; };
+    s.src = WIDGET_SRC;
+    s.setAttribute('data-site', SITE_ID);
     (document.head || document.documentElement).appendChild(s);
   }
 
-  function markOpened() {
-    /* opening from any in-app live-chat button must also keep Brevo on the
-       right-hand side */
-    try {
-      if (typeof window.BrevoConversations === 'function') {
-        window.BrevoConversations('setButtonPosition', 'br');
+  /* The widget mounts a <div id="chattiv-widget"> host with an OPEN shadow
+     root. That is where the launcher and the panel live, so the launcher is
+     hidden/shown through a style element inside that shadow root (external CSS
+     cannot reach it). */
+  function widgetHost() {
+    return document.getElementById('chattiv-widget');
+  }
+
+  function shadow() {
+    var host = widgetHost();
+    return host && host.shadowRoot ? host.shadowRoot : null;
+  }
+
+  function applyChattivStyle() {
+    var root = shadow();
+    if (!root) return;
+    var show = (state.mode === 'chattiv' && (state.visible || state.opened)) || state.opened;
+    var css =
+      /* Chattiv's own config decides left/right; the app always uses the
+         bottom-right corner, so the position is forced here. */
+      '.root{left:auto!important;right:18px!important}' +
+      '.root.left{left:auto!important;right:18px!important}' +
+      (show ? '' : '.launch{display:none!important}') +
+      '@media (max-width:480px){.root.open{left:0!important;right:0!important}}';
+    var el = root.getElementById ? root.getElementById('ap-chattiv-style') : null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'ap-chattiv-style';
+      root.appendChild(el);
+    }
+    if (el.textContent !== css) el.textContent = css;
+  }
+
+  /* Chattiv re-renders the shadow root on some events; keep re-asserting the
+     position and the visibility of the launcher. */
+  function watchChattiv() {
+    applyChattivStyle();
+    var root = shadow();
+    if (!root || root.__apBound) return;
+    root.__apBound = true;
+    /* a click on the launcher (or anywhere in the panel) means the visitor is
+       in a conversation: keep the control up for the rest of the visit */
+    root.addEventListener('click', function () {
+      if (!state.opened) {
+        state.opened = true;
+        applyChattivStyle();
+        emit();
       }
-    } catch (e) {}
+    }, true);
+  }
+
+  function markOpened() {
     state.opened = true;
-    paintBrevo();
+    applyChattivStyle();
     emit();
   }
 
   /* ------------------------------------------------ public API */
   window.openSupportChat = function openSupportChat() {
-    installQueue();
     markOpened();
     try {
-      var B = window.BrevoConversations;
-      if (B && typeof B === 'function') {
-        B('show');
-        B('openChat', true);
+      if (window.Chattiv && typeof window.Chattiv.open === 'function') {
+        window.Chattiv.open();
         return true;
       }
-      if (B && typeof B.openChat === 'function') {
-        B.openChat();
+      /* Chattiv drains its queue (an array of API method names) as soon as the
+         widget boots. */
+      if (!window.Chattiv || Array.isArray(window.Chattiv)) {
+        window.Chattiv = window.Chattiv || [];
+        window.Chattiv.push('open');
         return true;
       }
     } catch (e) {}
+    /* last resort: press the widget's own launcher */
+    var root = shadow();
+    var btn = root && root.querySelector('.launch');
+    if (btn) {
+      try { btn.click(); return true; } catch (e) {}
+    }
     return false;
   };
 
-  /* ------------------------------------------- hiding / showing the chatbox */
-  function injectStyle() {
-    if (document.getElementById('ap-widget-visibility')) return;
-    var s = document.createElement('style');
-    s.id = 'ap-widget-visibility';
-    s.textContent =
-      '#brevo-conversations.ap-chatbox-hidden{display:none!important}' +
-      '#brevo-conversations.ap-chatbox-hidden iframe{display:none!important}' +
-      /* the chatbox always shares the Support pill's corner (bottom-right),
-         even when the Brevo dashboard has the widget set to the left */
-      '#brevo-conversations{left:auto!important;right:18px!important}';
-    (document.head || document.documentElement).appendChild(s);
-  }
-
-  var brevoWanted = false;
-
-  function paintBrevo() {
-    var boxes = document.querySelectorAll('#brevo-conversations');
-    if (!boxes.length) return;
-    var show = (state.mode === 'brevo' && state.visible) || state.opened;
-    brevoWanted = show;
-    Array.prototype.forEach.call(boxes, function (box) {
-      if (show) box.classList.remove('ap-chatbox-hidden');
-      else box.classList.add('ap-chatbox-hidden');
-    });
-  }
-
-  /* Brevo injects its wrapper (and may re-render it) after the script loads,
-     so the class is re-applied until the node exists and whenever it is
-     replaced. */
-  function watchBrevo() {
-    paintBrevo();
-    if (!document.getElementById('brevo-conversations')) return;
-    if (watchBrevo.done) return;
-    watchBrevo.done = true;
-    if (window.MutationObserver) {
-      var mo = new MutationObserver(function () { paintBrevo(); });
-      try { mo.observe(document.body, { childList: true, subtree: false }); } catch (e) {}
-    }
-  }
-
   /* ------------------------------------------------------ availability */
   function decide() {
-    /* The Brevo chatbox needs the admin switch ON and an operator online. An
-       operator with any page of the app open IS online by definition — that
-       self-confirmation is what stops the Support pill replacing Brevo on the
-       operator's own screen while /api/me and /api/public-settings are still a
-       heartbeat apart. */
-    if (state.brevoOn && (state.adminOnline || state.selfAdmin)) return 'brevo';
+    /* Chattiv needs the admin switch ON and an operator online. An operator
+       with any page of the app open IS online by definition — that
+       self-confirmation is what stops the Support pill replacing Chattiv on
+       the operator's own screen while /api/me and /api/public-settings are
+       still a heartbeat apart. */
+    if (state.liveOn && (state.adminOnline || state.selfAdmin)) return 'chattiv';
     return 'support';
   }
 
   function apply() {
     var next = decide();
     if (next !== state.mode) state.mode = next;
-    paintBrevo();
+    applyChattivStyle();
     emit();
   }
 
@@ -240,9 +217,9 @@
       })
       .then(function (d) {
         if (!d || typeof d !== 'object') return false;
-        if (typeof d.livechat_visible === 'boolean') state.brevoOn = d.livechat_visible;
+        if (typeof d.livechat_visible === 'boolean') state.liveOn = d.livechat_visible;
         /* a signed-in operator is online because this page is open: never let
-           a stale presence row hide the Brevo chatbox from them */
+           a stale presence row hide Chattiv from them */
         if (d.support && typeof d.support.online === 'boolean') state.adminOnline = d.support.online || state.selfAdmin;
         state.ready = true;
         return true;
@@ -252,7 +229,7 @@
 
   /* The operator's own browser keeps their presence alive: /api/me stamps the
      support_presence row, so an admin with any page of the app open counts as
-     online and the Brevo chatbox owns the corner for everybody. */
+     online and Chattiv owns the corner for everybody. */
   function readRole() {
     return fetch('/api/me', {
       headers: { accept: 'application/json' },
@@ -296,7 +273,7 @@
         /* the operator's own heartbeat and the presence read can land a beat
            apart; look again so the switch flips without a page waiting a full
            minute */
-        if (state.role === 'admin' && state.brevoOn && !state.adminOnline && lagRetries < 3) {
+        if (state.role === 'admin' && state.liveOn && !state.adminOnline && lagRetries < 3) {
           lagRetries += 1;
           retryTimer = setTimeout(function () {
             if (!document.hidden) refresh();
@@ -311,14 +288,14 @@
 
   function showNow() {
     state.visible = true;
-    paintBrevo();
+    applyChattivStyle();
     emit();
     clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
       /* an opened chat never hides — it stays until the visit ends */
       if (state.opened) return;
       state.visible = false;
-      paintBrevo();
+      applyChattivStyle();
       emit();
     }, SHOW_MS);
   }
@@ -334,33 +311,19 @@
     }, CYCLE_MS);
   }
 
-  /* ------------------------------------------------ resolve the widget id */
-  var started = false;
-  function start(id) {
-    if (started) return;
-    started = true;
-    load(id);
-  }
+  /* Chattiv's own "open on load" link (?chattiv=open) is a conversation: keep
+     the control up. */
+  if (/[?&]chattiv=open\b/.test(location.search)) state.opened = true;
 
-  injectStyle();
+  ensureWidget();
 
-  /* role first, so an operator never briefly sees the Brevo bubble */
+  /* role first, so an operator never briefly sees the Chattiv launcher before
+     the Support pill takes over (or the other way round) */
   readRole().then(function () {
     state.mode = decide();
     apply();
     return refresh();
   });
-
-  fetch('/api/public-config', { headers: { accept: 'application/json' } })
-    .then(function (r) { return r.json(); })
-    .then(function (cfg) {
-      var id = String((cfg && cfg.brevo && cfg.brevo.id) || '').trim();
-      start(id || DEFAULT_ID);
-    })
-    .catch(function () { start(DEFAULT_ID); });
-
-  /* never let a slow public-config call keep the chatbox off the page */
-  setTimeout(function () { start(DEFAULT_ID); }, 1500);
 
   /* keep the choice current: an operator going offline (or the admin flipping
      the switch) moves the app to the other button within a minute or so */
@@ -387,24 +350,24 @@
     if (!document.hidden) refresh();
   });
 
-  /* the admin panel calls this after flipping the Brevo switch, so the app
+  /* the admin panel calls this after flipping the Chattiv switch, so the app
      changes button the moment the switch is saved */
   window.APSupportRefresh = refresh;
 
-  /* the wrapper appears a moment after the script boots */
+  /* the widget mounts a moment after the page load, and may be replaced */
   var tries = 0;
   var boot = setInterval(function () {
     tries += 1;
-    watchBrevo();
-    if (document.getElementById('brevo-conversations') || tries > 40) clearInterval(boot);
+    watchChattiv();
+    if ((shadow() && tries > 4) || tries > 60) clearInterval(boot);
   }, 500);
 
-  /* Brevo re-renders its own wrapper on some events (resize, returning to the
-     tab). Re-assert the decision so a hidden chatbox can never pop back into
+  /* Chattiv re-renders its launcher on some events (resize, returning to the
+     tab). Re-assert the decision so a hidden launcher can never pop back into
      the corner while the Support pill owns it. */
   setInterval(function () {
     if (document.hidden) return;
-    paintBrevo();
+    applyChattivStyle();
   }, 4000);
 
   /* ------------------------------------------------ support buttons */
@@ -417,12 +380,6 @@
     ev.preventDefault();
     window.openSupportChat();
   });
-
-  /* a click straight on Brevo's own iframe keeps it up */
-  document.addEventListener('click', function (ev) {
-    var box = document.getElementById('brevo-conversations');
-    if (box && ev.target === box) markOpened();
-  }, true);
 
   /* if public-settings is unreachable, still give the visitor a button rather
      than leaving the corner empty */

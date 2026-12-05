@@ -451,7 +451,7 @@
     launch.onclick = function () { setOpen(true); };
     /* assets/chat.js may already know which control owns the corner — adopt its
        answer before the pill is ever painted, so it never flashes on screen
-       when the Brevo chatbox is the one that should be showing */
+       when the Chattiv chatbox is the one that should be showing */
     var vs = window.APSupportVisibility && window.APSupportVisibility.state
       ? window.APSupportVisibility.state() : null;
     if (vs) launcherAllowed = vs.mode === 'support' && vs.visible;
@@ -475,43 +475,14 @@
   }
 
   var liveChatWanted = false;
-  var BREVO_ID = '6b037aaacaa060c8c308f13a';
 
-  /* chat.js boots Brevo on every page. This is only a fallback for the rare
-     case where it has not run yet (or failed): load Brevo's own widget code
-     and open the chatbox when it is ready. */
-  function ensureBrevo() {
-    return new Promise(function (resolve) {
-      if (typeof window.openSupportChat === 'function') return resolve();
-      var done = false;
-      var fin = function () { if (!done) { done = true; setTimeout(resolve, 600); } };
-      window.BrevoConversationsID = window.BrevoConversationsID || BREVO_ID;
-      window.BrevoConversationsSetup = window.BrevoConversationsSetup || {};
-      window.BrevoConversationsSetup.buttonPosition = 'br';
-      if (!window.BrevoConversations) {
-        window.BrevoConversations = function () {
-          (window.BrevoConversations.q = window.BrevoConversations.q || []).push(arguments);
-        };
-      }
-      var s = document.createElement('script');
-      s.async = true; s.charset = 'UTF-8';
-      s.src = 'https://conversations-widget.brevo.com/brevo-conversations.js';
-      s.onload = fin; s.onerror = fin;
-      document.head.appendChild(s);
-      setTimeout(fin, 3500);
-    });
-  }
-
+  /* chat.js owns the Chattiv widget on every page and exposes the one opener
+     every support control uses; the fallback is that same opener, defined by
+     app.js when chat.js itself could not run. */
   function openLiveChat() {
     liveChatWanted = true;
     setOpen(false);
-    if (typeof window.openSupportChat === 'function') {
-      window.openSupportChat();
-      return;
-    }
-    ensureBrevo().then(function () {
-      if (typeof window.openSupportChat === 'function') window.openSupportChat();
-    });
+    if (typeof window.openSupportChat === 'function') window.openSupportChat();
   }
 
   function answerOffer(accept) {
@@ -1288,7 +1259,7 @@
   }
 
   /* Only one support control is on screen at a time: assets/chat.js decides
-     whether this pill or the Brevo chatbox owns the bottom-right corner, and
+     whether this pill or the Chattiv chatbox owns the bottom-right corner, and
      when inside the five-minute appearance window either one is visible.
      launcherAllowed is that decision; state.open still overrides it. It starts
      false so the Support pill never flashes before the decision is known. */
@@ -1683,11 +1654,11 @@
       document.addEventListener('visibilitychange', function () {
         if (!document.hidden) load();
       });
-      /* assets/chat.js owns the choice between the Brevo chatbox and this pill */
+      /* assets/chat.js owns the choice between the Chattiv chatbox and this pill */
       if (window.APSupportVisibility && window.APSupportVisibility.subscribe) {
         window.APSupportVisibility.subscribe(function (d) {
           if (!d) return;
-          /* the operator follows the same rule as an investor: the Brevo
+          /* the operator follows the same rule as an investor: the Chattiv
              chatbox owns the corner while it is on and an operator is online,
              and the Support pill is hidden until one of those stops being true */
           launcherAllowed = d.mode === 'support' && d.visible;

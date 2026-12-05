@@ -541,8 +541,8 @@ VIEWS.dashboard = async () => {
 };
 
 function openChat() {
-  /* One routing path for every support control: hand off to the Brevo
-     chatbox booted by chat.js on every page. If chat.js has not installed yet
+  /* One routing path for every support control: hand off to the Chattiv
+     chatbox driven by chat.js on every page. If chat.js has not installed yet
      (or a CSP/network error blocked it), keep the investor in the in-app case
      chat so support is never a dead end. */
   if (typeof window.openSupportChat === 'function' && window.__apChatBooted) {
@@ -3540,7 +3540,7 @@ ADMIN_TABS.email = async (panel) => {
 };
 
 ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/admin/settings');
-  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'brevo_conversations_id', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'credibility_fee_pct', 'credibility_fee_min', 'unfreeze_fee_pct', 'unfreeze_fee_min', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
+  const editable = ['mail_from', 'mail_from_name', 'referral_pct', 'price_BTC', 'price_ETH', 'price_BNB', 'price_USDT', 'site_url', 'upgrade_fee_premium', 'upgrade_fee_supreme', 'upgrade_fee_unlimited', 'credibility_fee_pct', 'credibility_fee_min', 'unfreeze_fee_pct', 'unfreeze_fee_min', 'suggestion_reward', 'card_price_virtual', 'card_price_physical', 'loan_min', 'loan_max', 'app_store_url', 'app_store_name', 'app_apk_url', 'app_apk_name', 'app_apk_version', 'reversal_fee_pct', 'reversal_agent_url', 'pool_engine', 'pool_investor_pct', 'pool_reserve_pct', 'pool_ops_pct', 'cryptopanic_key', 'cryptocompare_key'];
   const get = (k) => settings.find((x) => x.key === k)?.value ?? '';
 
   /* ---- live support: which floating button the app shows, and when ---- */
@@ -3549,7 +3549,7 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
   liveCard.className = 'card p-4';
   liveCard.innerHTML = `<div class="flex items-start justify-between gap-3">
       <div>
-        <h2 class="display text-[13.5px] font-bold">Brevo chatbox</h2>
+        <h2 class="display text-[13.5px] font-bold">Chattiv chatbox</h2>
         <p class="mt-1 text-[11px] text-muted">The app shows one floating support button in the bottom-right corner, once every 5 minutes.</p>
       </div>
       <button type="button" role="switch" aria-checked="${liveOn}" data-live-toggle
@@ -3560,8 +3560,8 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
     </div>
     <div class="mt-3 rounded-lg bg-[#f7f9fc] p-3 text-[11px] leading-relaxed text-muted" data-live-help>
       ${liveOn
-        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Brevo chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.'}
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Chattiv chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Chattiv chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.'}
     </div>`;
   liveCard.querySelector('[data-live-toggle]').onclick = async (e) => {
     const btn = e.currentTarget;
@@ -3575,12 +3575,12 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
       btn.querySelector('span:first-child').style.background = next ? '#34d399' : '#c2cad6';
       btn.querySelector('[data-live-label]').textContent = next ? 'ON' : 'OFF';
       liveCard.querySelector('[data-live-help]').innerHTML = next
-        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Brevo chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
-        : '<b class="text-ink">Off</b> — the Brevo chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.';
+        ? '<b class="text-ink">On</b> — while an operator is online in the app only the Chattiv chatbox button shows (bottom-right, once every 5 minutes). The Support worker button stays hidden. If every operator goes offline, the Support worker button takes over automatically.'
+        : '<b class="text-ink">Off</b> — the Chattiv chatbox is hidden everywhere and the Support worker button is shown instead, once every 5 minutes.';
       /* re-read the choice on this page straight away, so the floating button
          changes without waiting for the next one-minute poll */
       if (window.APSupportRefresh) { try { window.APSupportRefresh(); } catch (e) {} }
-      toast(next ? 'Brevo chatbox turned ON — only the Brevo button will show while you are online.' : 'Brevo chatbox turned OFF — the Support worker button will show instead.');
+      toast(next ? 'Chattiv chatbox turned ON — only the Chattiv button will show while you are online.' : 'Chattiv chatbox turned OFF — the Support worker button will show instead.');
     } catch (err) { toast(err.message, 'err'); }
     finally { btn.disabled = false; }
   };
@@ -3593,14 +3593,12 @@ ADMIN_TABS.settings = async (panel) => {  const { settings } = await api('/api/a
         const cur = settings.find((s) => s.key === k)?.value ?? '';
         const label = k === 'cryptopanic_key' ? 'News API Key (CryptoPanic)'
           : k === 'cryptocompare_key' ? 'Backup News API Key (CryptoCompare)'
-          : k === 'brevo_conversations_id' ? 'Brevo Conversations ID'
           : k === 'credibility_fee_pct' ? 'Credibility upgrade fee (%)'
           : k === 'credibility_fee_min' ? 'Credibility upgrade minimum fee (USD)'
           : k === 'unfreeze_fee_pct' ? 'Withdrawal unfreeze fee (%)'
           : k === 'unfreeze_fee_min' ? 'Withdrawal unfreeze minimum fee (USD)'
           : k;
         const hint = k === 'cryptopanic_key' ? '<div class="mt-1 text-[10px] text-muted">Powers the LIVE CRYPTO NEWS list. Leave empty to use the free multi-source fallback.</div>'
-          : k === 'brevo_conversations_id' ? '<div class="mt-1 text-[10px] text-muted">The Brevo Conversations widget ID used by the live chat box on every page.</div>'
           : k === 'credibility_fee_pct' || k === 'unfreeze_fee_pct' ? '<div class="mt-1 text-[10px] text-muted">Percentage of the held amount charged for new requests. Existing requests keep the fee stored when they were created.</div>'
           : k === 'credibility_fee_min' || k === 'unfreeze_fee_min' ? '<div class="mt-1 text-[10px] text-muted">The smallest fee charged, in USD. The higher of this and the percentage applies.</div>'
           : '';
