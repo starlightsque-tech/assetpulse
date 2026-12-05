@@ -43,7 +43,7 @@
   var STATE_MS = 60 * 1000;       // how often the admin switches are re-read
 
   var state = {
-    mode: 'support',    // 'zoho' | 'support' | 'none'
+    mode: 'none',       // 'zoho' | 'support' | 'none' (until the switches are read)
     zohoOn: false,      // Admin → Settings → Zoho chatbox (livechat_visible)
     supportOn: true,    // Admin → Settings → Support worker (support_visible)
     selfAdmin: false,   // the person looking at THIS page is an operator
