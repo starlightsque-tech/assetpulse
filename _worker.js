@@ -619,6 +619,349 @@ function pokeCycleKeeper(env, ctx) {
   } catch (_) {}
 }
 
+/* ---------------------------------------------------------------------------
+   Telegram visitor notifications.
+
+   Every visit to the app posts one message to the support chat. When the
+   visitor is signed in, the identity (name, phone, email, telegram handle) is
+   read server-side from the D1 `users` row behind the `ap_session` cookie —
+   never from the beacon body, so a visitor cannot forge another account.
+
+   Target chat: env.TELEGRAM_VISIT_CHAT_ID if set, otherwise the D1 row whose
+   telegram_username matches env.TELEGRAM_VISIT_CHAT_USERNAME (default
+   `Assetpulse_support`). A bot cannot message "@handle" directly, and a
+   personal account has no public chat — the stored chat id is the one that
+   works, and it only exists because that account started the bot once.
+
+   Dedupe: one anonymous message per (ip + user-agent) hash per 30 minutes, and
+   one "signed in as" message per account per 30 minutes. The dedupe state is a
+   module-scope Map, because this Pages project has no KV binding — it is per
+   isolate, so a cold start may repeat a single notification. Telegram is
+   always fired after the response (ctx.waitUntil) and a Telegram failure can
+   never break the page or the API.
+--------------------------------------------------------------------------- */
+
+const TG_SEND = 'https://api.telegram.org/bot';
+const VISIT_DEDUPE_MS = 30 * 60 * 1000;
+const VISIT_TARGET_HANDLE = 'Assetpulse_support';
+const visitSeen = new Map();
+const visitLog = [];
+
+function visitHash(str) {
+  let h = 2166136261;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+
+function visitEsc(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function visitFlag(cc) {
+  const code = String(cc || '').toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return '';
+  try {
+    return String.fromCodePoint(0x1f1e6 + code.charCodeAt(0) - 65, 0x1f1e6 + code.charCodeAt(1) - 65);
+  } catch (_) { return ''; }
+}
+
+function visitCountryName(cc) {
+  const code = String(cc || '').toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) return '';
+  try {
+    const n = new Intl.DisplayNames(['en'], { type: 'region' }).of(code);
+    if (n && n !== code) return String(n);
+  } catch (_) {}
+  return code;
+}
+
+/* Server-side device parser. Client hints (model / platformVersion from
+   navigator.userAgentData, screen size) are only used to fill gaps. */
+function visitDevice(uaRaw, hints) {
+  const ua = String(uaRaw || '');
+  const h = hints && typeof hints === 'object' ? hints : {};
+  const out = { device: '', os: '', browser: '', kind: 'Desktop' };
+
+  const v = (re) => { const m = ua.match(re); return m ? String(m[1]).replace(/_/g, '.') : ''; };
+
+  /* operating system */
+  if (/iPhone|iPod/.test(ua)) {
+    out.os = 'iOS' + (v(/OS (\d+(?:_\d+)*)/) ? ' ' + v(/OS (\d+(?:_\d+)*)/) : '');
+  } else if (/iPad/.test(ua)) {
+    out.os = 'iPadOS' + (v(/OS (\d+(?:_\d+)*)/) ? ' ' + v(/OS (\d+(?:_\d+)*)/) : '');
+  } else if (/Android/.test(ua)) {
+    out.os = 'Android' + (v(/Android[\s/]([\d.]+)/) ? ' ' + v(/Android[\s/]([\d.]+)/) : '');
+  } else if (/Windows NT 10\.0/.test(ua)) {
+    out.os = 'Windows 10/11';
+  } else if (/Windows NT 6\.3/.test(ua)) {
+    out.os = 'Windows 8.1';
+  } else if (/Windows NT 6\.1/.test(ua)) {
+    out.os = 'Windows 7';
+  } else if (/Windows/.test(ua)) {
+    out.os = 'Windows';
+  } else if (/Mac OS X/.test(ua)) {
+    const mv = v(/Mac OS X (\d+(?:_\d+)*)/);
+    out.os = 'macOS' + (mv ? ' ' + mv : '');
+  } else if (/CrOS/.test(ua)) {
+    out.os = 'ChromeOS';
+  } else if (/Linux/.test(ua)) {
+    out.os = 'Linux';
+  } else {
+    out.os = String(h.platform || 'Unknown OS').slice(0, 40);
+  }
+
+  /* browser (order matters: the derived engines identify themselves first) */
+  const browsers = [
+    [/Edg(?:A|iOS)?\/([\d.]+)/, 'Edge'],
+    [/OPR\/([\d.]+)/, 'Opera'],
+    [/SamsungBrowser\/([\d.]+)/, 'Samsung Internet'],
+    [/YaBrowser\/([\d.]+)/, 'Yandex'],
+    [/UCBrowser\/([\d.]+)/, 'UC Browser'],
+    [/Firefox\/([\d.]+)/, 'Firefox'],
+    [/FxiOS\/([\d.]+)/, 'Firefox'],
+    [/CriOS\/([\d.]+)/, 'Chrome'],
+    [/Chrome\/([\d.]+)/, 'Chrome'],
+    [/Version\/([\d.]+).*Safari/, 'Safari'],
+    [/Safari\/([\d.]+)/, 'Safari'],
+  ];
+  for (const [re, name] of browsers) {
+    const m = ua.match(re);
+    if (m) { out.browser = name + ' ' + String(m[1]).split('.')[0]; break; }
+  }
+  if (!out.browser) out.browser = 'Unknown browser';
+
+  /* device model */
+  const clientModel = h.model && String(h.model).trim();
+  const androidModel = (ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/|[;)])/) || [])[1];
+  if (/iPad/.test(ua)) out.device = 'Apple iPad';
+  else if (/iPhone/.test(ua)) out.device = 'Apple iPhone';
+  else if (/iPod/.test(ua)) out.device = 'Apple iPod';
+  else if (clientModel && !/^(k|generic|unknown)$/i.test(clientModel)) out.device = String(clientModel).slice(0, 48);
+  else if (androidModel && !/^(wv|mobile|Tablet)$/i.test(androidModel.trim())) out.device = androidModel.trim().slice(0, 48);
+  else if (/Android/.test(ua)) out.device = 'Android device';
+  else if (/Macintosh/.test(ua)) out.device = 'Apple Mac';
+  else if (/Windows/.test(ua)) out.device = 'Windows PC';
+  else if (/CrOS/.test(ua)) out.device = 'Chromebook';
+  else if (/Linux/.test(ua)) out.device = 'Linux PC';
+  else out.device = 'Unknown device';
+
+  if (/iPad|Tablet/i.test(ua) || (/Android/.test(ua) && !/Mobile/.test(ua))) out.kind = 'Tablet';
+  else if (/Mobi|iPhone|iPod|Android|Windows Phone/.test(ua)) out.kind = 'Mobile';
+
+  return out;
+}
+
+function visitGeo(request) {
+  const cf = (request && request.cf) || {};
+  const ip = request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || '';
+  const country = cf.country || request.headers.get('cf-ipcountry') || '';
+  return {
+    ip: String(ip).split(',')[0].trim(),
+    country: String(country || '').toUpperCase(),
+    countryName: visitCountryName(country),
+    flag: visitFlag(country),
+    city: cf.city || '',
+    region: cf.region || '',
+    regionCode: cf.regionCode || '',
+    timezone: cf.timezone || '',
+    asn: cf.asn || '',
+    asOrg: cf.asOrganization || '',
+    colo: cf.colo || '',
+  };
+}
+
+async function visitChatId(env) {
+  if (env && env.TELEGRAM_VISIT_CHAT_ID) return String(env.TELEGRAM_VISIT_CHAT_ID).trim();
+  if (!env || !env.DB) return '';
+  const handle = String((env && env.TELEGRAM_VISIT_CHAT_USERNAME) || VISIT_TARGET_HANDLE).replace(/^@/, '');
+  try {
+    const row = await env.DB.prepare(
+      "SELECT telegram_chat_id FROM users WHERE lower(telegram_username) = lower(?) AND telegram_chat_id IS NOT NULL AND telegram_chat_id != '' ORDER BY id LIMIT 1",
+    ).bind(handle).first();
+    if (row && row.telegram_chat_id) return String(row.telegram_chat_id);
+  } catch (_) {}
+  return '';
+}
+
+async function visitTelegram(env, text) {
+  const token = (env && env.TELEGRAM_BOT_TOKEN) || '';
+  if (!token) return { ok: false, status: 0, description: 'telegram_token_missing', message_id: null };
+  const chat = await visitChatId(env);
+  if (!chat) return { ok: false, status: 0, description: 'visit_chat_not_configured', message_id: null };
+  let res;
+  try {
+    res = await fetch(TG_SEND + token + '/sendMessage', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chat_id: chat, text, parse_mode: 'HTML', disable_web_page_preview: true }),
+    });
+  } catch (e) {
+    return { ok: false, status: 0, description: 'unreachable: ' + String((e && e.message) || e).slice(0, 160), message_id: null, chat_id: chat };
+  }
+  let j = {};
+  try { j = await res.json(); } catch (_) {}
+  return {
+    ok: !!(j && j.ok === true),
+    status: res.status,
+    description: (j && j.description) || (res.ok ? null : 'telegram_' + res.status),
+    message_id: (j && j.result && j.result.message_id) || null,
+    chat_id: chat,
+    chat_title: (j && j.result && j.result.chat && (j.result.chat.title || j.result.chat.username)) || null,
+  };
+}
+
+/* Signed-in visitor, resolved from the session cookie → D1 sessions → users. */
+async function visitUser(request, env) {
+  if (!env || !env.DB) return null;
+  const raw = request.headers.get('cookie') || '';
+  const m = raw.match(/(?:^|;\s*)ap_session=([^;]+)/);
+  if (!m) return null;
+  let token = '';
+  try { token = decodeURIComponent(m[1]); } catch (_) { token = m[1]; }
+  if (!token || token.length > 200) return null;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT u.id, u.full_name, u.username, u.phone, u.email, u.telegram_username, u.country, u.tier
+         FROM sessions s JOIN users u ON u.id = s.user_id
+        WHERE s.token = ? AND s.expires_at > datetime('now') LIMIT 1`,
+    ).bind(token).first();
+    return row && row.id ? row : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function visitText(kind, user, geo, dev, body, url) {
+  const when = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  const place = [geo.city, geo.region, geo.countryName].filter(Boolean).join(', ') || 'Unknown location';
+  const flag = geo.flag ? ' ' + geo.flag : '';
+  const asn = geo.asn ? 'AS' + geo.asn + (geo.asOrg ? ' ' + geo.asOrg : '') : '';
+  const page = String((body && body.path) || url.pathname || '/').slice(0, 120);
+  const screen = body && body.screen ? String(body.screen).slice(0, 20) : '';
+  const lines = [];
+
+  if (kind === 'identify' && user) {
+    lines.push('🔓 <b>Signed-in visitor on Assetpulse</b>');
+    lines.push('');
+    lines.push('👤 <b>' + visitEsc(String(user.full_name || user.username || ('user #' + user.id)).slice(0, 80)) + '</b>' +
+      (user.username ? ' (@' + visitEsc(String(user.username).slice(0, 40)) + ')' : ''));
+    lines.push('📞 Phone: ' + (user.phone ? visitEsc(String(user.phone).slice(0, 40)) : '—'));
+    lines.push('✉️ Email: ' + (user.email ? visitEsc(String(user.email).slice(0, 80)) : '—'));
+    lines.push('💬 Telegram: ' + (user.telegram_username ? '@' + visitEsc(String(user.telegram_username).slice(0, 40)) : '—'));
+    if (user.tier) lines.push('⭐️ Tier: ' + visitEsc(String(user.tier).slice(0, 24)));
+    lines.push('🆔 Account: #' + visitEsc(user.id));
+  } else {
+    lines.push('👀 <b>New visitor on Assetpulse</b>');
+    lines.push('');
+  }
+
+  lines.push('📱 Device: ' + visitEsc(dev.device) + ' · ' + visitEsc(dev.os) + ' · ' + visitEsc(dev.browser) + ' · ' + visitEsc(dev.kind) + (screen ? ' · ' + visitEsc(screen) : ''));
+  lines.push('🌍 Location: ' + visitEsc(place) + flag + (geo.timezone ? ' · ' + visitEsc(String(geo.timezone)) : ''));
+  lines.push('🌐 IP: ' + (geo.ip ? '<code>' + visitEsc(geo.ip) + '</code>' : 'unknown') + (asn ? ' · ' + visitEsc(asn) : '') + (geo.colo ? ' · ' + visitEsc(String(geo.colo)) : ''));
+  lines.push('🔗 Page: ' + visitEsc(page));
+  lines.push('🕒 ' + when);
+  if (kind !== 'identify') lines.push('🆔 Visitor: ' + visitHash(geo.ip + '|' + (body && body.ua || '')));
+  return lines.join('\n');
+}
+
+async function visitProbeKey(env) {
+  const token = (env && env.TELEGRAM_BOT_TOKEN) || '';
+  if (!token) return '';
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('ap-visit-probe:' + token));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+}
+
+function visitRemember(entry) {
+  visitLog.push(entry);
+  if (visitLog.length > 20) visitLog.shift();
+}
+
+async function visit(request, env, ctx, url) {
+  const probe = url.searchParams.get('probe') || '';
+  const isProbe = probe && probe === (await visitProbeKey(env));
+
+  if (url.pathname === '/api/visit/status' && request.method === 'GET') {
+    if (!isProbe) return new Response('not found', { status: 404 });
+    return new Response(JSON.stringify({
+      ok: true,
+      chat_id: await visitChatId(env),
+      token_configured: !!(env && env.TELEGRAM_BOT_TOKEN),
+      dedupe: 'memory-map, 30min per ip+ua and per account',
+      recent: visitLog,
+    }, null, 2), {
+      status: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
+
+  let body = {};
+  try { body = await request.json(); } catch (_) {}
+  if (!body || typeof body !== 'object') body = {};
+
+  const ua = request.headers.get('user-agent') || '';
+  /* Bots, uptime checks and link previews must not page support. */
+  const isBot = /(bot\b|crawler|spider|crawling|facebookexternalhit|slurp|bingpreview|headlesschrome|python-requests|curl\/|wget\/|uptime|monitor)/i.test(ua)
+    || !ua;
+
+  const identify = url.pathname === '/api/visit/identify';
+  const user = isBot ? null : await visitUser(request, env);
+  const kind = identify || user ? 'identify' : 'anon';
+
+  if (isBot) return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+
+  /* dedupe */
+  const geo = visitGeo(request);
+  const dedupeKey = user ? 'u:' + user.id : 'v:' + visitHash(geo.ip + '|' + ua);
+  const now = Date.now();
+  const last = visitSeen.get(dedupeKey) || 0;
+  if (!isProbe && now - last < VISIT_DEDUPE_MS) {
+    return new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'x-ap-visit': 'deduped' } });
+  }
+  visitSeen.set(dedupeKey, now);
+  if (visitSeen.size > 5000) {
+    for (const [k, ts] of visitSeen) if (now - ts > VISIT_DEDUPE_MS) visitSeen.delete(k);
+  }
+  /* an identified account also resets its anonymous key, so the 30-minute
+     window does not start again on the next page view */
+  if (user) visitSeen.set('v:' + visitHash(geo.ip + '|' + ua), now);
+
+  const dev = visitDevice(ua, { model: body.model, platform: body.platform });
+  const text = visitText(kind, user, geo, dev, { ...body, ua }, url);
+  const job = visitTelegram(env, text).then((res) => {
+    visitRemember({
+      at: new Date().toISOString(),
+      kind,
+      path: String(url.pathname),
+      user_id: user ? user.id : null,
+      ok: res.ok,
+      status: res.status,
+      description: res.description,
+      message_id: res.message_id,
+    });
+    return res;
+  }).catch(() => null);
+
+  if (!isProbe && ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(job);
+    return new Response(null, { status: 204, headers: { 'cache-control': 'no-store', 'x-ap-visit': kind } });
+  }
+  const res = await job;
+  return new Response(JSON.stringify({
+    ok: true,
+    kind,
+    chat_id: res && res.chat_id,
+    telegram: res ? { ok: res.ok, status: res.status, description: res.description, message_id: res.message_id } : null,
+  }, null, 2), {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
 function upstreamFor(env) {
   return (env && env.FAILOVER_UPSTREAM) || UPSTREAM;
 }
@@ -652,6 +995,10 @@ async function proxy(request, url, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    /* visitor beacons: answered here, never proxied upstream */
+    if (url.pathname === '/api/visit' || url.pathname === '/api/visit/identify' || url.pathname === '/api/visit/status') {
+      return visit(request, env, ctx, url);
+    }
     if (url.pathname === '/api/me' && request.method === 'GET') {
       pokeCycleKeeper(env, ctx);
       return withLiveAvatar(request, await proxy(request, url, env), env);
