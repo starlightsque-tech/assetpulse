@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.06-1817` |
-| Published at | `2026-12-06 18:17 UTC` |
+| Version | `2026.12.07-1730` |
+| Published at | `2026-12-07 17:30 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `daac406` (telegram visitor notifications) |
