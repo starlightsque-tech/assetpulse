@@ -15000,7 +15000,9 @@ __name(platformStats, "platformStats");
    the bot generated and used); the standing admin number lives in settings as
    tg_investor_count. Rule: dated admin override > standing admin value > the
    stored/generated auto value for that day. */
+var investorSchemaReady = false;
 async function ensureInvestorCount(env) {
+  if (investorSchemaReady) return;
   try {
     await env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS investor_count_daily (
@@ -15010,6 +15012,7 @@ async function ensureInvestorCount(env) {
          updated_by TEXT,
          updated_at TEXT NOT NULL DEFAULT (datetime('now')))`
     ).run();
+    investorSchemaReady = true;
   } catch (_) {
   }
 }
@@ -15708,6 +15711,9 @@ This channel is now wired to the Assetpulse app. Daily investor pool results and
     });
     if (!out.ok) return json4({ ok: false, error: out.error }, 400);
     return json4({ ok: true, message: `Test message delivered to ${cfg.chat_id}.`, message_id: out.message_id });
+  }
+  if (path === "/api/admin/telegram/investor-count" && method === "GET") {
+    return json4({ ok: true, investor_count: await investorCountStatus(env) });
   }
   if (path === "/api/admin/telegram/investor-count" && method === "POST") {
     const payload = await body();
