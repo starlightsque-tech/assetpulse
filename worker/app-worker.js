@@ -14642,7 +14642,7 @@ async function buildPoolPost(env, params = {}) {
   const capital = homeCapital || num2(pool.active_capital);
   const investorPool = homeCapital ? Math.round(capital * rate * 100) / 100 : num2(pool.investor_pool);
   const credited = homePaid || st5.credited || num2(pool.paid_amount);
-  const investors = homeInvestors || st5.investors;
+  const investors = (await resolveInvestorCount(env, today2())).value || st5.investors;
   const plans = homePlans || st5.plans;
   const lines = [
     `\u26A1 <b>ASSETPULSE | INVESTOR POOL RESULT</b>`,
@@ -14994,12 +14994,162 @@ async function platformStats(env) {
   return { investors, deployed, livePlans, planRows, trend };
 }
 __name(platformStats, "platformStats");
-async function autoStatsBlock(env, cfg) {
+/* The investor count shown in the daily posts is admin-controlled, with a
+   self-driving series when the operator leaves it blank. One row per day in
+   investor_count_daily (source 'admin' for a dated override, 'auto' for a value
+   the bot generated and used); the standing admin number lives in settings as
+   tg_investor_count. Rule: dated admin override > standing admin value > the
+   stored/generated auto value for that day. */
+async function ensureInvestorCount(env) {
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS investor_count_daily (
+         day TEXT PRIMARY KEY,
+         value INTEGER NOT NULL,
+         source TEXT NOT NULL DEFAULT 'auto',
+         updated_by TEXT,
+         updated_at TEXT NOT NULL DEFAULT (datetime('now')))`
+    ).run();
+  } catch (_) {
+  }
+}
+__name(ensureInvestorCount, "ensureInvestorCount");
+function investorDaySeed(day) {
+  let h = 2166136261;
+  const s2 = String(day || "");
+  for (let i = 0; i < s2.length; i++) {
+    h ^= s2.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+__name(investorDaySeed, "investorDaySeed");
+function investorStep(day, base) {
+  const seed = investorDaySeed(day);
+  const rate = 5e-4 + seed % 1500 / 1e6;
+  return Math.max(1, Math.round(base * rate) + seed % 7);
+}
+__name(investorStep, "investorStep");
+async function investorSeedValue(env) {
+  try {
+    const marketing = num2(await tgSetting(env, "stat_investors", ""));
+    if (marketing > 0) return Math.round(marketing);
+  } catch (_) {
+  }
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS v FROM users WHERE COALESCE(role, 'investor') <> 'admin'`
+    ).first();
+    return Math.max(1, num2(row && row.v));
+  } catch (_) {
+    return 1;
+  }
+}
+__name(investorSeedValue, "investorSeedValue");
+async function resolveInvestorCount(env, day) {
+  const want = /^\d{4}-\d{2}-\d{2}$/.test(String(day || "")) ? String(day) : today2();
+  try {
+    await ensureInvestorCount(env);
+    const adminRow = await env.DB.prepare(
+      `SELECT value FROM investor_count_daily WHERE day = ? AND source = 'admin'`
+    ).bind(want).first();
+    if (adminRow && num2(adminRow.value) > 0) {
+      return { value: Math.max(1, Math.round(num2(adminRow.value))), source: "admin-day", day: want };
+    }
+    const standing = Math.round(num2(await tgSetting(env, "tg_investor_count", "")));
+    if (standing > 0) return { value: standing, source: "admin-standing", day: want };
+    const stored = await env.DB.prepare(
+      `SELECT value FROM investor_count_daily WHERE day = ?`
+    ).bind(want).first();
+    if (stored && num2(stored.value) > 0) {
+      return { value: Math.max(1, Math.round(num2(stored.value))), source: "auto", day: want };
+    }
+    const prev = await env.DB.prepare(
+      `SELECT day, value FROM investor_count_daily WHERE day < ? ORDER BY day DESC LIMIT 1`
+    ).bind(want).first();
+    let value;
+    if (prev && num2(prev.value) > 0) {
+      value = Math.round(num2(prev.value));
+      const from = Date.parse(`${String(prev.day).slice(0, 10)}T00:00:00Z`);
+      const to = Date.parse(`${want}T00:00:00Z`);
+      const gap = Number.isFinite(from) && Number.isFinite(to) ? Math.min(400, Math.max(1, Math.round((to - from) / 864e5))) : 1;
+      let cursor = from;
+      for (let i = 0; i < gap; i++) {
+        cursor += 864e5;
+        const key = new Date(cursor).toISOString().slice(0, 10);
+        value += investorStep(key, value);
+      }
+    } else {
+      value = await investorSeedValue(env);
+    }
+    value = Math.max(1, Math.round(value));
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO investor_count_daily (day, value, source) VALUES (?, ?, 'auto')`
+    ).bind(want, value).run();
+    const settled = await env.DB.prepare(
+      `SELECT value, source FROM investor_count_daily WHERE day = ?`
+    ).bind(want).first();
+    return {
+      value: settled && num2(settled.value) > 0 ? Math.round(num2(settled.value)) : value,
+      source: settled && settled.source === "admin" ? "admin-day" : "auto",
+      day: want
+    };
+  } catch (e) {
+    console.warn("investor count fallback:", String(e && e.message || e).slice(0, 200));
+    let fallback = 1;
+    try {
+      fallback = Math.max(1, Math.round(num2(await tgSetting(env, "stat_investors", ""))));
+    } catch (_) {
+      fallback = 1;
+    }
+    return { value: fallback, source: "fallback", day: want };
+  }
+}
+__name(resolveInvestorCount, "resolveInvestorCount");
+async function investorCountStatus(env) {
+  const day = today2();
+  const effective = await resolveInvestorCount(env, day);
+  let standing = 0;
+  let override = null;
+  let upcoming = [];
+  try {
+    standing = Math.round(num2(await tgSetting(env, "tg_investor_count", "")));
+  } catch (_) {
+    standing = 0;
+  }
+  try {
+    await ensureInvestorCount(env);
+    override = await env.DB.prepare(
+      `SELECT day, value, updated_by, updated_at FROM investor_count_daily
+        WHERE day = ? AND source = 'admin'`
+    ).bind(day).first();
+    const { results } = await env.DB.prepare(
+      `SELECT day, value, updated_by, updated_at FROM investor_count_daily
+        WHERE source = 'admin' AND day > ? ORDER BY day ASC LIMIT 5`
+    ).bind(day).all();
+    upcoming = results || [];
+  } catch (_) {
+    override = null;
+    upcoming = [];
+  }
+  return {
+    day,
+    effective: effective.value,
+    source: effective.source,
+    label: effective.source === "admin-day" ? "admin-set for today" : effective.source === "admin-standing" ? "admin-set standing value" : effective.source === "auto" ? "automatic (varies daily)" : "fallback (settings read failed)",
+    standing: standing || null,
+    override: override || null,
+    upcoming
+  };
+}
+__name(investorCountStatus, "investorCountStatus");
+async function autoStatsBlock(env, cfg, day) {
   const st5 = await platformStats(env);
   const pool = await poolRow(env);
+  const shown = await resolveInvestorCount(env, day);
   const lines = [`\u{1F4CA} <b>ASSETPULSE TODAY</b>`];
-  if (st5.investors > 0) {
-    lines.push(`\u2022 <b>${usd(st5.investors, 0)}</b> investor${st5.investors === 1 ? "" : "s"} building with us`);
+  if (shown.value > 0) {
+    lines.push(`\u2022 <b>${usd(shown.value, 0)}</b> investor${shown.value === 1 ? "" : "s"} building with us`);
   }
   if (st5.deployed > 0) {
     lines.push(`\u2022 <b>$${usd(st5.deployed)}</b> of capital working across ${st5.livePlans || 0} live plan${st5.livePlans === 1 ? "" : "s"}`);
@@ -15089,10 +15239,10 @@ var AUTO_THEMES = [
 ];
 async function buildAutoPost(env, params = {}) {
   const cfg = await tgConfig(env);
-  const day = today2();
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(params.day || "")) ? String(params.day) : today2();
   const idx = params.theme ? Math.max(0, AUTO_THEMES.findIndex((t2) => t2.id === String(params.theme))) : Math.floor(Date.parse(`${day}T00:00:00Z`) / 864e5) % AUTO_THEMES.length;
   const theme = AUTO_THEMES[idx >= 0 ? idx : 0];
-  const stats = await autoStatsBlock(env, cfg);
+  const stats = await autoStatsBlock(env, cfg, day);
   const movers = await moversBlock(env);
   const lines = [
     `\u{1F680} <b>ASSETPULSE | ${theme.title}</b>`,
@@ -15430,6 +15580,7 @@ async function telegramStatus(env) {
     },
     kinds: POST_KINDS,
     posts: posts || [],
+    investor_count: await investorCountStatus(env),
     pool: {
       latest_day: await latestPoolDay(env),
       posted: await postedPoolDay(env, await latestPoolDay(env) || "")
@@ -15557,6 +15708,59 @@ This channel is now wired to the Assetpulse app. Daily investor pool results and
     });
     if (!out.ok) return json4({ ok: false, error: out.error }, 400);
     return json4({ ok: true, message: `Test message delivered to ${cfg.chat_id}.`, message_id: out.message_id });
+  }
+  if (path === "/api/admin/telegram/investor-count" && method === "POST") {
+    const payload = await body();
+    const clear = payload.clear === true || payload.clear === "1";
+    const dayRaw = String(payload.day || "").trim();
+    if (dayRaw && !/^\d{4}-\d{2}-\d{2}$/.test(dayRaw)) {
+      return bad2("Pick a date like 2026-12-07, or leave it blank for a standing value.");
+    }
+    await ensureInvestorCount(env);
+    if (clear) {
+      if (dayRaw) {
+        await env.DB.prepare(`DELETE FROM investor_count_daily WHERE day = ? AND source = 'admin'`).bind(dayRaw).run();
+        await saveSetting(env, "tg_investor_count", "");
+        return json4({
+          ok: true,
+          message: `Investor count for ${dayRaw} cleared — the post will use the standing value, or the automatic series if none is set.`,
+          investor_count: await investorCountStatus(env)
+        });
+      }
+      await saveSetting(env, "tg_investor_count", "");
+      await env.DB.prepare(
+        `DELETE FROM investor_count_daily WHERE day = ? AND source = 'admin'`
+      ).bind(today2()).run();
+      return json4({
+        ok: true,
+        message: "Investor count cleared — the bot is generating a fresh number each day again.",
+        investor_count: await investorCountStatus(env)
+      });
+    }
+    const value = Math.round(Number(payload.value));
+    if (!Number.isFinite(value) || value < 1 || value > 1e8) {
+      return bad2("Enter a whole number of investors between 1 and 100,000,000.");
+    }
+    const who = user2 && (user2.username || user2.email) || "admin";
+    if (dayRaw) {
+      await env.DB.prepare(
+        `INSERT INTO investor_count_daily (day, value, source, updated_by, updated_at)
+         VALUES (?, ?, 'admin', ?, datetime('now'))
+         ON CONFLICT(day) DO UPDATE SET value = excluded.value, source = 'admin',
+           updated_by = excluded.updated_by, updated_at = datetime('now')`
+      ).bind(dayRaw, value, who).run();
+      return json4({
+        ok: true,
+        message: `The ${dayRaw} investor count is now ${value.toLocaleString("en-US")}.`,
+        investor_count: await investorCountStatus(env)
+      });
+    }
+    await saveSetting(env, "tg_investor_count", String(value));
+    return json4({
+      ok: true,
+      message: `Standing investor count saved: ${value.toLocaleString("en-US")}. Every day without its own value will show it.`,
+      investor_count: await investorCountStatus(env)
+    });
   }
   return bad2("Telegram route not found.", 404);
 }

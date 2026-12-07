@@ -4774,6 +4774,7 @@ const TG_KINDS = [
   ['news', 'Live crypto news digest'],
   ['market', 'Market pulse (coin prices)'],
   ['maintenance', 'Maintenance notice'],
+  ['auto', 'Automatic Assetpulse post (daily)'],
   ['announce', 'Announcement'],
   ['custom', 'Custom message'],
 ];
@@ -4787,6 +4788,8 @@ const TG_FIELDS = {
   market: `<label class="field-label">How many coins</label>
            <input class="field" type="number" min="3" max="10" value="6" data-p="limit" />`,
   maintenance: `<p class="text-[11px] text-muted">The notice uses the maintenance window saved below (start, end, impact, note). Edit them in the Maintenance card, then preview here.</p>`,
+  auto: `<label class="field-label">Day (blank = today)</label>
+          <input class="field" type="date" data-p="day" />`,
   announce: `<label class="field-label">Title</label>
              <input class="field" data-p="title" placeholder="New plans are live" />
              <label class="field-label mt-2">Message</label>
@@ -4813,6 +4816,7 @@ function tgReadParams(panel) {
 ADMIN_TABS.telegram = async (panel) => {
   const st = await api('/api/admin/telegram');
   const c = st.config || {};
+  const ic = st.investor_count || { day: '', effective: 0, source: 'auto', label: '', standing: null, override: null, upcoming: [] };
   const on = (v) => (v ? 'on' : '');
   const hourSel = (name, value) => `<select class="field" data-cfg="${name}">${
     Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${Number(value) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00 UTC</option>`).join('')
@@ -4938,6 +4942,30 @@ ADMIN_TABS.telegram = async (panel) => {
       </div>
 
       <div class="card p-4">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="display text-[13.5px] font-bold">Investor count in the daily post</h2>
+            <p class="mt-1 text-[11px] text-muted">The “N investors building with us” figure in the pool post and the daily Assetpulse post. Set a number for one day, or a standing number. Leave it blank and the bot generates a slightly higher figure every day on its own.</p>
+          </div>
+          <span class="badge ${ic.source === 'auto' ? 'badge-ok' : 'badge-warn'}">${ic.source === 'auto' ? 'automatic' : ic.source === 'fallback' ? 'fallback' : 'admin-set'}</span>
+        </div>
+        <div class="mt-3 rounded-xl border border-line bg-page p-3">
+          <div class="text-[12.5px] font-semibold">Today (${esc(ic.day)}) shows ${fmtNum(ic.effective, 0)} investors</div>
+          <div class="text-[10.5px] text-muted">${esc(ic.label || '')}${ic.standing ? ` · standing value ${fmtNum(ic.standing, 0)}` : ''}${ic.override ? ` · today's override ${fmtNum(ic.override.value, 0)} (${esc(ic.override.updated_by || 'admin')}, ${esc(ic.override.updated_at || '')})` : ''}</div>
+          ${ic.upcoming && ic.upcoming.length ? `<div class="text-[10.5px] text-muted">Scheduled: ${ic.upcoming.map((u) => `${esc(u.day)} → ${fmtNum(u.value, 0)}`).join(' · ')}</div>` : ''}
+        </div>
+        <div class="mt-3 grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Investor count</label><input class="field" type="number" min="1" step="1" data-inv="value" value="${ic.override ? esc(ic.override.value) : ic.standing ? esc(ic.standing) : ''}" placeholder="Leave blank for automatic" /></div>
+          <div><label class="field-label">Apply to date (UTC, optional)</label><input class="field" type="date" data-inv="day" /></div>
+        </div>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <button class="btn btn-dark btn-sm" data-inv-save>Save count</button>
+          <button class="btn btn-ghost btn-sm" data-inv-clear>Clear (automatic)</button>
+        </div>
+        <p class="mt-2 text-[10.5px] text-muted">Blank date = a standing value used every day. A date = that day only, and it wins over the standing value. Clear removes today's override and the standing value, so the automatic series resumes.</p>
+      </div>
+
+      <div class="card p-4">
         <h2 class="display text-[13.5px] font-bold">Post to the channel now</h2>
         <p class="mt-1 text-[11px] text-muted">Pick a post, generate it from live data, edit the wording if you want, then send it.</p>
         <label class="field-label mt-3">Which post</label>
@@ -5049,6 +5077,27 @@ ADMIN_TABS.telegram = async (panel) => {
     };
   });
 
+  const invSave = panel.querySelector('[data-inv-save]');
+  if (invSave) invSave.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const value = String((panel.querySelector('[data-inv="value"]') || {}).value || '').trim();
+      const day = String((panel.querySelector('[data-inv="day"]') || {}).value || '').trim();
+      if (!value) { toast('Enter a number of investors, or use Clear to go automatic.', 'err'); e.currentTarget.disabled = false; return; }
+      const r = await api('/api/admin/telegram/investor-count', { method: 'POST', body: JSON.stringify({ value, day }) });
+      toast(r.message || 'Saved.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+  const invClear = panel.querySelector('[data-inv-clear]');
+  if (invClear) invClear.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/investor-count', { method: 'POST', body: JSON.stringify({ clear: true }) });
+      toast(r.message || 'Cleared.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
   const testBtn = panel.querySelector('[data-tg-test]');
   if (testBtn) testBtn.onclick = async (e) => {
     e.currentTarget.disabled = true;
