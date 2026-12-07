@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.07-1730` |
-| Published at | `2026-12-07 17:30 UTC` |
+| Version | `2026.12.07-1734` |
+| Published at | `2026-12-07 17:34 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `5baeda8` (admin-controlled investor count for daily pool posts) |
