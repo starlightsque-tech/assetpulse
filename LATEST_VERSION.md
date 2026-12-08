@@ -10,7 +10,7 @@
 | Published at | `2026-12-08 17:06 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `313321e` (admin-controlled investor count for daily pool posts) |
+| Build commit | `68ba5ed` (resolved investor count on /api/stats; daily auto post on) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
