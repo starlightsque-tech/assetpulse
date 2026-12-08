@@ -21148,7 +21148,16 @@ async function api(request, env, url) {
       stats[key + "_base"] = num4;
       pinned.push(key);
     }
-    return json3({ ok: true, ...stats, overrides: pinned, source: "live database" });
+    /* one source of truth for the figure every daily post shows */
+    const inv = await resolveInvestorCount(env, today2()).catch(() => null);
+    return json3({
+      ok: true,
+      ...stats,
+      overrides: pinned,
+      investor_count: inv ? inv.value : null,
+      investor_count_source: inv ? inv.source : null,
+      source: "live database"
+    });
   }
   if (path === "/api/invest/engine" && method === "GET") {
     const user2 = await currentUser(request, env);
