@@ -468,7 +468,7 @@ async function distributeDay(env, day) {
     ).bind(inv.id, inv.user_id, day, inv.principal, effRate, amount).run();
     if (!ins.meta?.changes) continue;
     await env.DB.prepare(
-      `UPDATE investments SET accrued_amount = accrued_amount + ?, accrued_pool_days = accrued_pool_days + 1 WHERE id = ?`
+      `UPDATE investments SET accrued_amount = COALESCE(accrued_amount, 0) + ?, accrued_pool_days = COALESCE(accrued_pool_days, 0) + 1 WHERE id = ?`
     ).bind(amount, inv.id).run();
     paid = money(paid + amount);
     rows++;
@@ -574,8 +574,8 @@ async function settleMatured(env, userId = null) {
       if (Number(capRow?.s || 0) >= Number(inv.principal)) {
         const renewed = await env.DB.batch([
           env.DB.prepare(
-            `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, ends_at, plan_name)
-             VALUES (?, ?, ?, ?, ?, datetime('now', '+' || ? || ' days'), ?)`
+            `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, ends_at, plan_name)
+             VALUES (?, ?, ?, ?, ?, 0, 0, datetime('now', '+' || ? || ' days'), ?)`
           ).bind(inv.user_id, inv.plan_id, inv.principal, planPct, inv.duration_days, inv.duration_days, planName),
           env.DB.prepare(
             `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, note)
@@ -22951,8 +22951,8 @@ async function api(request, env, url) {
     const durationDays = plan.duration_days;
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, started_at, ends_at, plan_name)
-         SELECT ?, ?, ?, ?, ?, datetime('now'), datetime('now', '+' || ? || ' days'), ?
+        `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, started_at, ends_at, plan_name)
+         SELECT ?, ?, ?, ?, ?, 0, 0, datetime('now'), datetime('now', '+' || ? || ' days'), ?
           WHERE (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') >= ?`
       ).bind(user2.id, plan.id, value, plan.daily_rate, durationDays, durationDays, plan.name, user2.id, value)
     );

@@ -2,6 +2,11 @@
 /**
  * Assetpulse — recalculate already-credited daily payouts at the admin plan rate.
  *
+ * DEPRECATED for production: this tool targets D1 `assetpulse_database`.
+ * Since 2026-11-29 the live Worker uses Postgres through Hyperdrive
+ * (hardenEnv swaps env.DB when HYPERDRIVE is bound). Use
+ * tools/recalc-plan-rates-v2.mjs for the live database.
+ *
  *   node tools/recalc-plan-rates.mjs backup                  # dump tables before any write
  *   node tools/recalc-plan-rates.mjs preflight               # read-only: what would change
  *   node tools/recalc-plan-rates.mjs run --batch 25          # apply, batched + resumable
