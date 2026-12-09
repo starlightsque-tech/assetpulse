@@ -5,7 +5,7 @@
    · Bots: both sides, autonomy switches, limits, partner keys
    · Live bot feed (admin-only ticker of completed deals and pool moves)
    ========================================================================= */
-import { api, toast, esc, fmtUSD, pct, dateShort } from './app.js?v=59';
+import { api, toast, esc, fmtUSD, pct, dateShort } from './app.js?v=60';
 
 const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
 

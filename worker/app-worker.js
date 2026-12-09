@@ -10490,6 +10490,8 @@ async function featureRoutes(ctx) {
     return json4({
       ok: true,
       tier: user2.tier,
+      tierName: tierLabelOf(user2.tier),
+      tierRank: tierRankOf(user2.tier),
       limits: lim,
       used: { deposit: money2(d?.dep ?? 0), withdraw: money2(d?.wd ?? 0), transfer: money2(d?.tr ?? 0) }
     });
@@ -10627,10 +10629,10 @@ async function featureRoutes(ctx) {
   }
   if (path === "/api/upgrade" && method === "GET") {
     const tiers = [
-      { id: "free", name: "Free", fee: 0, blurb: "The default account for every new investor." },
-      { id: "premium", name: "Premium", fee: Number(await setting4(env, "upgrade_fee_premium", "150")) || 0, blurb: "Basic VIP \u2014 a classier, faster workspace." },
-      { id: "supreme", name: "Supreme", fee: Number(await setting4(env, "upgrade_fee_supreme", "500")) || 0, blurb: "VIP1 \u2014 priority processing and wider limits." },
-      { id: "unlimited", name: "VIP", fee: Number(await setting4(env, "upgrade_fee_unlimited", "1500")) || 0, blurb: "VIP2 \u2014 the highest one-time and daily limits." }
+      { id: "free", name: tierLabelOf("free"), fee: 0, blurb: "The default account for every new investor." },
+      { id: "premium", name: tierLabelOf("premium"), fee: Number(await setting4(env, "upgrade_fee_premium", "150")) || 0, blurb: "Basic VIP \u2014 a classier, faster workspace." },
+      { id: "supreme", name: tierLabelOf("supreme"), fee: Number(await setting4(env, "upgrade_fee_supreme", "500")) || 0, blurb: "VIP1 \u2014 priority processing and wider limits." },
+      { id: "unlimited", name: tierLabelOf("unlimited"), fee: Number(await setting4(env, "upgrade_fee_unlimited", "1500")) || 0, blurb: "VIP2 \u2014 the highest one-time and daily limits." }
     ];
     const limits = {};
     for (const t2 of tiers) limits[t2.id] = await tierLimits(env, t2.id);
@@ -10639,7 +10641,7 @@ async function featureRoutes(ctx) {
          FROM upgrade_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20`
     ).bind(user2.id).all();
     const pay = await paymentConfig(env);
-    return json4({ ok: true, current: user2.tier, tiers, limits, requests: requests || [], methods: pay.methods.filter((m) => m.enabled), addresses: pay.addresses, pay });
+    return json4({ ok: true, current: user2.tier, currentName: tierLabelOf(user2.tier), tiers, limits, requests: requests || [], methods: pay.methods.filter((m) => m.enabled), addresses: pay.addresses, pay });
   }
   if (path === "/api/upgrade/request" && method === "POST") {
     if (!user2.email_verified) return bad2("Verify your email before upgrading your account.", 403);
@@ -12063,9 +12065,12 @@ async function featureAdminRoutes(ctx) {
       return json4({ ok: true, message: "Upgrade request rejected." });
     }
     await env.DB.prepare(`UPDATE users SET tier = ?, tier_since = datetime('now') WHERE id = ?`).bind(req.to_tier, req.user_id).run();
+    /* this isolate may have just answered the user's own /api/me with the old
+       tier — drop the reuse entry so the very next request re-reads the row */
+    try { userFreshAt.delete(String(req.user_id)); } catch (_) {}
     await notify2(env, req.user_id, {
       title: "Account upgraded",
-      body: `Your account was upgraded to ${req.to_tier.toUpperCase()}. Your new limits and design are active.`,
+      body: `Your account was upgraded to ${tierLabelOf(req.to_tier)}. Your new limits and design are active.`,
       kind: "success",
       action_url: "/dashboard",
       action_lbl: "Open dashboard"
@@ -12076,7 +12081,7 @@ async function featureAdminRoutes(ctx) {
       userId: target.id,
       template: "upgrade_approved",
       subject: "Your Assetpulse account was upgraded",
-      html: ctx.shell("Account upgrade complete", `<p style="font-size:13px;line-height:1.65;color:#4b5563">Your account is now <b>${req.to_tier}</b>. Your new limits and account design are active.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my account")}`)
+      html: ctx.shell("Account upgrade complete", `<p style="font-size:13px;line-height:1.65;color:#4b5563">Your account is now <b>${tierLabelOf(req.to_tier)}</b>. Your new limits and account design are active.</p>${ctx.btn(`${await ctx.siteUrl()}/dashboard`, "Open my account")}`)
     });
     return json4({ ok: true, message: `User upgraded to ${req.to_tier}.` });
   }
@@ -20669,14 +20674,66 @@ async function prices(env) {
   }
 }
 __name(prices, "prices");
-async function currentUser(request, env) {
+/* Canonical tier identity. The stored users.tier key is the single source of
+   truth (the approval flow writes it); these labels are the one place a tier
+   is turned into something a person reads, so the notice, the pill and every
+   page always agree. */
+var TIER_LABELS = { free: "Free", premium: "Premium", supreme: "Supreme", unlimited: "VIP" };
+var TIER_RANKS = { free: 0, premium: 1, supreme: 2, unlimited: 3 };
+function tierLabelOf(tier) {
+  const k = String(tier || "free").trim().toLowerCase();
+  return TIER_LABELS[k] || (k ? k.charAt(0).toUpperCase() + k.slice(1) : "Free");
+}
+__name(tierLabelOf, "tierLabelOf");
+function tierRankOf(tier) {
+  const k = String(tier || "free").trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(TIER_RANKS, k) ? TIER_RANKS[k] : 0;
+}
+__name(tierRankOf, "tierRankOf");
+/* The KV session mirror speeds up auth when the database is degraded, but it is
+   a snapshot taken at sign-in and is NOT the live account. Tier, verification
+   and role changes made by an admin must show on the next request, so the
+   mutable user row is re-read from the database (tiny, indexed read) and the
+   mirror only wins when that read fails. A few seconds of in-isolate reuse
+   keeps a burst of API calls from stacking queries; /api/me asks for zero. */
+var userFreshAt = /* @__PURE__ */ new Map();
+var USER_FRESH_MS = 3000;
+async function freshUserRow(env, base, maxAgeMs = USER_FRESH_MS) {
+  const id = Number(base && base.id) || 0;
+  if (!id) return base;
+  const key = String(id);
+  const hit = userFreshAt.get(key);
+  const ttl = Math.max(0, Number(maxAgeMs) || 0);
+  if (hit && Date.now() - hit.at <= ttl) return { ...hit.user };
+  try {
+    const row = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
+    if (row) {
+      delete row.session_exp_s;
+      if (String(row.status || "active") === "disabled") return null;
+      userFreshAt.set(key, { at: Date.now(), user: row });
+      if (userFreshAt.size > 2e3) userFreshAt.clear();
+      return row;
+    }
+  } catch (_) {
+  }
+  return base;
+}
+__name(freshUserRow, "freshUserRow");
+async function currentUser(request, env, opts = {}) {
   const token = cookieValue(request, SESSION_COOKIE);
   if (!token) return null;
   const mirrored = await getSession(env, token).catch(() => null);
   if (mirrored && mirrored.u && String(mirrored.u.status || "active") !== "disabled") {
     const user2 = { ...mirrored.u };
     delete user2.session_exp_s;
-    return user2;
+    const fresh = await freshUserRow(env, user2, opts.fresh ? 0 : USER_FRESH_MS);
+    if (!fresh) return null;
+    /* keep the offline mirror honest: an admin-approved upgrade must survive
+       even if the database goes away later in the session */
+    if (String(fresh.tier || "") !== String(user2.tier || "") || String(fresh.email_verified || "") !== String(user2.email_verified || "")) {
+      await putSession(env, token, fresh, SESSION_TTL_DAYS * 86400).catch(() => false);
+    }
+    return fresh;
   }
   let row = null;
   let dbDown = false;
@@ -22488,7 +22545,7 @@ async function api(request, env, url) {
     return json3({ ok: true, admin: !!(row && String(row.role) === "admin") });
   }
   if (path === "/api/me" && method === "GET") {
-    const user2 = await currentUser(request, env);
+    const user2 = await currentUser(request, env, { fresh: true });
     if (!user2) return json3({ ok: true, user: null });
     /* heartbeat: an admin with any page of the app open is "online" for the
        support widget, so the Brevo chatbox takes over from the AI button */
@@ -22589,6 +22646,8 @@ async function api(request, env, url) {
         avatar: user2.avatar,
         role: user2.role,
         tier: user2.tier,
+        tierName: tierLabelOf(user2.tier),
+        tierRank: tierRankOf(user2.tier),
         kycStatus: user2.kyc_status,
         emailVerified: !!user2.email_verified,
         canTransact: canTransact(user2),

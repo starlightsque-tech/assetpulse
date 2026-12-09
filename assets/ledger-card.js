@@ -16,7 +16,7 @@
    that the user is reading without flicker.
    ========================================================================= */
 
-import { api, esc, fmtUSD, compact } from './app.js?v=59';
+import { api, esc, fmtUSD, compact } from './app.js?v=60';
 
 const NUM = (v) => Number(v) || 0;
 

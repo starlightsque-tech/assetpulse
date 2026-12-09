@@ -1,8 +1,9 @@
 /* Assetpulse — shared runtime: i18n, chrome, helpers, marketing + auth views */
 
 import './video-controls.js?v=41';
-import { apFetch } from './resilience.js?v=2';
+import { apFetch } from './resilience.js?v=3';
 import { verifiedMark } from './verified.js?v=1';
+import { applyTierTheme, tierPill } from './tier.js?v=1';
 
 export const SITE = {
   name: 'Assetpulse',
@@ -466,6 +467,7 @@ function appHeader(me, title) {
           <a class="relative grid h-8 w-8 place-items-center rounded-lg hover:bg-white/10" href="/dashboard#notifications" title="${t('notifications')}">
             ${ICONS.bell}<span class="absolute right-1 top-1 hidden h-1.5 w-1.5 rounded-full bg-[#ff5b5b]" data-bell-dot></span>
           </a>
+          ${me ? `<a class="hidden items-center rounded-lg px-1.5 py-1 hover:bg-white/10 sm:inline-flex" href="/settings" title="${t('settings')}">${tierPill(me, { compact: true })}</a>` : ''}
           <a class="grid h-8 w-8 place-items-center rounded-lg hover:bg-white/10" href="/settings" title="${t('settings')}">${ICONS.wallet}</a>
         </div>
       </div>
@@ -473,7 +475,7 @@ function appHeader(me, title) {
     <div class="hidden max-h-[75vh] overflow-y-auto border-t border-white/10 bg-[#1b2330] px-3 pb-4 pt-3" data-mobile-menu>
       <div class="mb-2 flex items-center justify-between px-1">
         <span class="text-[10px] uppercase tracking-[0.14em] text-white/40">Account overview</span>
-        <span class="text-[10px] text-white/40">@${esc(me?.username || "")}${me?.emailVerified ? verifiedMark(me.emailVerified, me.tier) : ''}</span>
+        <span class="flex flex-wrap items-center justify-end gap-1 text-[10px] text-white/40">@${esc(me?.username || "")}${me?.emailVerified ? verifiedMark(me.emailVerified, me.tier) : ''}${me ? tierPill(me, { compact: true }) : ''}</span>
       </div>
       <div class="grid grid-cols-4 gap-1.5">
         ${ACCOUNT_LINKS.map(([href, label, icon]) => `<a class="drawer-tile" href="${href}">
@@ -719,7 +721,9 @@ export const planCard = (p) => {
 
 async function getMe() {
   try {
-    const d = await api('/api/me');
+    /* never a tab snapshot: the drawer pill must show the tier the server has
+       right now, including one an admin approved seconds ago */
+    const d = await api('/api/me', { fresh: true });
     return d.user;
   } catch (_) {
     return null;
@@ -881,6 +885,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   /* The header/footer account chrome needs the profile, so it paints last and
      never holds up a page handler. */
   window.__me = await getMe().catch(() => null);
+  applyTierTheme(window.__me);
   injectChrome(window.__me);
   keepLoopVideosPlaying();
 });

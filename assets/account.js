@@ -1,13 +1,14 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=59';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
-import { renderPortal } from './portal-admin.js?v=29';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=60';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=60';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=36';
+import { renderPortal } from './portal-admin.js?v=30';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=61';
 import { verifiedMark } from './verified.js?v=1';
-import { renderBook } from './book.js?v=28';
-import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=36';
+import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
+import { renderBook } from './book.js?v=29';
+import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -117,12 +118,11 @@ if (typeof document !== 'undefined') {
   else run();
 }
 
-const TIER = {
-  free: { label: 'Free', cls: 'tier-free', star: false },
-  premium: { label: 'Premium', cls: 'tier-premium', star: true },
-  supreme: { label: 'Supreme', cls: 'tier-supreme', star: true },
-  unlimited: { label: 'VIP', cls: 'tier-unlimited', star: true },
-};
+/* Labels are the canonical ones from ./tier.js — the same the server writes in
+   users.tier and returns as tierName; no page keeps its own copy. */
+const TIER = Object.fromEntries(Object.entries(TIER_LABELS).map(([k, label]) => [k, {
+  label, cls: `tier-${k}`, star: k !== 'free',
+}]));
 
 const view = (html) => {
   const host = $('#view');
@@ -185,7 +185,10 @@ const qaDeposit = (d) => {
 /* ------------------------------------------------------------ dashboard */
 
 async function loadMe() {
-  const data = await api('/api/me');
+  /* fresh: true bypasses the per-tab snapshot and the HTTP cache, so the tier
+     this page paints is always the record the admin approval wrote */
+  const data = await api('/api/me', { fresh: true });
+  applyTierTheme(data && data.user ? data.user : null);
   return data;
 }
 
@@ -215,7 +218,7 @@ VIEWS.dashboard = async () => {
   const asset = localStorage.getItem('ap_deposit_asset') || 'BTC';
   const units = b.units[asset] || 0;
 
-  const tier = TIER[u.tier] || TIER.free;
+  const tierLabel = tierNameOf(u);
   const unread = d.notifications.filter((n) => !n.read_at);
 
   const banners = [];
@@ -250,7 +253,7 @@ VIEWS.dashboard = async () => {
     ${banners.join('')}
 
     <!-- profile -->
-    <div class="card p-4">
+    <div class="card p-4 tier-profile-card">
       <div class="flex items-center gap-3">
         <div class="relative">
           ${u.avatar
@@ -262,7 +265,7 @@ VIEWS.dashboard = async () => {
           <div class="flex flex-wrap items-center gap-1.5">
             <h1 class="display truncate text-[15px] font-bold">${esc(u.fullName)}</h1>
             ${verifiedMark(u.emailVerified, u.tier)}
-            ${tier.star ? `<span class="badge-on">${tier.label} ⭐</span>` : ''}
+            ${tierPill(u)}
           </div>
           <p class="mt-0.5 truncate text-[11.5px] text-muted">@${esc(u.username || '')} · ${esc(u.country || '—')} · ${u.since ? 'member since ' + dateShort(u.since) : 'new member'}</p>
         </div>
@@ -297,7 +300,7 @@ VIEWS.dashboard = async () => {
           <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-green/10 text-green">${ICONS.bolt}</span>
           <div>
             <div class="display text-[13px] font-semibold">Reinvestment slots: ${d.slotsRemaining}/${(d.slots && d.slots.total) || 0} remaining</div>
-            <div class="mt-0.5 text-[11px] text-muted">Your <b class="text-ink">${esc((TIER[u.tier] || TIER.free).label)}</b> tier includes ${(d.slots && d.slots.total) || 0} slot${((d.slots && d.slots.total) || 0) === 1 ? '' : 's'}. ${(d.slots && d.slots.exhausted)
+            <div class="mt-0.5 text-[11px] text-muted">Your <b class="text-ink">${esc(tierLabel)}</b> tier includes ${(d.slots && d.slots.total) || 0} slot${((d.slots && d.slots.total) || 0) === 1 ? '' : 's'}. ${(d.slots && d.slots.exhausted)
               ? 'All slots are used — fund your account (deposit, transfer or admin top-up) to renew them.'
               : 'One slot is used each time a matured plan auto-reinvests. A new deposit renews them.'}</div>
           </div>
@@ -575,7 +578,7 @@ VIEWS.deposit = async () => {
   };
 
   const L = lim.limits || {};
-  const tierLabel = { free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP' }[lim.tier] || lim.tier || 'Free';
+  const tierLabel = lim.tierName || ({ free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP' }[lim.tier]) || lim.tier || 'Free';
   const dailyLeft = L.deposit_daily ? Math.max(0, L.deposit_daily - (lim.used?.deposit || 0)) : null;
   const limitLine = `<div class="rounded-lg bg-page px-3 py-2 text-[10.5px] text-muted">
     <b class="text-ink">${esc(tierLabel)} limits</b> · single deposit ${L.deposit_once ? fmtUSD(L.deposit_once, 0) : 'unlimited'} ·
@@ -1984,8 +1987,8 @@ VIEWS.settings = async () => {
     <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Account</h2>
       <div class="mt-2 grid gap-2 text-[12px] sm:grid-cols-2">
-        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b class="inline-flex items-center gap-1">${esc((TIER[u.tier] || TIER.free).label)} ${verifiedMark(u.emailVerified, u.tier)}</b></div>
-        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Reinvestment slots</span><b>${(d.slots && d.slots.total) || 0} · ${esc((TIER[u.tier] || TIER.free).label)}</b></div>
+        <div class="flex justify-between gap-2 rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b class="inline-flex flex-wrap items-center justify-end gap-1">${tierPill(u)} ${verifiedMark(u.emailVerified, u.tier)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Reinvestment slots</span><b>${(d.slots && d.slots.total) || 0} · ${esc(tierNameOf(u))}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">KYC</span><b class="${u.kycStatus === 'verified' ? 'text-green' : 'text-[#b26a00]'}">${esc(u.kycStatus)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Member since</span><b>${dateShort(u.since)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Referral code</span><b>${esc(u.referralCode)}</b></div>

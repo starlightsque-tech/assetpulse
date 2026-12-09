@@ -1,5 +1,6 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=59';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=60';
+import { tierPill, tierNameOf } from './tier.js?v=1';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -345,7 +346,7 @@ export async function upgrade() {
     <div class="tier-band ${d.current}">
       <div>
         <div class="text-[10px] uppercase tracking-[0.14em] opacity-70">Current account tier</div>
-        <div class="display text-[20px] font-extrabold">${esc(TIER_META[d.current]?.name || d.current)}</div>
+        <div class="display flex flex-wrap items-center gap-2 text-[20px] font-extrabold">${esc(d.currentName || TIER_META[d.current]?.name || d.current)} ${tierPill({ tier: d.current, tierName: d.currentName }, { compact: true })}</div>
         <div class="text-[11px] opacity-80">${esc(TIER_META[d.current]?.perk || '')}</div>
       </div>
       <span class="badge-live">active</span>
@@ -963,13 +964,13 @@ export async function settings() {
   const [d, lim] = await Promise.all([api('/api/me'), api('/api/limits')]);
   if (!d.user) return gate();
   const u = d.user;
-  const tierName = { free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP' }[u.tier] || u.tier;
+  const tierName = tierNameOf(u);
 
   view(`<div class="mx-auto max-w-[820px] space-y-3">
     <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Account settings</h1></div>
 
     <div class="tier-band ${u.tier}">
-      <div><div class="text-[10px] uppercase tracking-[0.14em] opacity-70">Account tier</div><div class="display text-[18px] font-extrabold">${esc(tierName)}</div></div>
+      <div><div class="text-[10px] uppercase tracking-[0.14em] opacity-70">Account tier</div><div class="display flex flex-wrap items-center gap-2 text-[18px] font-extrabold">${esc(tierName)} ${tierPill(u, { compact: true })}</div></div>
       <a class="btn btn-ghost btn-sm" href="/upgrade" ${u.tier !== 'free' ? 'hidden' : ''}>Upgrade</a>
     </div>
 

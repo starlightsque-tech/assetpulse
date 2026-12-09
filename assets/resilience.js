@@ -92,12 +92,20 @@ function announce(kind, detail) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/* Account identity and tier are never served from a tab snapshot. An admin
+   approval writes the user record; a cached copy from before that write must
+   never reach the screen (that is what showed "upgraded to VIP" while the pill
+   still said Premium). These reads are always network, and no fallback copy is
+   kept for them. */
+const IDENTITY_PATH = /^\/api\/(me|session|limits|upgrade|notifications)(\/|$)/;
+
 export async function apFetch(path, opts = {}) {
   const method = String(opts.method || 'GET').toUpperCase();
   const isRead = method === 'GET' || method === 'HEAD';
-  const cacheable = isRead && WRITE_PATHS_OK.test(path) && !path.startsWith('/api/admin/');
+  const identity = isRead && IDENTITY_PATH.test(path);
+  const cacheable = !opts.fresh && !identity && isRead && WRITE_PATHS_OK.test(path) && !path.startsWith('/api/admin/');
 
-  const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+  const headers = { 'content-type': 'application/json', ...(opts.headers || {}) }; if (opts.fresh) headers['cache-control'] = 'no-cache';
   if (!isRead) headers['x-ap-idem'] = idemKey();
 
   const init = { ...opts, method, headers, credentials: 'same-origin', cache: 'no-store' };
@@ -140,7 +148,7 @@ export async function apFetch(path, opts = {}) {
     if (i + 1 < attempts) await sleep(350);
   }
 
-  if (isRead) {
+  if (isRead && !identity && !opts.fresh) {
     const snap = snapshotGet(path);
     if (snap) {
       announce('stale', { path, reason: lastErr ? lastErr.message : 'network' });
@@ -160,4 +168,13 @@ export function installApiBridge() {
   window.__apClearSnapshots = clearSnapshots;
 }
 
-if (typeof window !== 'undefined') installApiBridge();
+if (typeof window !== 'undefined') {
+  installApiBridge();
+  /* drop identity snapshots written by older builds: a tier cached before an
+     admin approval must not survive in this tab */
+  try {
+    const s = window.sessionStorage;
+    Object.keys(s).filter((k) => k.indexOf(SNAP_PREFIX) === 0 && IDENTITY_PATH.test(k.slice(SNAP_PREFIX.length)))
+      .forEach((k) => s.removeItem(k));
+  } catch (_) {}
+}
