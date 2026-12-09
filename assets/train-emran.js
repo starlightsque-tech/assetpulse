@@ -20,6 +20,30 @@ const LANGUAGES = ['English', 'Pidgin'];
 const DISABLED_KEY = 'brain_disabled';
 const DEFAULT_INBOX = 'assetpulse-zite@hotmail.com';
 
+/* Provider presets: Grok / xAI is the default the owner is connecting. All of
+   these speak the OpenAI chat/completions shape with Bearer auth. */
+const AI_PRESETS = [
+  { id: 'grok', label: 'Grok / xAI', base: 'https://api.x.ai/v1', model: 'grok-4', hint: 'grok-4, grok-3-mini' },
+  { id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o-mini', hint: 'gpt-4o-mini, gpt-4.1-mini' },
+  { id: 'openrouter', label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', hint: 'vendor/model ids' },
+  { id: 'deepseek', label: 'DeepSeek', base: 'https://api.deepseek.com/v1', model: 'deepseek-chat', hint: 'deepseek-chat, deepseek-reasoner' },
+  { id: 'custom', label: 'Custom', base: '', model: '', hint: 'any OpenAI-compatible /chat/completions' },
+];
+const presetFor = (base) => {
+  const b = String(base || '').toLowerCase();
+  if (b.includes('x.ai')) return 'grok';
+  if (b.includes('openrouter')) return 'openrouter';
+  if (b.includes('deepseek')) return 'deepseek';
+  if (b.includes('openai.com')) return 'openai';
+  return b ? 'custom' : 'grok';
+};
+/* One phrase for every failure: the server's message plus the HTTP status. */
+const errText = (err) => {
+  const msg = String((err && err.message) || 'Request failed.').trim();
+  const status = err && err.status ? ` (HTTP ${err.status})` : '';
+  return `${msg}${status}`;
+};
+
 const splitTopic = (topic) => {
   const raw = String(topic || 'General');
   const parts = raw.split('·').map((s) => s.trim());
@@ -114,6 +138,8 @@ export async function renderTrainEmran(panel) {
     aiKey: '',
     aiBusy: false,
     aiTest: null,
+    aiPreset: 'grok',
+    aiError: '',
   };
 
   const stat = (label, value, tone) => `<div class="rounded-xl border border-line bg-white p-3">
@@ -146,9 +172,10 @@ export async function renderTrainEmran(panel) {
         key_set: !!ai.key_set,
         key_source: ai.key_source || 'none',
         hint: ai.key_hint || '',
-        default_base_url: ai.default_base_url || 'https://api.openai.com/v1',
-        default_model: ai.default_model || 'gpt-4o-mini',
+        default_base_url: ai.default_base_url || 'https://api.x.ai/v1',
+        default_model: ai.default_model || 'grok-4',
       };
+      state.aiPreset = presetFor(state.ai.base_url);
     } else {
       state.ai = null;
       state.aiError = ai && ai.__err ? ai.__err.message : '';
@@ -172,7 +199,7 @@ export async function renderTrainEmran(panel) {
     if (!title) { toast('Give the instruction a short title (for example: Never quote a payout date).', 'err'); return; }
     if (!body) { toast('Write what Emran must do or must never do.', 'err'); return; }
     if (state.instrBusy) return;
-    state.instrBusy = true; paint();
+    state.instrBusy = true; state.instrError = ''; paint();
     try {
       const r = await api('/api/admin/emran-instructions', {
         method: 'POST',
@@ -186,19 +213,31 @@ export async function renderTrainEmran(panel) {
         }),
       });
       state.instrDraft = { id: null, title: '', body: '', match: '', priority: d.priority, active: true };
+      state.instrError = '';
       toast(r.message || 'Instruction saved — Emran follows it on the next message.');
       await reloadInstructions();
-    } catch (err) { toast(err.message, 'err'); }
-    state.instrBusy = false; paint();
+    } catch (err) {
+      state.instrError = `Instruction was NOT saved: ${errText(err)}`;
+      toast(state.instrError, 'err');
+    } finally {
+      /* the button is only ever disabled while the request is in flight */
+      state.instrBusy = false;
+    }
+    paint();
   }
 
   async function instructAction(payload, okText) {
     try {
       const r = await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify(payload) });
+      state.instrError = '';
       toast(r.message || okText || 'Saved.');
       await reloadInstructions();
       paint();
-    } catch (err) { toast(err.message, 'err'); }
+    } catch (err) {
+      state.instrError = `${okText || 'Change'} failed: ${errText(err)}`;
+      toast(state.instrError, 'err');
+      paint();
+    }
   }
 
   async function moveInstruction(row, dir) {
@@ -219,7 +258,7 @@ export async function renderTrainEmran(panel) {
 
   async function saveAI() {
     if (!state.ai || state.aiBusy) return;
-    state.aiBusy = true; state.aiTest = null; paint();
+    state.aiBusy = true; state.aiTest = null; state.aiError = ''; paint();
     try {
       const payload = { base_url: state.ai.base_url, model: state.ai.model };
       if (state.aiKey.trim()) payload.api_key = state.aiKey.trim();
@@ -227,8 +266,13 @@ export async function renderTrainEmran(panel) {
       state.aiKey = '';
       toast(r.message || 'Emran AI engine saved.');
       await load();
-    } catch (err) { toast(err.message, 'err'); }
-    state.aiBusy = false; paint();
+    } catch (err) {
+      state.aiError = `AI engine was NOT saved: ${errText(err)}`;
+      toast(state.aiError, 'err');
+    } finally {
+      state.aiBusy = false;
+    }
+    paint();
   }
 
   async function testAI() {
@@ -237,14 +281,16 @@ export async function renderTrainEmran(panel) {
     try {
       const r = await api('/api/admin/emran-ai/test', { method: 'POST', body: '{}' });
       state.aiTest = r.ok
-        ? { state: 'ok', latency: r.latency_ms, model: r.model, sample: r.sample || '' }
-        : { state: 'err', error: r.error || 'The provider did not answer.' };
-      toast(r.ok ? `Connected — answered in ${r.latency_ms} ms.` : `Test failed: ${r.error || 'no answer'}`, r.ok ? 'ok' : 'err');
+        ? { state: 'ok', latency: r.latency_ms, model: r.model, sample: r.sample || '', status: r.status || 200 }
+        : { state: 'err', error: r.error || 'The provider did not answer.', status: r.status || 0 };
+      toast(r.ok ? `Connected — answered in ${r.latency_ms} ms.` : `Test failed (${r.status ? 'HTTP ' + r.status : 'no answer'}): ${r.error || 'the provider refused the request'}`, r.ok ? 'ok' : 'err');
     } catch (err) {
-      state.aiTest = { state: 'err', error: err.message };
-      toast(err.message, 'err');
+      state.aiTest = { state: 'err', error: errText(err), status: err.status || 0 };
+      toast(`Test failed: ${errText(err)}`, 'err');
+    } finally {
+      state.aiBusy = false;
     }
-    state.aiBusy = false; paint();
+    paint();
   }
 
   const allTrainings = () => {
@@ -458,13 +504,21 @@ export async function renderTrainEmran(panel) {
         </div>
         ${!state.ai ? `<div class="mt-3 rounded-lg bg-[#fef3c7] px-3 py-2 text-[11px] text-[#92400e]">AI settings could not be loaded${state.aiError ? `: ${esc(state.aiError)}` : ''}. Emran still answers from the rule engine.</div>` : `
         <div class="mt-2 grid gap-2 sm:grid-cols-2">
+          <div class="sm:col-span-2">
+            <label class="field-label" for="te-ai-preset">Provider</label>
+            <select class="field text-[12px]" id="te-ai-preset" data-ai-preset>
+              ${AI_PRESETS.map((p) => `<option value="${p.id}" ${state.aiPreset === p.id ? 'selected' : ''}>${p.label}</option>`).join('')}
+            </select>
+            <p class="mt-1 text-[10px] text-muted">Choosing a provider fills the base URL and a suggested model. You still paste your own key.</p>
+          </div>
           <div>
-            <label class="field-label" for="te-ai-base">Provider base URL</label>
-            <input class="field text-[12px]" id="te-ai-base" data-ai="base_url" placeholder="https://api.openai.com/v1" value="${esc(state.ai.base_url)}" />
+            <label class="field-label" for="te-ai-base">Base URL</label>
+            <input class="field text-[12px]" id="te-ai-base" data-ai="base_url" placeholder="https://api.x.ai/v1" value="${esc(state.ai.base_url)}" />
           </div>
           <div>
             <label class="field-label" for="te-ai-model">Model</label>
-            <input class="field text-[12px]" id="te-ai-model" data-ai="model" placeholder="gpt-4o-mini" value="${esc(state.ai.model)}" />
+            <input class="field text-[12px]" id="te-ai-model" data-ai="model" placeholder="grok-4" value="${esc(state.ai.model)}" />
+            <p class="mt-1 text-[10px] text-muted">${esc((AI_PRESETS.find((p) => p.id === state.aiPreset) || AI_PRESETS[0]).hint || '')}</p>
           </div>
           <div class="sm:col-span-2">
             <label class="field-label" for="te-ai-key">API key <span class="text-muted">(write-only)</span></label>
@@ -472,6 +526,7 @@ export async function renderTrainEmran(panel) {
             <p class="mt-1 text-[10px] leading-relaxed text-muted">${state.ai.key_set ? `Key set (${esc(state.ai.key_source === 'env' ? 'from the server environment' : 'saved in settings')}${state.ai.hint ? `, ${esc(state.ai.hint)}` : ''}). It is never shown again.` : 'No key saved. Paste one and press Save to switch Emran onto the model.'}</p>
           </div>
         </div>
+        ${state.aiError ? `<div class="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-[11px] text-[#b42318]">${esc(state.aiError)}</div>` : ''}
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <button class="btn btn-blue" data-ai-save ${state.aiBusy ? 'disabled' : ''}>${state.aiBusy ? 'Working…' : 'Save AI engine'}</button>
           <button class="btn btn-ghost" data-ai-test ${state.aiBusy ? 'disabled' : ''}>Test connection</button>
@@ -492,7 +547,7 @@ export async function renderTrainEmran(panel) {
           </div>
           <span class="te-pill ${state.instr.length ? 'ok' : 'off'}">${state.instr.length} saved · v${esc(String(state.instrVersion || 0))}</span>
         </div>
-        ${state.instrError ? `<div class="mt-2 rounded-lg bg-[#fef3c7] px-3 py-2 text-[11px] text-[#92400e]">${esc(state.instrError)}</div>` : ''}
+        ${state.instrError ? `<div class="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-[11px] text-[#b42318]">${esc(state.instrError)}</div>` : ''}
         <div class="mt-3 rounded-xl border border-line bg-page/40 p-3">
           <div class="text-[11.5px] font-bold">${state.instrDraft.id ? 'Edit instruction' : 'Add an instruction'}</div>
           <div class="mt-2 grid gap-2 sm:grid-cols-2">
@@ -664,12 +719,38 @@ export async function renderTrainEmran(panel) {
 
     /* ---- AI engine ---- */
     panel.querySelectorAll('[data-ai]').forEach((el) => {
+      const f = el.dataset.ai;
+      if (f === 'base_url') return; /* wired with the preset above */
       el.oninput = () => {
-        const f = el.dataset.ai;
         if (f === 'api_key') state.aiKey = el.value;
         else if (state.ai) state.ai[f] = el.value;
       };
     });
+    const aiPreset = panel.querySelector('[data-ai-preset]');
+    if (aiPreset) aiPreset.onchange = () => {
+      state.aiPreset = aiPreset.value;
+      const p = AI_PRESETS.find((x) => x.id === state.aiPreset);
+      if (p && p.id !== 'custom') {
+        state.ai.base_url = p.base;
+        state.ai.model = p.model;
+        const b = panel.querySelector('#te-ai-base');
+        const m = panel.querySelector('#te-ai-model');
+        if (b) b.value = p.base;
+        if (m) m.value = p.model;
+      }
+      mapBaseToPreset();
+    };
+    const mapBaseToPreset = () => {
+      const b = panel.querySelector('#te-ai-base');
+      if (!b) return;
+      b.oninput = () => {
+        state.ai.base_url = b.value;
+        const sel = panel.querySelector('[data-ai-preset]');
+        state.aiPreset = presetFor(b.value);
+        if (sel) sel.value = state.aiPreset;
+      };
+    };
+    mapBaseToPreset();
     const aiSave = panel.querySelector('[data-ai-save]');
     if (aiSave) aiSave.onclick = saveAI;
     const aiTest = panel.querySelector('[data-ai-test]');

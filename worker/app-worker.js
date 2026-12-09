@@ -1486,7 +1486,7 @@ __export(support_exports, {
 });
 async function ensureChatSupport(env) {
   if (tablesReady) return;
-  await env.DB.batch([
+  const statements = [
     env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS chat_attachments (
          id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1585,7 +1585,16 @@ async function ensureChatSupport(env) {
          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
        )`
     )
-  ]);
+  ];
+  /* One bad statement used to abort the whole batch and silently leave later
+     tables missing (emran_instructions was absent on live). Fall back to
+     running them one by one so one failure cannot hide the rest. */
+  try {
+    await env.DB.batch(statements);
+  } catch (_) {
+    for (const st of statements) await st.run().catch(() => {
+    });
+  }
   try {
     await env.DB.prepare(`ALTER TABLE worker_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'reply'`).run();
   } catch (_) {
@@ -2423,10 +2432,38 @@ var instrCache = { at: 0, data: null };
 function invalidateInstructions() {
   instrCache = { at: 0, data: null };
 }
+var emranInstrSchema = false;
+async function ensureEmranInstructions(env) {
+  if (emranInstrSchema) return;
+  /* Its own statement on purpose: the table was missing on live while the rest
+     of the chat batch had run, so a single failing batch statement must never
+     keep the instruction table from existing. */
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS emran_instructions (
+       id         INTEGER PRIMARY KEY AUTOINCREMENT,
+       title      TEXT NOT NULL,
+       body       TEXT NOT NULL,
+       match      TEXT,
+       active     INTEGER NOT NULL DEFAULT 1,
+       priority   INTEGER NOT NULL DEFAULT 100,
+       updated_by TEXT,
+       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`
+  ).run();
+  await env.DB.prepare(
+    `CREATE INDEX IF NOT EXISTS ix_emran_instructions_priority ON emran_instructions (active, priority, id)`
+  ).run().catch(() => {
+  });
+  emranInstrSchema = true;
+}
+__name(ensureEmranInstructions, "ensureEmranInstructions");
 async function emranInstructionSet(env) {
   const now = Date.now();
   if (instrCache.data && now - instrCache.at < 5e3) return instrCache.data;
-  await ensureChatSupport(env);
+  await ensureEmranInstructions(env).catch(() => {
+  });
+  await ensureChatSupport(env).catch(() => {
+  });
   let list = [];
   try {
     const { results } = await env.DB.prepare(
@@ -2666,8 +2703,8 @@ __name(guideIntentTurn, "guideIntentTurn");
    training without a deploy. Money flows never reach it. */
 var EM_AI_CFG = { at: 0, cfg: null };
 var EM_AI_PROMPT = { at: 0, key: "", text: "" };
-var EM_AI_DEFAULT_BASE = "https://api.openai.com/v1";
-var EM_AI_DEFAULT_MODEL = "gpt-4o-mini";
+var EM_AI_DEFAULT_BASE = "https://api.x.ai/v1";
+var EM_AI_DEFAULT_MODEL = "grok-4";
 var EM_AI_TIMEOUT_MS = 12e3;
 function emranAiCleanBase(url) {
   const raw = String(url || "").trim().replace(/\/+$/, "");
@@ -2703,6 +2740,7 @@ async function emranAIConfig(env, force = false) {
   const cfg = {
     baseUrl: emranAiCleanBase(map.AI_BASE_URL),
     model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
+    /* xAI (Grok) speaks the same OpenAI chat/completions shape with Bearer auth */
     apiKey: stored || fromEnv,
     keySource: stored ? "settings" : fromEnv ? "env" : "none"
   };
@@ -2886,8 +2924,18 @@ async function emranAiPing(env, cfg) {
     });
     const latency = Date.now() - started;
     if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, latency, model: cfg.model, error: `HTTP ${res.status} \u2014 ${emranAiScrub(detail, cfg.apiKey)}` };
+      let detail = "";
+      try {
+        const text = await res.text();
+        try {
+          const parsed = JSON.parse(text);
+          detail = String(parsed && parsed.error && (parsed.error.message || parsed.error.type) || parsed && parsed.error || parsed && parsed.message || text);
+        } catch (_) {
+          detail = text;
+        }
+      } catch (_) {
+      }
+      return { ok: false, latency, model: cfg.model, status: res.status, error: `HTTP ${res.status} \u2014 ${emranAiScrub(detail, cfg.apiKey) || "the provider refused the request"}` };
     }
     const data = await res.json().catch(() => null);
     const choice = data && data.choices && data.choices[0];
@@ -11554,9 +11602,24 @@ ${esc3(copy.body)}`,
 }
 __name(sendReminder, "sendReminder");
 
+/* The admin console's dispatcher parses the JSON once and passes the OBJECT in
+   `body`; older callers passed a reader function. Both forms are accepted here —
+   calling an object was the TypeError that made every "Add instruction" fail. */
+async function adminRequestBody(body) {
+  try {
+    const raw = typeof body === "function" ? await body() : body;
+    return raw && typeof raw === "object" ? raw : {};
+  } catch (_) {
+    return {};
+  }
+}
+__name(adminRequestBody, "adminRequestBody");
 async function emranInstructionRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 }) {
   if (!path.startsWith("/api/admin/emran-instructions")) return null;
-  await ensureChatSupport(env);
+  await ensureEmranInstructions(env).catch(() => {
+  });
+  await ensureChatSupport(env).catch(() => {
+  });
   const who = admin && (admin.username || admin.email) || "admin";
   const status = async () => {
     const data = await emranInstructionSet(env);
@@ -11582,7 +11645,7 @@ async function emranInstructionRoutes({ env, path, method, body, user: admin, js
   };
   if (method === "GET" && path === "/api/admin/emran-instructions") return json4(await status());
   if (method === "POST" && (path === "/api/admin/emran-instructions" || path === "/api/admin/emran-instructions/save")) {
-    const payload = await body();
+    const payload = await adminRequestBody(body);
     const action = String(payload.action || "save").toLowerCase();
     if (action === "delete") {
       const id = Number(payload.id);
@@ -11675,12 +11738,14 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
   if (method === "GET" && path === "/api/admin/emran-ai") return json4(await status());
   if (method === "POST" && path === "/api/admin/emran-ai/test") {
     const cfg = await emranAIConfig(env, true);
-    if (!cfg.apiKey) return json4({ ok: false, key_set: false, error: "No API key is saved yet. Save a key first, then test.", ...(await status()) }, 200);
+    if (!cfg.apiKey) return json4({ ...(await status()), ok: false, key_set: false, error: "No API key is saved yet. Save a key first, then test." }, 200);
     const result = await emranAiPing(env, cfg);
     return json4({
+      ...(await status()),
       ok: !!result.ok,
       latency_ms: result.latency,
       model: result.model,
+      status: result.status || 200,
       sample: result.sample || "",
       error: result.ok ? "" : result.error || "The provider did not answer.",
       key_set: true,
@@ -11688,7 +11753,7 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     }, 200);
   }
   if (method === "POST" && path === "/api/admin/emran-ai") {
-    const payload = await body();
+    const payload = await adminRequestBody(body);
     const base = String(payload.base_url || payload.baseUrl || "").trim();
     const model = String(payload.model || "").trim().slice(0, 120);
     const key = String(payload.api_key || payload.apiKey || "").trim();

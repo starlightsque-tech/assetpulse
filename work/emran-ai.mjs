@@ -54,8 +54,8 @@ export const testEnv = {
 };
 var EM_AI_CFG = { at: 0, cfg: null };
 var EM_AI_PROMPT = { at: 0, key: "", text: "" };
-var EM_AI_DEFAULT_BASE = "https://api.openai.com/v1";
-var EM_AI_DEFAULT_MODEL = "gpt-4o-mini";
+var EM_AI_DEFAULT_BASE = "https://api.x.ai/v1";
+var EM_AI_DEFAULT_MODEL = "grok-4";
 var EM_AI_TIMEOUT_MS = 12e3;
 function emranAiCleanBase(url) {
   const raw = String(url || "").trim().replace(/\/+$/, "");
@@ -91,6 +91,7 @@ async function emranAIConfig(env, force = false) {
   const cfg = {
     baseUrl: emranAiCleanBase(map.AI_BASE_URL),
     model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
+    /* xAI (Grok) speaks the same OpenAI chat/completions shape with Bearer auth */
     apiKey: stored || fromEnv,
     keySource: stored ? "settings" : fromEnv ? "env" : "none"
   };
@@ -274,8 +275,18 @@ async function emranAiPing(env, cfg) {
     });
     const latency = Date.now() - started;
     if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      return { ok: false, latency, model: cfg.model, error: `HTTP ${res.status} \u2014 ${emranAiScrub(detail, cfg.apiKey)}` };
+      let detail = "";
+      try {
+        const text = await res.text();
+        try {
+          const parsed = JSON.parse(text);
+          detail = String(parsed && parsed.error && (parsed.error.message || parsed.error.type) || parsed && parsed.error || parsed && parsed.message || text);
+        } catch (_) {
+          detail = text;
+        }
+      } catch (_) {
+      }
+      return { ok: false, latency, model: cfg.model, status: res.status, error: `HTTP ${res.status} \u2014 ${emranAiScrub(detail, cfg.apiKey) || "the provider refused the request"}` };
     }
     const data = await res.json().catch(() => null);
     const choice = data && data.choices && data.choices[0];
@@ -354,6 +365,7 @@ ${hit.reply}` };
 
 /* ---- admin-route collaborators ---- */
 const saveSetting = async (_env, key, value) => { testState.settings[key] = String(value); };
+const adminRequestBody = async (b) => { const r = typeof b === 'function' ? await b() : b; return r && typeof r === 'object' ? r : {}; };
 const apAudit = async () => {};
 async function emranAiRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 }) {
   if (!path.startsWith("/api/admin/emran-ai")) return null;
@@ -374,12 +386,14 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
   if (method === "GET" && path === "/api/admin/emran-ai") return json4(await status());
   if (method === "POST" && path === "/api/admin/emran-ai/test") {
     const cfg = await emranAIConfig(env, true);
-    if (!cfg.apiKey) return json4({ ok: false, key_set: false, error: "No API key is saved yet. Save a key first, then test.", ...(await status()) }, 200);
+    if (!cfg.apiKey) return json4({ ...(await status()), ok: false, key_set: false, error: "No API key is saved yet. Save a key first, then test." }, 200);
     const result = await emranAiPing(env, cfg);
     return json4({
+      ...(await status()),
       ok: !!result.ok,
       latency_ms: result.latency,
       model: result.model,
+      status: result.status || 200,
       sample: result.sample || "",
       error: result.ok ? "" : result.error || "The provider did not answer.",
       key_set: true,
@@ -387,7 +401,7 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     }, 200);
   }
   if (method === "POST" && path === "/api/admin/emran-ai") {
-    const payload = await body();
+    const payload = await adminRequestBody(body);
     const base = String(payload.base_url || payload.baseUrl || "").trim();
     const model = String(payload.model || "").trim().slice(0, 120);
     const key = String(payload.api_key || payload.apiKey || "").trim();

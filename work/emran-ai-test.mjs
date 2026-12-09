@@ -113,14 +113,14 @@ await ok('prompt builder includes instructions, knowledge and account facts', as
   assert.ok(first < second, 'instructions follow priority order');
 });
 
-/* 6 — config: settings beat env, defaults are sane, key never leaves the config */
+/* 6 — config: settings beat env, Grok/xAI defaults, key never leaves the config */
 await ok('config resolution: settings > env > none, defaults', async () => {
   reset();
   let cfg = await emranAIConfig(testEnv, true);
   assert.equal(cfg.apiKey, '');
   assert.equal(cfg.keySource, 'none');
-  assert.equal(cfg.baseUrl, 'https://api.openai.com/v1');
-  assert.equal(cfg.model, 'gpt-4o-mini');
+  assert.equal(cfg.baseUrl, 'https://api.x.ai/v1');
+  assert.equal(cfg.model, 'grok-4');
 
   testState.envKeys = { OPENAI_API_KEY: 'env-key' };
   cfg = await emranAIConfig(testEnv, true);

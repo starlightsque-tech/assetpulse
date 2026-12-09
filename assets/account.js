@@ -9,7 +9,7 @@ import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=29';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
-import { renderTrainEmran } from './train-emran.js?v=2';
+import { renderTrainEmran } from './train-emran.js?v=3';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -2237,7 +2237,7 @@ VIEWS.admin = async () => {
   const tabs = [
     ['overview', 'Overview'], ['engine', 'Engine health'], ['deposits', 'Deposits'], ['withdrawals', 'Withdrawals'], ['credibility', 'Credibility'], ['cards', 'Cards'], ['reminders', 'Reminders'], ['bonus', 'Bonus tasks'],
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
-    ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
+    ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['rules', 'Worker rules'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
     ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
     ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email studio'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
@@ -4046,16 +4046,20 @@ ADMIN_TABS.homestats = async (panel) => {
 
 ADMIN_TABS.book = async (panel) => renderBook(panel, 'desk');
 ADMIN_TABS.portal = async (panel) => renderPortal(panel);
-/* Worker training — the operator's desk for Emran's do's-and-don'ts and the
-   AI engine settings. This was the missing registration: the tab existed in
-   the console but no module was wired to it, so clicking it threw and showed
-   the generic retry card. */
-ADMIN_TABS.worker = async (panel) => renderTrainEmran(panel);
 
 /* ------------------------------------------------------- v5 view wiring */
 
 Object.assign(VIEWS, EXTRA_VIEWS);
 Object.assign(ADMIN_TABS, EXTRA_ADMIN_TABS);
+
+/* Worker training — the operator's desk for Emran's do's-and-don'ts and the AI
+   engine settings. This MUST be assigned after the EXTRA_ADMIN_TABS merge:
+   extras.js also exports a `worker` tab, and the merge used to overwrite this
+   registration, so the console kept rendering the older worker-rules panel
+   (which has its own instruction editor) instead of this one. The older panel
+   keeps its own tab as "Worker rules" so nothing is lost. */
+ADMIN_TABS.worker = async (panel) => renderTrainEmran(panel);
+ADMIN_TABS.rules = EXTRA_ADMIN_TABS.worker;
 
 /* ------------------------------------------------------------------ boot */
 

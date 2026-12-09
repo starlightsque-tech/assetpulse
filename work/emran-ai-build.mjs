@@ -92,6 +92,7 @@ const guardReply = (_env, reply) => reply;
 const routeStubs = `
 /* ---- admin-route collaborators ---- */
 const saveSetting = async (_env, key, value) => { testState.settings[key] = String(value); };
+const adminRequestBody = async (b) => { const r = typeof b === 'function' ? await b() : b; return r && typeof r === 'object' ? r : {}; };
 const apAudit = async () => {};
 `;
 
