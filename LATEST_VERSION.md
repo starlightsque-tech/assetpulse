@@ -6,16 +6,16 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.09-1042` |
-| Published at | `2026-12-09 10:42 UTC` |
+| Version | `2026.12.09-1059` |
+| Published at | `2026-12-09 10:59 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `75ea624` (admin console 503 fix: bounded PG retries, plan-rate repair off hot paths, honest panel errors) |
+| Build commit | `1185fec` (admin upgrades: in-panel slip lightbox, atomic approve/reject, shared verified badge) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Worker (API) | `app` — content-only PUT 2026-12-09 10:41 UTC, deployment `2e2017d2-425e-4ad3-89a4-062ed643da9a`, 32 bindings / 4 crons preserved; patch notes in `worker-patches/` |
+| Worker (API) | `app` — content-only PUT 2026-12-09 10:54 UTC, deployment `18997be0-65fd-41c6-a1ce-bb0c74973e13`, 32 bindings / 4 crons preserved; patch notes in `worker-patches/` |
 
 ## Rules for every future build
 
