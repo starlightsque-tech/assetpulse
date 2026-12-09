@@ -6,16 +6,16 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.09-1011` |
-| Published at | `2026-12-09 10:11 UTC` |
+| Version | `2026.12.09-1042` |
+| Published at | `2026-12-09 10:42 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `072265d` (v2 Postgres recalculation of stale daily returns; plan rate is authoritative; accrued defaults fixed) |
+| Build commit | `75ea624` (admin console 503 fix: bounded PG retries, plan-rate repair off hot paths, honest panel errors) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Worker (API) | `app` — content-only PUT 2026-12-09 10:12 UTC, deployment `d8f8780c-388e-4773-93ed-b250adb7071a`, 32 bindings / 4 crons preserved; patch notes in `worker-patches/` |
+| Worker (API) | `app` — content-only PUT 2026-12-09 10:41 UTC, deployment `2e2017d2-425e-4ad3-89a4-062ed643da9a`, 32 bindings / 4 crons preserved; patch notes in `worker-patches/` |
 
 ## Rules for every future build
 
