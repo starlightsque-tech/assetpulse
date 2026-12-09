@@ -1,0 +1,26 @@
+{
+  "batch": 1,
+  "done": 2,
+  "total": 2,
+  "stats": {
+    "batches": 1,
+    "investments": 2,
+    "days": 5,
+    "old": 9.13,
+    "new": 23.75,
+    "by_plan": {
+      "Starter": {
+        "investments": 1,
+        "days": 3,
+        "old": 2.25,
+        "new": 4.5
+      },
+      "Growth": {
+        "investments": 1,
+        "days": 2,
+        "old": 6.88,
+        "new": 19.25
+      }
+    }
+  }
+}
