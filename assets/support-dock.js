@@ -242,10 +242,17 @@
         + '<button type="button" class="apc-mini" data-apc-offer="no">No, keep chatting here</button></div>';
     } else if (m.kind === 'livechat' && m.role === 'support') {
       actions = '<div class="apc-actions"><button type="button" class="apc-mini" data-apc-livechat="1" style="background:#1a6def;color:#fff;border-color:#1a6def">Open live chat</button></div>';
+    } else if (Array.isArray(meta.choices) && meta.choices.length && m.role !== 'user') {
+      actions = '<div class="apc-actions">' + meta.choices.map(function (c) {
+        return '<button type="button" class="apc-mini" data-apc-choice="' + esc(c.value) + '">' + esc(c.label) + '</button>';
+      }).join('') + '</div>';
     } else if (meta.openPage && m.role !== 'user') {
       actions = '<div class="apc-actions">' +
         '<a class="apc-mini" href="' + esc(meta.openPage) + '" data-apc-nav="' + esc(meta.openPage) + '" style="background:#1a6def;color:#fff;border-color:#1a6def">' +
         esc(meta.openLabel || ('Open ' + meta.openPage)) + '</a>' +
+        (meta.startGuide
+          ? '<button type="button" class="apc-mini" data-apc-nav="' + esc(meta.openPage) + '">Start guided steps</button>'
+          : '') +
         (here && meta.selector
           ? '<button type="button" class="apc-mini" data-apc-spot="' + esc(meta.selector) + '">Show me here</button>'
           : '') +
@@ -516,6 +523,8 @@
   function onPanelClick(ev) {
     var q = ev.target.closest && ev.target.closest('[data-apc-q]');
     if (q) { quickSend(q.dataset.apcQ); return; }
+    var choice = ev.target.closest && ev.target.closest('[data-apc-choice]');
+    if (choice) { quickSend(choice.dataset.apcChoice); return; }
     var vote = ev.target.closest && ev.target.closest('[data-apc-vote]');
     if (vote) { sendVote(vote.dataset.apcMsg, vote.dataset.apcVote); return; }
     var offer = ev.target.closest && ev.target.closest('[data-apc-offer]');

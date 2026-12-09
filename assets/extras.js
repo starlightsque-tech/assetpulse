@@ -1528,7 +1528,10 @@ export const EXTRA_ADMIN_TABS = {
      on the very next message (no deploy, no Flow XO, no external bot). */
   worker: async (panel) => {
     const load = () => api('/api/admin/worker-rules');
+    const loadInstr = () => api('/api/admin/emran-instructions').catch(() => ({ instructions: [], version: 0, updated_at: null }));
     let state = await load();
+    let instr = await loadInstr();
+    let editId = 0;
 
     const draw = () => {
       const r = state.rules || [];
@@ -1546,10 +1549,60 @@ export const EXTRA_ADMIN_TABS = {
         </div>
 
         <div class="card p-4">
-          <h3 class="display text-[13px] font-bold">1 · Standing instructions</h3>
-          <p class="mt-0.5 text-[11px] text-muted">Tone, what the worker may never promise, how to hand over to a human. Keep each instruction on its own line.</p>
-          <textarea class="field min-h-[130px] text-[12px]" data-inst placeholder="Always be polite, calm and professional.&#10;Never promise a payout date or an exact profit figure.&#10;Never ask an investor to send funds to a personal wallet.&#10;Always confirm the case ID before closing a conversation.">${esc(state.instructions || '')}</textarea>
-          <button class="btn btn-dark btn-sm mt-2" data-save-inst>Save instructions</button>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 class="display text-[13px] font-bold">1 · Instruction list <span class="ml-1 rounded-full bg-[#1a6def]/10 px-2 py-[1px] text-[9.5px] uppercase tracking-wide text-[#1a6def]">wins over Q&amp;A</span></h3>
+              <p class="mt-0.5 text-[11px] text-muted">Each rule runs on the very next message — no deploy. <b>These instructions override every learned answer and FAQ.</b> Write plain directives. Start a line with <code>Reply:</code> to send that exact answer when the keywords match; start with <code>Never say:</code> to block a phrase everywhere.</p>
+            </div>
+            <div class="text-right text-[10.5px] text-muted">version <b class="text-ink">v${Number(instr.version) || 0}</b><br>${instr.updated_at ? 'updated ' + esc(String(instr.updated_at).slice(0, 16)) : 'not edited yet'}</div>
+          </div>
+          <div class="mt-3 space-y-2">
+            ${(instr.instructions || []).length ? instr.instructions.map((x, i) => `<div class="rounded-xl border border-line p-3 ${x.active ? '' : 'opacity-60'}" data-instr="${x.id}">
+              <div class="flex flex-wrap items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <b class="text-[12.5px]">${i + 1}. ${esc(x.title)}</b>
+                  <span class="ml-2 text-[10px] ${x.active ? 'text-green' : 'text-muted'}">${x.active ? 'active' : 'paused'}</span>
+                  <span class="ml-2 text-[10px] text-muted">priority ${x.priority}</span>
+                  <div class="text-[10.5px] text-muted">when: ${esc(x.match || 'always')}${x.updated_by ? ' · by ' + esc(x.updated_by) : ''}</div>
+                </div>
+                <div class="flex flex-wrap gap-1">
+                  <button class="btn btn-ghost btn-sm" data-instr-up="${x.id}" ${i === 0 ? 'disabled' : ''}>↑</button>
+                  <button class="btn btn-ghost btn-sm" data-instr-down="${x.id}" ${i === (instr.instructions || []).length - 1 ? 'disabled' : ''}>↓</button>
+                  <button class="btn btn-ghost btn-sm" data-instr-edit="${x.id}">Edit</button>
+                  <button class="btn btn-ghost btn-sm" data-instr-toggle="${x.id}" data-active="${x.active ? 1 : 0}">${x.active ? 'Disable' : 'Enable'}</button>
+                  <button class="btn btn-ghost btn-sm" data-instr-del="${x.id}">Delete</button>
+                </div>
+              </div>
+              <p class="mt-1.5 whitespace-pre-wrap text-[11.5px] leading-relaxed text-muted">${esc(String(x.body || '').slice(0, 300))}${String(x.body || '').length > 300 ? '…' : ''}</p>
+            </div>`).join('') : '<p class="text-[11.5px] text-muted">No instructions yet. Emran follows the built-in guide flow and FAQ until you add one.</p>'}
+          </div>
+          <div class="mt-4 rounded-xl bg-page p-3">
+            <b class="text-[12px]" data-instr-form-title>${editId ? 'Edit instruction #' + editId : 'New instruction'}</b>
+            <div class="mt-2 grid gap-2 sm:grid-cols-2">
+              <div><label class="field-label">Title</label><input class="field" data-i-title placeholder="Deposit guide first" /></div>
+              <div><label class="field-label">When (keywords, comma separated — blank = always)</label><input class="field" data-i-match placeholder="deposit, my deposit" /></div>
+            </div>
+            <label class="field-label mt-2">What Emran must do</label>
+            <textarea class="field min-h-[90px] text-[12px]" data-i-body placeholder="Ask the amount before anything else.&#10;Reply: Tap Deposit on your dashboard, then I will circle each step."></textarea>
+            <div class="mt-2 grid gap-2 sm:grid-cols-3">
+              <div><label class="field-label">Priority (lower runs first)</label><input class="field" type="number" data-i-priority value="100" /></div>
+              <div class="flex items-end"><label class="flex items-center gap-2 text-[11.5px]"><input type="checkbox" data-i-active checked /> Active immediately</label></div>
+              <div class="flex items-end gap-1"><button class="btn btn-dark btn-sm" data-i-save>Save instruction</button><button class="btn btn-ghost btn-sm" data-i-cancel>Clear</button></div>
+            </div>
+          </div>
+          <div class="mt-4 rounded-xl border border-line p-3">
+            <b class="text-[12px]">Test against the current rules</b>
+            <p class="mt-0.5 text-[10.5px] text-muted">Runs the real reply pipeline with the live instruction list and shows which rule or guide matched.</p>
+            <div class="mt-2 flex gap-2"><input class="field" data-i-test placeholder="e.g. I need help with a deposit" /><button class="btn btn-dark btn-sm" data-i-run>Test</button></div>
+            <div class="mt-2 hidden rounded-lg bg-page p-2.5 text-[11px] leading-relaxed" data-i-out></div>
+          </div>
+        </div>
+
+        <div class="card p-4">
+          <h3 class="display text-[13px] font-bold">1b · General note</h3>
+          <p class="mt-0.5 text-[11px] text-muted">A free-form note that travels with every reply, in addition to the list above.</p>
+          <textarea class="field min-h-[90px] text-[12px]" data-inst placeholder="Always be polite, calm and professional.&#10;Never promise a payout date or an exact profit figure.">${esc(state.instructions || '')}</textarea>
+          <button class="btn btn-dark btn-sm mt-2" data-save-inst>Save note</button>
         </div>
 
         <div class="card p-4">
@@ -1644,6 +1697,81 @@ export const EXTRA_ADMIN_TABS = {
         } catch (err) { toast(err.message, 'err'); }
       };
 
+      const refreshInstr = async (r) => {
+        if (r && r.message) toast(r.message);
+        instr = await loadInstr();
+        editId = 0;
+        draw();
+      };
+      const panelInstrForm = () => ({
+        title: panel.querySelector('[data-i-title]').value.trim(),
+        match: panel.querySelector('[data-i-match]').value.trim(),
+        body: panel.querySelector('[data-i-body]').value.trim(),
+        priority: Number(panel.querySelector('[data-i-priority]').value) || 100,
+        active: panel.querySelector('[data-i-active]').checked ? 1 : 0
+      });
+      const clearInstrForm = () => {
+        editId = 0;
+        ['[data-i-title]', '[data-i-match]', '[data-i-body]'].forEach((q) => { const el = panel.querySelector(q); if (el) el.value = ''; });
+        const pr = panel.querySelector('[data-i-priority]'); if (pr) pr.value = '100';
+        const ac = panel.querySelector('[data-i-active]'); if (ac) ac.checked = true;
+        const ft = panel.querySelector('[data-instr-form-title]'); if (ft) ft.textContent = 'New instruction';
+      };
+      panel.querySelector('[data-i-save]').onclick = async (e) => {
+        const payload = panelInstrForm();
+        if (!payload.title || !payload.body) { toast('A title and the instruction text are required.', 'err'); return; }
+        e.currentTarget.disabled = true;
+        try {
+          const r = await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify({ action: 'save', id: editId || undefined, ...payload }) });
+          await refreshInstr(r);
+        } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+      };
+      panel.querySelector('[data-i-cancel]').onclick = () => clearInstrForm();
+      panel.querySelectorAll('[data-instr-edit]').forEach((b) => (b.onclick = () => {
+        const x = (instr.instructions || []).find((r) => String(r.id) === b.dataset.instrEdit);
+        if (!x) return;
+        editId = x.id;
+        panel.querySelector('[data-i-title]').value = x.title || '';
+        panel.querySelector('[data-i-match]').value = x.match || '';
+        panel.querySelector('[data-i-body]').value = x.body || '';
+        panel.querySelector('[data-i-priority]').value = x.priority || 100;
+        panel.querySelector('[data-i-active]').checked = !!x.active;
+        const ft = panel.querySelector('[data-instr-form-title]'); if (ft) ft.textContent = 'Edit instruction #' + x.id;
+        panel.querySelector('[data-i-title]').focus();
+      }));
+      panel.querySelectorAll('[data-instr-toggle]').forEach((b) => (b.onclick = async () => {
+        try { await refreshInstr(await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify({ action: 'toggle', id: +b.dataset.instrToggle, active: b.dataset.active !== '1' ? 1 : 0 }) })); }
+        catch (err) { toast(err.message, 'err'); }
+      }));
+      panel.querySelectorAll('[data-instr-del]').forEach((b) => (b.onclick = async () => {
+        if (!confirm('Delete this instruction?')) return;
+        try { await refreshInstr(await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify({ action: 'delete', id: +b.dataset.instrDel }) })); }
+        catch (err) { toast(err.message, 'err'); }
+      }));
+      const moveInstr = async (id, dir) => {
+        const ids = (instr.instructions || []).map((x) => x.id);
+        const i = ids.indexOf(id);
+        const j = i + dir;
+        if (i < 0 || j < 0 || j >= ids.length) return;
+        const t = ids[i]; ids[i] = ids[j]; ids[j] = t;
+        try { await refreshInstr(await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify({ action: 'reorder', ids }) })); }
+        catch (err) { toast(err.message, 'err'); }
+      };
+      panel.querySelectorAll('[data-instr-up]').forEach((b) => (b.onclick = () => moveInstr(+b.dataset.instrUp, -1)));
+      panel.querySelectorAll('[data-instr-down]').forEach((b) => (b.onclick = () => moveInstr(+b.dataset.instrDown, 1)));
+      panel.querySelector('[data-i-run]').onclick = async (e) => {
+        const box = panel.querySelector('[data-i-out]');
+        const message = panel.querySelector('[data-i-test]').value.trim();
+        if (!message) { toast('Type a message to test.', 'err'); return; }
+        e.currentTarget.disabled = true;
+        box.classList.remove('hidden');
+        box.textContent = 'Running the live pipeline\u2026';
+        try {
+          const r = await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify({ action: 'test', message }) });
+          box.innerHTML = '<div class="text-[10.5px] text-muted">matched: ' + esc(r.instruction ? ('instruction #' + r.instruction.id + ' \u00b7 ' + r.instruction.title) : (r.flow ? ('guide flow \u00b7 ' + r.flow) : (r.topic || 'general'))) + ' \u00b7 rules v' + esc(String(r.version || 0)) + '</div><div class="mt-1 whitespace-pre-wrap">' + esc(r.reply || '') + '</div>';
+        } catch (err) { box.textContent = err.message; }
+        finally { e.currentTarget.disabled = false; }
+      };
       panel.querySelector('[data-save-inst]').onclick = async (e) => {
         e.currentTarget.disabled = true;
         try {

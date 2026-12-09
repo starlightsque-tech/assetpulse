@@ -1490,6 +1490,18 @@ async function ensureChatSupport(env) {
        )`
     ),
     env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS emran_instructions (
+         id         INTEGER PRIMARY KEY AUTOINCREMENT,
+         title      TEXT NOT NULL,
+         body       TEXT NOT NULL,
+         match      TEXT,
+         active     INTEGER NOT NULL DEFAULT 1,
+         priority   INTEGER NOT NULL DEFAULT 100,
+         updated_by TEXT,
+         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ),
+    env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS worker_learning (
          id         INTEGER PRIMARY KEY AUTOINCREMENT,
          question   TEXT NOT NULL,
@@ -1543,6 +1555,10 @@ async function ensureChatSupport(env) {
   ]);
   try {
     await env.DB.prepare(`ALTER TABLE worker_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'reply'`).run();
+  } catch (_) {
+  }
+  try {
+    await env.DB.prepare(`ALTER TABLE chat_guides ADD COLUMN data TEXT`).run();
   } catch (_) {
   }
   tablesReady = true;
@@ -1675,13 +1691,23 @@ async function getGuide(env, threadId) {
   await ensureChatSupport(env);
   return env.DB.prepare("SELECT * FROM chat_guides WHERE thread_id = ?").bind(threadId).first();
 }
-async function setGuide(env, threadId, flow, step) {
+async function setGuide(env, threadId, flow, step, data = null) {
+  const payload = data && Object.keys(data).length ? JSON.stringify(data) : null;
   await env.DB.prepare(
-    `INSERT INTO chat_guides (thread_id, flow, step, status, updated_at)
-     VALUES (?, ?, ?, 'active', datetime('now'))
+    `INSERT INTO chat_guides (thread_id, flow, step, status, data, updated_at)
+     VALUES (?, ?, ?, 'active', ?, datetime('now'))
      ON CONFLICT(thread_id) DO UPDATE SET flow = excluded.flow, step = excluded.step,
-       status = 'active', updated_at = datetime('now')`
-  ).bind(threadId, flow, step).run();
+       status = 'active', data = COALESCE(excluded.data, chat_guides.data), updated_at = datetime('now')`
+  ).bind(threadId, flow, step, payload).run();
+}
+function guideData(row) {
+  if (!row || !row.data) return null;
+  try {
+    const d = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
+    return d && typeof d === "object" ? d : null;
+  } catch (_) {
+    return null;
+  }
 }
 async function stopGuide(env, threadId) {
   await env.DB.prepare(`UPDATE chat_guides SET status = 'done', updated_at = datetime('now') WHERE thread_id = ?`).bind(threadId).run();
@@ -1695,11 +1721,17 @@ async function startFlowGuide(env, threadId, key) {
   await setGuide(env, threadId, key, 0);
   return stepMeta(flows, key, 0);
 }
-function stepMeta(flows, flow, index) {
+function stepMeta(flows, flow, index, data = null) {
   const def = flows[flow];
   const step = def && def.steps[index];
   if (!step) return null;
   const launch = def.launch || step.page;
+  let instruction = step.say;
+  if (data && (data.amount || data.plan) && /amount/i.test(String(step.label || ""))) {
+    instruction += data.amount
+      ? ` Use the amount you told me: ${moneyLabel(data.amount)}.`
+      : ` Use the ${data.plan} plan you chose.`;
+  }
   return {
     flow,
     flowTitle: def.title,
@@ -1710,29 +1742,31 @@ function stepMeta(flows, flow, index) {
     selectors: step.selector ? [step.selector] : [],
     label: step.label,
     fallback: step.fallback,
-    instruction: step.say,
+    instruction,
     milestone: step.milestone || null,
     openPage: launch,
-    openLabel: def.launchLabel || `Open ${pageLabel(launch)}`
+    openLabel: def.launchLabel || `Open ${pageLabel(launch)}`,
+    amount: data && data.amount || null,
+    plan: data && data.plan || null
   };
 }
-function announce(flows, flow, index, prefix) {
+function announce(flows, flow, index, prefix, data = null) {
   const def = flows[flow];
   const step = def.steps[index];
   const head = `Step ${index + 1} of ${def.steps.length}`;
-  const meta = stepMeta(flows, flow, index);
+  const meta = stepMeta(flows, flow, index, data);
   const launch = meta.openPage;
   const lead = index === 0 ? `Tap **${meta.openLabel}** below and I will highlight each control on your own screen, one step at a time, until it is finished.` : `When you are on ${pageLabel(step.page)}, use **Show me here** and I will highlight **${step.label}** \u2014 or send a screenshot with \u{1F4CE}.`;
   return {
     body: `${prefix ? prefix + "\n\n" : ""}**${head} \xB7 ${def.title}**
-${step.say}
+${meta.instruction}
 
 ${lead}`,
     meta: { ...meta, screenshot: false },
     kind: "guide"
   };
 }
-function circled(flows, flow, index, attachmentId, anchor, page, found) {
+function circled(flows, flow, index, attachmentId, anchor, page, found, data = null) {
   const def = flows[flow];
   const step = def.steps[index];
   const nextIndex = index + 1;
@@ -1760,13 +1794,13 @@ ${next.say}`);
     body: lines.join("\n\n"),
     kind: "guide",
     meta: {
-      ...stepMeta(flows, flow, next ? nextIndex : index),
+      ...stepMeta(flows, flow, next ? nextIndex : index, data),
       attachmentId,
       anchor: ring,
       ringLabel: step.label,
       screenshot: false,
-      previous: stepMeta(flows, flow, index),
-      next: next ? stepMeta(flows, flow, nextIndex) : null,
+      previous: stepMeta(flows, flow, index, data),
+      next: next ? stepMeta(flows, flow, nextIndex, data) : null,
       complete: !next,
       openPage: next ? flows[flow].launch || def.steps[nextIndex].page : null,
       openLabel: next ? def.launchLabel || `Open ${pageLabel(flows[flow].launch || def.steps[nextIndex].page)}` : null
@@ -1819,7 +1853,7 @@ async function guideTurn(env, thread, opts) {
       return { body: def.done, kind: "auto", meta: { flow: row.flow, complete: true } };
     }
     await setGuide(env, thread.id, row.flow, idx + 1);
-    return announce(flows, row.flow, idx + 1, "Moving on.");
+    return announce(flows, row.flow, idx + 1, "Moving on.", guideData(row));
   }
   if (attachment) {
     let flow = row && row.status === "active" ? row.flow : detectFlow(text) || matchCustom(flows, text) || flowForPage(page);
@@ -1841,15 +1875,15 @@ async function guideTurn(env, thread, opts) {
     const stepNow = def.steps[Math.min(index, def.steps.length - 1)];
     const samePage = !page || page === stepNow.page;
     if (stepNow.selector && samePage && !found) {
-      const meta = stepMeta(flows, flow, Math.min(index, def.steps.length - 1));
+      const meta = stepMeta(flows, flow, Math.min(index, def.steps.length - 1), guideData(row));
       return {
         body: `You are on the right screen. **${stepNow.label}** is a little further down \u2014 tap **Show me here** and the app highlights it for you, or scroll until you see it and send the screenshot again. If you would rather skip ahead, tap **${meta.openLabel}** and I will guide you from the top of the page.`,
         kind: "guide",
         meta: { ...meta, screenshot: true }
       };
     }
-    const out = circled(flows, flow, Math.min(index, def.steps.length - 1), attachment.id, anchor, page, found);
-    if (index + 1 < def.steps.length) await setGuide(env, thread.id, flow, index + 1);
+    const out = circled(flows, flow, Math.min(index, def.steps.length - 1), attachment.id, anchor, page, found, guideData(row));
+    if (index + 1 < def.steps.length) await setGuide(env, thread.id, flow, index + 1, guideData(row));
     else await clearGuide(env, thread.id);
     return out;
   }
@@ -1879,7 +1913,7 @@ async function guideTurn(env, thread, opts) {
 
 When you are on ${pageLabel(step.page)}, send me a screenshot with \u{1F4CE} and I will circle the button. Say \u201Cnext\u201D when you have tapped it, or \u201Cstop\u201D to end the walkthrough.`,
       kind: "guide",
-      meta: { ...stepMeta(flows, row.flow, idx), screenshot: true }
+      meta: { ...stepMeta(flows, row.flow, idx, guideData(row)), screenshot: true }
     };
   }
   return null;
@@ -1896,10 +1930,10 @@ async function guideState(env, threadId, page) {
     const onPage = def.steps.findIndex((st5) => st5.page === p);
     if (onPage >= 0 && onPage > idx) {
       idx = onPage;
-      await setGuide(env, threadId, row.flow, idx);
+      await setGuide(env, threadId, row.flow, idx, guideData(row));
     }
   }
-  return { ...stepMeta(flows, row.flow, idx) };
+  return { ...stepMeta(flows, row.flow, idx, guideData(row)) };
 }
 async function advanceGuide(env, threadId, opts = {}) {
   const row = await getGuide(env, threadId).catch(() => null);
@@ -1942,7 +1976,7 @@ async function milestoneGuide(env, threadId, key, data = {}) {
   const total = def.steps.length;
   const idx = Math.min(row.step, total - 1);
   const step = def.steps[idx];
-  const meta = stepMeta(flows, row.flow, idx);
+  const meta = stepMeta(flows, row.flow, idx, guideData(row));
   if (!step.milestone || step.milestone !== String(key || "")) {
     return { ignored: true, guide: meta };
   }
@@ -2346,7 +2380,257 @@ async function logWorkerQuestion(env, question, topic, answered) {
   } catch (_) {
   }
 }
+
+/* ---------------------------------------------------------------- admin instructions
+   The owner's Worker-training list. Every active instruction is loaded fresh
+   (5s memory cache) and applied on every turn. Instructions always win over the
+   learned Q&A: a "Reply:" line is sent verbatim, "never say …" phrases join the
+   forbidden list, and the whole block is part of the support prompt context. */
+var instrCache = { at: 0, data: null };
+function invalidateInstructions() {
+  instrCache = { at: 0, data: null };
+}
+async function emranInstructionSet(env) {
+  const now = Date.now();
+  if (instrCache.data && now - instrCache.at < 5e3) return instrCache.data;
+  await ensureChatSupport(env);
+  let list = [];
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT id, title, body, COALESCE(match, '') AS match, active, priority, updated_by, updated_at
+         FROM emran_instructions ORDER BY priority ASC, id ASC`
+    ).all();
+    list = results || [];
+  } catch (_) {
+    list = [];
+  }
+  let version = 0;
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'emran_instructions_version'").first();
+    version = Number(row && row.value) || 0;
+  } catch (_) {
+  }
+  let updatedAt = "";
+  for (const r of list) if (String(r.updated_at || "") > updatedAt) updatedAt = String(r.updated_at || "");
+  const active = list.filter((r) => Number(r.active) === 1);
+  const data = { list, active, version, updatedAt: updatedAt || null };
+  instrCache = { at: now, data };
+  return data;
+}
+function instructionReplyText(body) {
+  const m = String(body || "").match(/(?:^|\n)\s*(?:reply|say|respond(?:\s+with)?)\s*:\s*([\s\S]+)$/i);
+  return m ? m[1].trim() : null;
+}
+function instructionMatches(ins, text) {
+  const raw = String(text || "").toLowerCase();
+  const needles = String(ins && ins.match || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  if (!needles.length) return false;
+  return needles.some((needle) => raw.includes(needle) || needle.split(/\s+/).every((w) => raw.includes(w)));
+}
+async function instructionDirective(env, text) {
+  let data;
+  try {
+    data = await emranInstructionSet(env);
+  } catch (_) {
+    return null;
+  }
+  const hit = (data.active || []).find((ins) => instructionMatches(ins, text) && instructionReplyText(ins.body));
+  if (!hit) return null;
+  return { id: hit.id, title: hit.title, body: instructionReplyText(hit.body) };
+}
+function instructionForbiddenPhrases(active) {
+  const out = [];
+  for (const ins of active || []) {
+    const re = /\b(?:never|do not|don't|dont|must not)\s+(?:say|tell|claim|promise|write|state|reply)(?:\s+(?:that|the user|users|an? investor))?\s*[:\-]?\s*["\u201C\u2018']?([^"\u201D\u2019'\n.]{3,140})/gi;
+    let m;
+    while ((m = re.exec(String(ins.body || "")))) {
+      const phrase = m[1].trim().toLowerCase();
+      if (phrase.length >= 3) out.push(phrase);
+    }
+  }
+  return out;
+}
+async function instructionsPrompt(env) {
+  try {
+    const data = await emranInstructionSet(env);
+    if (!data.active.length) return "";
+    const lines = data.active.map((ins, i) => `${i + 1}. ${ins.title}: ${String(ins.body || "").replace(/\s+/g, " ").trim()}`);
+    return `ADMIN INSTRUCTIONS \u2014 version ${data.version} (last updated ${data.updatedAt || "unknown"}). These override every FAQ, learned answer and rule below. Follow them exactly, in this order, on this and every reply:
+${lines.join("\n")}`;
+  } catch (_) {
+    return "";
+  }
+}
+
+/* ---------------------------------------------------------------- guide intents
+   Deposit / withdrawal / plan activation always go through ASK \u2192 PAGE BUTTON \u2192
+   GUIDED STEPS, never a canned answer. */
+function normaliseGuideText(raw) {
+  return String(raw || "").toLowerCase()
+    .replace(/\bdepsoit|\bdepost|\bdepoist|\bdeopsit|\bdepsite|\bdeposite\b/g, "deposit")
+    .replace(/\bwithdrwal|\bwithdrawl|\bwithdarw|\bwitdraw|\bwithdrawel|\bwithdraw\b/g, "withdraw")
+    .replace(/\binvesment|\binvestement|\binvst|\binvesst|\bactvate|\bactivte|\bactivat\w*/g, "invest");
+}
+function guideFlowIntent(raw) {
+  const t = normaliseGuideText(raw);
+  if (!t.trim()) return null;
+  if (/\b(human|operator|live agent|real person|representative)\b/.test(t)) return null;
+  if (/\b(cancel|stop|never ?mind|no thanks)\b/.test(t)) return null;
+  const statusAsk = /\b(status|pending|not credited|credited|failed|declined|stuck|still|reversed|wrong network|how long|why (is|has|was|did))\b/.test(t);
+  const helpAsk = /\b(help|guide|how (do|can|to|should)|show me|walk|steps?|i want|i need|please|start|begin)\b/.test(t);
+  if (statusAsk && !helpAsk) return null;
+  if (/\b(deposit|fund (my|the) account|top ?up|add money|payment slip)\b/.test(t)) return "deposit";
+  if (/\b(withdraw\w*|cash ?out)\b/.test(t)) return "withdraw";
+  if (/\b(invest|activate|activation|open (a|the) plan|start (a|the) plan|investment plan|buy (a|the) plan)\b/.test(t)) return "invest";
+  return null;
+}
+function parseMoney(raw) {
+  const text = String(raw || "").replace(/,/g, "");
+  const m = /\$\s*(\d+(?:\.\d+)?)/.exec(text) || /(\d+(?:\.\d+)?)\s*(?:usd|dollars?|\$)/i.exec(text) || /(?:^|\s)(\d{2,9}(?:\.\d+)?)(?:\s|$)/.exec(text);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function moneyLabel(n) {
+  return "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}
+async function livePlanChoices(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT name, slug, min_deposit, duration_days, daily_rate FROM plans WHERE active = 1 ORDER BY sort_order, id LIMIT 6"
+    ).all();
+    return (results || []).map((p) => ({
+      label: `${p.name} \xB7 ${Number(p.daily_rate)}% \xB7 ${Number(p.duration_days)}d`,
+      value: String(p.name)
+    }));
+  } catch (_) {
+    return [];
+  }
+}
+async function guideIntentTurn(env, thread, user2, text) {
+  if (!thread) return null;
+  const msg2 = String(text || "").trim();
+  if (!msg2) return null;
+  const state = await getEmranState(env, thread.id).catch(() => null);
+  const pending = state && state.state === "guide_qualify" && state.data && state.data.flow ? String(state.data.flow) : "";
+  if (pending) {
+    if (/^(cancel|stop|never ?mind|no thanks|forget it)[.! ]*$/i.test(msg2)) {
+      await clearEmranState(env, thread.id, "guide_qualify");
+      return { body: "No problem \u2014 I have cancelled that. Tell me what you need and I will take you straight to it.", kind: "auto" };
+    }
+    const flows = await loadFlows(env);
+    const def = flows[pending];
+    if (!def) {
+      await clearEmranState(env, thread.id, "guide_qualify");
+      return null;
+    }
+    let amount = 0;
+    let plan = "";
+    if (pending === "invest") {
+      const plans = await livePlanChoices(env);
+      const hit = plans.find((p) => msg2.toLowerCase().includes(String(p.value).toLowerCase()));
+      amount = parseMoney(msg2);
+      if (hit) plan = hit.value;
+      if (!hit && !amount && !/\d/.test(msg2)) {
+        return {
+          body: "I did not catch the plan. Which one would you like to activate?",
+          kind: "auto",
+          meta: { guide_intent: "invest", choices: plans }
+        };
+      }
+    } else {
+      amount = parseMoney(msg2);
+      if (!amount) {
+        if (/[a-z]{3,}/i.test(msg2) && !/\d/.test(msg2)) {
+          await clearEmranState(env, thread.id, "guide_qualify");
+          return null;
+        }
+        return {
+          body: pending === "deposit"
+            ? "Just the amount is enough to start \u2014 how much are you planning to deposit? (For example: 250)"
+            : "Just the amount is enough to start \u2014 how much would you like to withdraw? (For example: 100)",
+          kind: "auto",
+          meta: { guide_intent: pending }
+        };
+      }
+    }
+    const data = { amount: amount || null, plan: plan || null };
+    await setGuide(env, thread.id, pending, 0, data);
+    await clearEmranState(env, thread.id, "guide_qualify");
+    const meta = stepMeta(flows, pending, 0, data);
+    const target = pending === "invest"
+      ? (plan ? `the **${plan}** plan` : "your chosen plan")
+      : moneyLabel(amount);
+    return {
+      body: `Got it \u2014 ${target}. Tap **${def.launchLabel}** below, then **Start guided steps**, and I will circle every control on your own screen, one step at a time. You can stop any time or ask for a human.`,
+      kind: "guide",
+      meta: { ...meta, openPage: def.launch || meta.page, openLabel: def.launchLabel || "Open the page", startGuide: true, amount: data.amount, plan: data.plan }
+    };
+  }
+  const intent = guideFlowIntent(msg2);
+  if (!intent) return null;
+  const active = await getGuide(env, thread.id).catch(() => null);
+  if (active && active.status === "active") return null;
+  await setEmranState(env, thread.id, "guide_qualify", { flow: intent });
+  const question = intent === "deposit"
+    ? "How much are you planning to deposit?"
+    : intent === "withdraw"
+      ? "How much would you like to withdraw?"
+      : "Which investment plan would you like to activate?";
+  const meta = { guide_intent: intent };
+  if (intent === "invest") meta.choices = await livePlanChoices(env);
+  return { body: question, kind: "auto", meta };
+}
+
+/* ---------------------------------------------------------------- reply guardrails
+   Deterministic post-filter: the worker may never claim money moved unless a
+   real status lookup produced that line. */
+var FORBIDDEN_STATUS = [
+  /\byour\s+(deposit|payment)\s+(was|has been|is|were)\s+(successfully\s+)?(credited|received|approved|confirmed)\b/i,
+  /\byour\s+(withdrawal|withdraw(al)? request)\s+(was|has been|is|were)\s+(successfully\s+)?(approved|sent|paid|completed|processed)\b/i,
+  /\bwe\s+have\s+(credited|approved|sent|paid)\b/i,
+  /\b(i|we)\s+(have\s+)?(credited|approved|sent)\s+your\s+(deposit|withdrawal|payment)\b/i
+];
+function guardReply(env, reply, ctx = {}) {
+  if (!reply || !reply.body) return reply;
+  let body = String(reply.body).replace(/^\s*QA\s*:\s*/i, "").trim();
+  let blocked = FORBIDDEN_STATUS.some((re) => re.test(body));
+  let dynamic = [];
+  if (instrCache.data) dynamic = instructionForbiddenPhrases(instrCache.data.active);
+  if (!blocked && dynamic.length) {
+    const low = body.toLowerCase();
+    blocked = dynamic.some((p) => low.includes(p));
+  }
+  const flow = ctx.flow || (reply.meta && reply.meta.flow) || null;
+  if (blocked) {
+    console.warn("emran guardrail blocked a status claim", { flow: flow || "unknown" });
+    const safe = flow === "deposit" || /deposit|payment/i.test(body)
+      ? "I will not guess about your money. Let me take you through the deposit screen step by step so you can see exactly what was submitted \u2014 and if you want the status checked, I will open a review with your transaction reference."
+      : /withdraw/i.test(body)
+        ? "I will not guess about your money. Let me take you through the withdrawal screen step by step, and if you want the status checked I will escalate it to a human who can look at your account."
+        : "I cannot confirm that status from here, and I will not guess about your money. Tell me what you were doing and I will guide you to the right screen, or connect you to a human who can check it.";
+    return {
+      ...reply,
+      body: safe,
+      kind: flow ? "guide" : "auto",
+      meta: { ...reply.meta || {}, guardrail: "blocked_status_claim", flow: flow || reply.meta && reply.meta.flow || null }
+    };
+  }
+  if (body !== reply.body) return { ...reply, body };
+  return reply;
+}
+__name(emranInstructionSet, "emranInstructionSet");
+__name(instructionDirective, "instructionDirective");
+__name(guardReply, "guardReply");
+__name(guideIntentTurn, "guideIntentTurn");
 async function supportAnswer(env, text, caseId, opts = {}) {
+  const directive = await instructionDirective(env, text).catch(() => null);
+  if (directive) {
+    const body = polishReply(directive.body);
+    logWorkerQuestion(env, text, "instruction", true).catch(() => {
+    });
+    return guardReply(env, { topic: "instruction", body, rule: null, instruction: directive.id, instructionTitle: directive.title }, {});
+  }
   const cfg = await workerRules(env).catch(() => ({ rules: [], instructions: "" }));
   const hit = cfg.rules.find((r) => matchesRule(r, text) && r.kind !== "instruction");
   const mode = String(hit && hit.mode || "reply");
@@ -2376,7 +2660,7 @@ ${hit.reply}` };
   const body = polishReply(out.body);
   logWorkerQuestion(env, text, out.topic, !!(hit || out.body && out.body.length > 40)).catch(() => {
   });
-  return { ...out, body, rule: hit ? hit.id : null };
+  return guardReply(env, { ...out, body, rule: hit ? hit.id : null }, {});
 }
 async function learnAppPages(env) {
   await ensureChatSupport(env);
@@ -10972,6 +11256,104 @@ ${esc3(copy.body)}`,
 }
 __name(sendReminder, "sendReminder");
 
+async function emranInstructionRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 }) {
+  if (!path.startsWith("/api/admin/emran-instructions")) return null;
+  await ensureChatSupport(env);
+  const who = admin && (admin.username || admin.email) || "admin";
+  const status = async () => {
+    const data = await emranInstructionSet(env);
+    return {
+      ok: true,
+      version: data.version,
+      updated_at: data.updatedAt,
+      instructions: data.list,
+      count: data.list.length,
+      active: data.active.length
+    };
+  };
+  const bump = async () => {
+    let v = 0;
+    try {
+      const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'emran_instructions_version'").first();
+      v = Number(row && row.value) || 0;
+    } catch (_) {
+    }
+    await saveSetting(env, "emran_instructions_version", String(v + 1));
+    invalidateInstructions();
+    return v + 1;
+  };
+  if (method === "GET" && path === "/api/admin/emran-instructions") return json4(await status());
+  if (method === "POST" && (path === "/api/admin/emran-instructions" || path === "/api/admin/emran-instructions/save")) {
+    const payload = await body();
+    const action = String(payload.action || "save").toLowerCase();
+    if (action === "delete") {
+      const id = Number(payload.id);
+      if (!id) return bad2("Which instruction should I delete?");
+      await env.DB.prepare("DELETE FROM emran_instructions WHERE id = ?").bind(id).run();
+      const version = await bump();
+      return json4({ ok: true, message: "Instruction deleted — it stops applying on the next message.", version, ...(await status()) });
+    }
+    if (action === "toggle") {
+      const id = Number(payload.id);
+      if (!id) return bad2("Which instruction should I toggle?");
+      const active = payload.active === true || payload.active === 1 || payload.active === "1" ? 1 : 0;
+      await env.DB.prepare("UPDATE emran_instructions SET active = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?").bind(active, who, id).run();
+      const version = await bump();
+      return json4({ ok: true, message: active ? "Instruction enabled — live now." : "Instruction paused — no longer applied.", version, ...(await status()) });
+    }
+    if (action === "reorder") {
+      const ids = Array.isArray(payload.ids) ? payload.ids.map(Number).filter(Boolean) : [];
+      if (!ids.length) return bad2("Send the instruction ids in the new order.");
+      for (let i = 0; i < ids.length; i++) {
+        await env.DB.prepare("UPDATE emran_instructions SET priority = ?, updated_by = ?, updated_at = datetime('now') WHERE id = ?").bind((i + 1) * 10, who, ids[i]).run();
+      }
+      const version = await bump();
+      return json4({ ok: true, message: "Order saved — the next message follows it.", version, ...(await status()) });
+    }
+    if (action === "test") {
+      const message = String(payload.message || "").trim();
+      if (!message) return bad2("Type a message to test.");
+      const data = await emranInstructionSet(env);
+      const directive = await instructionDirective(env, message).catch(() => null);
+      const flow = guideFlowIntent(message);
+      const pending = await getEmranState(env, payload.threadId || 0).catch(() => null);
+      const answer = await supportAnswer(env, message, "PREVIEW", { agentsOnline: true }).catch((e) => ({ body: String(e && e.message || e), topic: "error" }));
+      return json4({
+        ok: true,
+        message,
+        reply: answer.body,
+        topic: answer.topic,
+        instruction: directive ? { id: directive.id, title: directive.title } : null,
+        flow: flow || null,
+        version: data.version,
+        active: data.active.length
+      });
+    }
+    const id = Number(payload.id) || 0;
+    const title = String(payload.title || "").trim().slice(0, 120);
+    const text = String(payload.body || "").trim().slice(0, 4000);
+    if (!title) return bad2("Give the instruction a short title.");
+    if (!text) return bad2("Write what Emran must do.");
+    const match = String(payload.match || "").trim().slice(0, 300);
+    const active = payload.active === false || payload.active === 0 || payload.active === "0" ? 0 : 1;
+    const priority = Number.isFinite(Number(payload.priority)) ? Number(payload.priority) : 100;
+    if (id) {
+      await env.DB.prepare(
+        `UPDATE emran_instructions SET title = ?, body = ?, match = ?, active = ?, priority = ?,
+           updated_by = ?, updated_at = datetime('now') WHERE id = ?`
+      ).bind(title, text, match, active, priority, who, id).run();
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO emran_instructions (title, body, match, active, priority, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, datetime('now'))`
+      ).bind(title, text, match, active, priority, who).run();
+    }
+    const version = await bump();
+    return json4({ ok: true, message: id ? "Instruction updated — live on the next message." : "Instruction added — live on the next message.", version, ...(await status()) });
+  }
+  return bad2("Unknown instruction action.", 404);
+}
+__name(emranInstructionRoutes, "emranInstructionRoutes");
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -10980,6 +11362,10 @@ async function featureAdminRoutes(ctx) {
       env, url: ctx.url, path, method, body, user: admin, json: json4, bad: bad2
     });
     if (trkAdmin) return trkAdmin;
+  }
+  {
+    const insAdmin = await emranInstructionRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 });
+    if (insAdmin) return insAdmin;
   }
   if (path === "/api/admin/deposits" && method === "GET") {
     await ensureDepositCreditSchema(env).catch(() => {
@@ -23311,6 +23697,19 @@ I am still reviewing your withdrawal in the background \u2014 I will come back t
         const property = await liveChatProperty(env);
         reply = yes ? { body: "Connecting you now \u2014 the live chat is open. A human customer service agent is on the other side, and you can come back here any time.", kind: "livechat", meta: { property }, topic: "livechat" } : { body: "No problem at all \u2014 we will keep chatting here. I am here for anything you need.", kind: "offer_no", meta: { offer: "declined" }, topic: "livechat" };
       }
+      if (!reply) {
+        const gi = await guideIntentTurn(env, thread, user2, msg2).catch(() => null);
+        if (gi) reply = { ...gi, kind: gi.kind || "auto" };
+      }
+      if (!reply) {
+        const ins = await instructionDirective(env, msg2).catch(() => null);
+        if (ins) reply = {
+          body: ins.body,
+          kind: "auto",
+          topic: "instruction",
+          meta: { instruction: ins.id, instructionTitle: ins.title }
+        };
+      }
       if (!reply && parts.length > 1) {
         const answers = [];
         for (const part of parts) {
@@ -23371,6 +23770,7 @@ I am here for the rest of it as well \u2014 just reply here.`
 ${reply.body}` };
       }
       if (reply) reply = await brainFinish(env, { text: msg2, user: user2, thread, reply, reading }).catch(() => reply);
+      if (reply) reply = guardReply(env, reply, { flow: reply.meta && reply.meta.flow || null });
       /* a human/live-chat handoff always renders the action button that opens
          the Brevo chatbox, whichever answer path produced the reply */
       if (reply && (reply.topic === "handoff" || reply.kind === "handoff") && !(reply.meta && reply.meta.livechat)) {
