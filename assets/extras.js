@@ -2102,12 +2102,14 @@ export const EXTRA_ADMIN_TABS = {
       box.setAttribute('aria-label', 'Payment slip');
       box.style.cssText = 'position:fixed;inset:0;z-index:120;background:rgba(12,18,28,.72);display:flex;align-items:center;justify-content:center;padding:12px;overflow:auto';
       box.innerHTML = `<div style="width:min(760px,100%);max-height:92vh;display:flex;flex-direction:column;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 28px 70px -28px rgba(0,0,0,.6)">
-        <div style="display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid #e6e8ec">
-          <div style="flex:1;min-width:0"><b style="font-size:12.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Payment slip · ${esc(u.full_name || u.email || '')}</b>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:11px 12px;border-bottom:1px solid #e6e8ec">
+          <div style="flex:1 1 210px;min-width:0"><b style="font-size:12.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Payment slip · ${esc(u.full_name || u.email || '')}</b>
             <span style="font-size:10px;color:#6b7280">Request #${esc(String(u.id))} · ${esc(u.to_tier || '')} · ${fmtUSD(u.fee)}</span></div>
-          <button type="button" class="btn btn-ghost btn-sm" data-slip-open>Open original</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-slip-download>Download</button>
-          <button type="button" class="btn btn-dark btn-sm" data-slip-close>Close</button>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-left:auto">
+            <button type="button" class="btn btn-ghost btn-sm" data-slip-open>Open original</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-slip-download>Download</button>
+            <button type="button" class="btn btn-dark btn-sm" data-slip-close>Close</button>
+          </div>
         </div>
         <div data-slip-body style="flex:1;min-height:0;background:#0b1220;display:flex;align-items:center;justify-content:center;padding:10px;overflow:auto"></div>
         <div style="padding:8px 12px;font-size:10px;color:#6b7280;border-top:1px solid #e6e8ec">Shown inside the admin console — the panel and your session stay where they are.</div>
