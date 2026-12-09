@@ -1,12 +1,12 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=55';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=58';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=58';
 import { renderBook } from './book.js?v=28';
-import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=35';
+import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=36';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -1059,7 +1059,7 @@ VIEWS['active-plans'] = async () => {
           <div><span class="label-xs block">Matures</span>${dateShort(i.ends_at)}</div>
         </div>
         <div class="mt-1 flex flex-wrap gap-3 text-[10px] text-muted">
-          <span>Plan percentage ${pct((i.payout_multiplier_bp || 10000) / 100, 0)}</span>
+          <span>Plan percentage ${Number((Number(i.daily_rate) || 0).toFixed(2))}% daily</span>
           <span>${poolDays} pool day${poolDays === 1 ? '' : 's'} credited</span>
         </div>
         <p class="mt-2 text-[10px] text-muted">Daily profit = trade multiplier % × (investor pool for the day × your capital ÷ total active capital). Profit + capital are credited when the plan matures.</p>

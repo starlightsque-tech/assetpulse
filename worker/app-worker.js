@@ -298,6 +298,30 @@ async function ensureEngine(env) {
   }
   schemaReady = true;
 }
+/* The admin-set plans.daily_rate is the single source of truth. Investment
+   rows snapshot it at activation, so repair any active row whose snapshot has
+   drifted (older default multipliers) before it is displayed or settled.
+   Completed plans keep their historical rate: their payout is already booked. */
+async function syncActivePlanRates(env) {
+  try {
+    /* the legacy basis-point column is derived, never authoritative */
+    await env.DB.prepare(
+      `UPDATE plans SET payout_multiplier_bp = CAST(ROUND(daily_rate * 100) AS INTEGER)
+        WHERE ABS(COALESCE(payout_multiplier_bp, 0) - daily_rate * 100) > 0.5`
+    ).run();
+  } catch (_) {
+  }
+  try {
+    await env.DB.prepare(
+      `UPDATE investments
+          SET daily_rate = (SELECT p.daily_rate FROM plans p WHERE p.id = investments.plan_id)
+        WHERE status = 'active' AND plan_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM plans p WHERE p.id = investments.plan_id)
+          AND ABS(COALESCE(daily_rate, 0) - (SELECT p.daily_rate FROM plans p WHERE p.id = investments.plan_id)) > 0.000001`
+    ).run();
+  } catch (_) {
+  }
+}
 async function ingestPoolDay(env, run, { source = "portal", investorPool, netPnl, reserve, treasury } = {}) {
   await ensureEngine(env);
   const day = String(run?.cycle_date || "").slice(0, 10);
@@ -415,13 +439,14 @@ async function activeCapital(env, day) {
 }
 async function distributeDay(env, day) {
   await ensureEngine(env);
+  await syncActivePlanRates(env);
   day = String(day || "").slice(0, 10);
   const pool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(day).first();
   if (!pool) return { ok: false, error: "pool_day_missing", day };
   if (Number(pool.distributed) === 1) return { ok: true, already: true, day, paid: 0 };
   const { results: plans } = await env.DB.prepare(
     `SELECT i.id, i.user_id, i.principal, i.accrued_amount,
-            COALESCE(i.daily_rate, p.daily_rate, 0) AS multiplier_pct,
+            COALESCE(p.daily_rate, i.daily_rate, 0) AS multiplier_pct,
             p.name AS plan_name
        FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
       WHERE i.status = 'active' AND date(i.started_at) <= ? AND date(i.ends_at) >= ?`
@@ -475,7 +500,8 @@ async function distributePending(env, limit = 60) {
 }
 async function settleMatured(env, userId = null) {
   await ensureEngine(env);
-  const sql = `SELECT i.*, p.name AS pname, p.payout_multiplier_bp AS mult, u.auto_reinvest, u.reinvest_slots, u.reinvest_used, u.tier
+  await syncActivePlanRates(env);
+  const sql = `SELECT i.*, p.name AS pname, COALESCE(p.daily_rate, i.daily_rate, 0) AS plan_rate, u.auto_reinvest, u.reinvest_slots, u.reinvest_used, u.tier
                  FROM investments i
                  LEFT JOIN plans p ON p.id = i.plan_id
                  LEFT JOIN users u ON u.id = i.user_id
@@ -489,7 +515,7 @@ async function settleMatured(env, userId = null) {
       `SELECT COALESCE(SUM(amount),0) AS s, COUNT(*) AS n FROM plan_daily_returns WHERE investment_id = ?`
     ).bind(inv.id).first();
     const returnsSum = money(share?.s ?? 0);
-    const planPct = Number(inv.daily_rate) || 0;
+    const planPct = Number(inv.plan_rate) || 0;
     const mult = Math.round(planPct * 100) || 1e4;
     const totalPayout = money(returnsSum);
     const profit = money(totalPayout - 0);
@@ -550,7 +576,7 @@ async function settleMatured(env, userId = null) {
           env.DB.prepare(
             `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, ends_at, plan_name)
              VALUES (?, ?, ?, ?, ?, datetime('now', '+' || ? || ' days'), ?)`
-          ).bind(inv.user_id, inv.plan_id, inv.principal, inv.daily_rate, inv.duration_days, inv.duration_days, planName),
+          ).bind(inv.user_id, inv.plan_id, inv.principal, planPct, inv.duration_days, inv.duration_days, planName),
           env.DB.prepare(
             `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, note)
              VALUES (?, ?, 'capital', 'allocation', ?, 'Auto-reinvest \u2014 principal rolled into a new cycle')`
@@ -778,7 +804,7 @@ async function engineState(env, userId, opts = {}) {
     `SELECT COALESCE(SUM(i.accrued_amount),0) AS accrued,
             COUNT(*) AS plans,
             COALESCE(SUM(i.principal),0) AS capital,
-            COALESCE(SUM(i.principal * COALESCE(i.daily_rate, p.daily_rate, 0) / 100.0),0) AS weighted
+            COALESCE(SUM(i.principal * COALESCE(p.daily_rate, i.daily_rate, 0) / 100.0),0) AS weighted
        FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
       WHERE i.user_id = ? AND i.status = 'active'`
   ).bind(userId).first();
@@ -819,7 +845,7 @@ async function engineState(env, userId, opts = {}) {
       duration_days: duration,
       day_index: Math.min(duration, offset + 1),
       day_offset: offset,
-      daily_rate: Number(r.daily_rate || r.plan_rate) || 0,
+      daily_rate: Number(r.plan_rate || r.daily_rate) || 0,
       today: nowIso.slice(0, 10),
       started_at: r.started_at,
       ends_at: r.ends_at
@@ -12147,17 +12173,17 @@ async function featureAdminRoutes(ctx) {
     if (id) {
       await env.DB.prepare(
         `UPDATE plans SET name = ?, risk = ?, daily_rate = ?, duration_days = ?, min_deposit = ?, max_deposit = ?,
-                highlight = ?, active = ?, sort_order = ? WHERE id = ?`
-      ).bind(name, risk, rate, days, min, max, body.highlight ? 1 : 0, body.active === false ? 0 : 1, +body.sort_order || 0, id).run();
+                payout_multiplier_bp = ?, highlight = ?, active = ?, sort_order = ? WHERE id = ?`
+      ).bind(name, risk, rate, days, min, max, Math.round(rate * 100), body.highlight ? 1 : 0, body.active === false ? 0 : 1, +body.sort_order || 0, id).run();
       return json4({ ok: true, message: "Plan updated." });
     }
     const slug = n(body.slug, 30).toLowerCase().replace(/[^a-z0-9-]/g, "") || name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const exists = await env.DB.prepare("SELECT id FROM plans WHERE slug = ?").bind(slug).first();
     if (exists) return bad2("A plan with that slug already exists.", 409);
     await env.DB.prepare(
-      `INSERT INTO plans (slug, name, risk, daily_rate, duration_days, min_deposit, max_deposit, highlight, active, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(slug, name, risk, rate, days, min, max, body.highlight ? 1 : 0, body.active === false ? 0 : 1, +body.sort_order || 0).run();
+      `INSERT INTO plans (slug, name, risk, daily_rate, duration_days, min_deposit, max_deposit, payout_multiplier_bp, highlight, active, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(slug, name, risk, rate, days, min, max, Math.round(rate * 100), body.highlight ? 1 : 0, body.active === false ? 0 : 1, +body.sort_order || 0).run();
     return json4({ ok: true, message: "Plan created." });
   }
   if (path === "/api/admin/programs" && method === "GET") {
@@ -21582,10 +21608,12 @@ async function api(request, env, url) {
     }
     await ensureInvestmentStart(env).catch(() => {
     });
+    await syncActivePlanRates(env);
     const state = await engineState(env, user2.id, { cycle: true });
     const gate = await canActivate(env, user2.id);
     const { results: plans } = await env.DB.prepare(
-      `SELECT slug, name, risk, duration_days, min_deposit, max_deposit, payout_multiplier_bp, sort_order
+      `SELECT slug, name, risk, daily_rate, duration_days, min_deposit, max_deposit,
+              CAST(ROUND(daily_rate * 100) AS INTEGER) AS payout_multiplier_bp, sort_order
          FROM plans WHERE active = 1 ORDER BY sort_order, id`
     ).all();
     return json3({ ok: true, ...state, can_activate: gate.ok, reason: gate.reason || null, plans: plans || [] });
@@ -22441,6 +22469,7 @@ async function api(request, env, url) {
     });
     await ensureInvestmentStart(env).catch(() => {
     });
+    await syncActivePlanRates(env);
     try {
       await settleMatured(env, user2.id);
     } catch (_) {
@@ -22449,7 +22478,7 @@ async function api(request, env, url) {
     const { results: investments } = await env.DB.prepare(
       `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
               i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
-              p.name AS plan, p.risk, p.slug, p.payout_multiplier_bp
+              p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate
          FROM investments i JOIN plans p ON p.id = i.plan_id
         WHERE i.user_id = ? ORDER BY i.id DESC`
     ).bind(user2.id).all();
@@ -22464,7 +22493,13 @@ async function api(request, env, url) {
       const k = pd.investment_id;
       (daysByPlan[k] || (daysByPlan[k] = [])).push({ day: String(pd.day || "").slice(0, 10), amount: Number(pd.amount) || 0 });
     }
-    const investmentsOut = (investments || []).map((iv) => ({ ...iv, daily_returns: daysByPlan[iv.id] || [] }));
+    const investmentsOut = (investments || []).map((iv) => ({
+      ...iv,
+      daily_rate: iv.status === "active"
+        ? (Number(iv.plan_daily_rate) || Number(iv.daily_rate) || 0)
+        : (Number(iv.daily_rate) || 0),
+      daily_returns: daysByPlan[iv.id] || []
+    }));
     const { results: ledger } = await env.DB.prepare(
       `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
         ORDER BY id DESC LIMIT 60`
@@ -24574,7 +24609,8 @@ ${reply.body}` };
         const latest = (days || [])[0] || null;
         const rate = latest ? Number(latest.pool_rate) || 0 : 0;
         const { results: rows } = await env.DB.prepare(
-          `SELECT i.id, COALESCE(i.plan_name, p.name, 'Plan') AS plan, i.principal, i.daily_rate,
+          `SELECT i.id, COALESCE(i.plan_name, p.name, 'Plan') AS plan, i.principal,
+                  COALESCE(p.daily_rate, i.daily_rate, 0) AS daily_rate,
                   i.duration_days, i.accrued_days, i.accrued_amount, i.ends_at, u.username
              FROM investments i
              LEFT JOIN plans p ON p.id = i.plan_id

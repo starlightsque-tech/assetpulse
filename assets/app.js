@@ -686,21 +686,26 @@ const stars = (n = 4) =>
 const VIP_PLAN_SLUGS = ['elite', 'vip', 'vip-plus'];
 export const isVipPlan = (p) => VIP_PLAN_SLUGS.includes(String(p && p.slug));
 
+/* percentages are shown without trailing zeros: 3, 3.5, 21, 49 */
+const ratePct = (v) => `${Number((Number(v) || 0).toFixed(2))}%`;
+
 export const planCard = (p) => {
   const riskCls = p.risk === 'Baixo' ? '' : p.risk === 'Alto' ? ' high' : ' med';
   const riskTxt = p.risk === 'Baixo' ? 'Low Risk' : p.risk === 'Alto' ? 'High Risk' : 'Medium Risk';
-  const total = p.daily_rate * p.duration_days;
-  const est = (p.min_deposit * total) / 100;
+  /* the admin's daily rate is the source of truth; the card shows only the
+     total for the whole duration (daily rate × duration) */
+  const total = (Number(p.daily_rate) || 0) * (Number(p.duration_days) || 0);
+  const est = ((Number(p.min_deposit) || 0) * total) / 100;
   return `
   <article class="plan-card">
     <div class="flex items-start justify-between">
       <div><h3 class="display text-[15px] font-bold">${esc(p.name)}</h3><span class="risk-pill${riskCls} mt-1.5">${riskTxt}</span></div>
-      <div class="text-right leading-none"><div class="display text-[26px] font-bold tracking-tight">${pct(p.daily_rate, 1)}</div><div class="text-[9px] uppercase tracking-wide text-muted mt-1">daily ROI</div></div>
+      <div class="text-right leading-none"><div class="display text-[26px] font-bold tracking-tight">${ratePct(total)}</div><div class="text-[9px] uppercase tracking-wide text-muted mt-1">Total ROI</div></div>
     </div>
     <div class="mt-3">${stars(p.risk === 'Alto' ? 3 : 4)}</div>
     <div class="mt-3 grid grid-cols-2 gap-2">
       <div class="info-tile"><span class="mt-0.5 text-muted">${ICONS.clock}</span><span><span class="lbl block">Duration</span><span class="val">${p.duration_days} days</span></span></div>
-      <div class="info-tile"><span class="mt-0.5 text-muted">${ICONS.percent}</span><span><span class="lbl block">Total return</span><span class="val">${pct(total, 1)}</span></span></div>
+      <div class="info-tile"><span class="mt-0.5 text-muted">${ICONS.percent}</span><span><span class="lbl block">Total return</span><span class="val">${ratePct(total)}</span></span></div>
       <div class="info-tile"><span class="mt-0.5 text-muted">${ICONS.dollar}</span><span><span class="lbl block">Min deposit</span><span class="val">${fmtUSD(p.min_deposit, 0)}</span></span></div>
       <div class="info-tile"><span class="mt-0.5 text-muted">${ICONS.dollar}</span><span><span class="lbl block">Max deposit</span><span class="val">${p.max_deposit ? fmtUSD(p.max_deposit, 0) : 'No limit'}</span></span></div>
     </div>
@@ -945,7 +950,7 @@ PAGES.performance = async () => {
      No live earnings counter or plan rows here — this page is read logged out. */
   const revHost = document.getElementById('ap-revenue');
   if (revHost) {
-    import('./ledger-card.js?v=29')
+    import('./ledger-card.js?v=36')
       .then(({ renderLedgerCard, injectLedgerStyles }) => {
         injectLedgerStyles();
         return renderLedgerCard(revHost, { days: 30, showPlans: false, publicView: true, height: 216 });

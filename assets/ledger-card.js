@@ -16,7 +16,7 @@
    that the user is reading without flicker.
    ========================================================================= */
 
-import { api, esc, fmtUSD, compact } from './app.js?v=55';
+import { api, esc, fmtUSD, compact } from './app.js?v=58';
 
 const NUM = (v) => Number(v) || 0;
 
@@ -146,7 +146,7 @@ function planRow(plan) {
       </div>
       <div class="aprev-bar"><i data-bar style="width:0%"></i></div>
       <div class="aprev-plan-meta">
-        Principal ${fmtUSD(NUM(plan.principal), 0)} · ${NUM(plan.daily_rate).toFixed(1)}% daily ·
+        Principal ${fmtUSD(NUM(plan.principal), 0)} · ${Number((NUM(plan.daily_rate) || 0).toFixed(2))}% daily ·
         <span data-timer class="aprev-timer">—</span>
       </div>
     </div>
