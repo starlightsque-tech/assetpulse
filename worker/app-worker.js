@@ -23777,7 +23777,7 @@ ${reply.body}` };
         reply = { ...reply, meta: { ...reply.meta || {}, livechat: true } };
       }
       if (reply && reply.kind === "guide") reply.topic = reply.meta && reply.meta.flow ? reply.meta.flow : "guide";
-      if (reply && firstTurn && !agentsOnline && reply.kind === "auto" && !reply.meta?.waiting && !(reading && reading.intent && reading.intent.key === "greeting")) {
+      if (reply && firstTurn && !agentsOnline && reply.kind === "auto" && !reply.meta?.waiting && !(reply.meta && reply.meta.guide_intent) && !(reading && reading.intent && reading.intent.key === "greeting")) {
         const who = salute(user2);
         reply.body = `Good day and welcome to Assetpulse, ${who}! Thank you for contacting Assetpulse Support. Our human live support agents are busy at the moment, but I will keep checking for an available agent and let you know. Meanwhile I am here with you and I will not leave your case half-solved.
 
