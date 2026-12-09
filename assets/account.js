@@ -1,10 +1,11 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=58';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=59';
 import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=35';
 import { renderPortal } from './portal-admin.js?v=29';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=58';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=59';
+import { verifiedMark } from './verified.js?v=1';
 import { renderBook } from './book.js?v=28';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=36';
 
@@ -158,22 +159,8 @@ function balCard({ cls, label, primary, secondary, note }) {
   </div>`;
 }
 
-/* Verification mark.
-   Free tier   → the word "verified" in green, no badge.
-   Upgraded    → the star badge with "verified*" underneath it. */
-const PAID_TIERS = new Set(['premium', 'supreme', 'unlimited']);
-function verifiedMark(emailVerified, tierKey) {
-  if (!emailVerified) return '<a class="badge-warn" href="/verify-notice" style="text-decoration:none">Verify Account</a>';
-  if (!PAID_TIERS.has(String(tierKey || 'free'))) {
-    return '<span class="v-verified-text">verified</span>';
-  }
-  return `<span class="v-verified-badge" title="Verified account" aria-label="Verified account">
-    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false">
-      <circle cx="10" cy="10" r="9" fill="#1a6def"></circle>
-      <path d="M5.9 10.3l2.5 2.5 5.7-5.8" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"></path>
-    </svg>
-  </span>`;
-}
+/* Verification mark lives in ./verified.js so the dashboard, settings card,
+   app sidebar and admin Users list all render the exact same badge. */
 
 const qa = (href, label, icon, tone = 'blue', extra = '') => `
   <a class="quick-tile" href="${href}" ${extra}>
@@ -1997,7 +1984,7 @@ VIEWS.settings = async () => {
     <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Account</h2>
       <div class="mt-2 grid gap-2 text-[12px] sm:grid-cols-2">
-        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b>${esc((TIER[u.tier] || TIER.free).label)}</b></div>
+        <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Tier</span><b class="inline-flex items-center gap-1">${esc((TIER[u.tier] || TIER.free).label)} ${verifiedMark(u.emailVerified, u.tier)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Reinvestment slots</span><b>${(d.slots && d.slots.total) || 0} · ${esc((TIER[u.tier] || TIER.free).label)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">KYC</span><b class="${u.kycStatus === 'verified' ? 'text-green' : 'text-[#b26a00]'}">${esc(u.kycStatus)}</b></div>
         <div class="flex justify-between rounded-lg bg-page px-3 py-2"><span class="text-muted">Member since</span><b>${dateShort(u.since)}</b></div>
@@ -3212,7 +3199,7 @@ ADMIN_TABS.users = async (panel) => {
     const { users } = await api(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`);
     $('[data-rows]').innerHTML = users.map((u) => `<tr>
       <td><div class="flex items-center gap-2">${avatarHtml(u, 30)}
-        <div><div class="font-medium">${esc(u.full_name)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></div></div></td>
+        <div><div class="font-medium">${esc(u.full_name)} ${verifiedMark(u.email_verified, u.tier)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></div></div></td>
       <td class="text-muted">${esc(u.country || '—')}</td>
       <td>${esc(u.tier)}${u.role === 'admin' ? ' <span class="badge-on">admin</span>' : ''}</td>
       <td class="numeric">${fmtUSD(u.capital)}</td>

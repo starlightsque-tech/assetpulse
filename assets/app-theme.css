@@ -214,7 +214,8 @@ body[data-chrome="app"] .slots-card .bg-green\/10 { background: rgba(110, 231, 1
   line-height: 0;
   vertical-align: -3px;
 }
-.v-verified-badge svg {
+.v-verified-badge svg,
+.v-verified-badge img {
   display: block;
   width: 16px;
   height: 16px;

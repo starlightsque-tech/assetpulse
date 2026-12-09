@@ -10658,9 +10658,12 @@ async function featureRoutes(ctx) {
       `SELECT id FROM upgrade_requests WHERE user_id = ? AND status = 'pending'`
     ).bind(user2.id).first();
     if (pending) return bad2("You already have an upgrade request awaiting review.", 409);
+    /* status/created_at are written explicitly: the Postgres copy of this table
+       has no usable column defaults, so omitting them created NULL rows that the
+       admin console could never approve. */
     await env.DB.prepare(
-      `INSERT INTO upgrade_requests (user_id, from_tier, to_tier, fee, method, address, slip)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO upgrade_requests (user_id, from_tier, to_tier, fee, method, address, slip, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'))`
     ).bind(user2.id, user2.tier, to, fee, method2, address, slip).run();
     await notify2(env, user2.id, {
       title: "Upgrade request submitted",
@@ -12041,21 +12044,25 @@ async function featureAdminRoutes(ctx) {
     if (!["approve", "reject"].includes(action)) return bad2("Action must be approve or reject.");
     const req = await env.DB.prepare("SELECT * FROM upgrade_requests WHERE id = ?").bind(id).first();
     if (!req) return bad2("Upgrade request not found.", 404);
-    if (req.status !== "pending") return bad2(`This request is already ${req.status}.`, 409);
+    if (req.status !== "pending") return bad2(`This request is already ${req.status || "reviewed"}.`, 409);
     const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(req.user_id).first();
+    if (!target) return bad2("The account for this request no longer exists.", 404);
+    const note = n(body.note, 300) || null;
+    /* Claim the pending row atomically: a double-tap (or two tabs) can only win
+       once, so the tier is applied exactly once. A losing request gets 409 and
+       the UI shows it inline instead of re-applying the upgrade. */
+    const claim = await env.DB.prepare(
+      `UPDATE upgrade_requests SET status = ?, note = ?, reviewed_by = ?, reviewed_at = datetime('now')
+        WHERE id = ? AND status = 'pending'`
+    ).bind(action === "approve" ? "approved" : "rejected", note, admin.username || admin.email, id).run();
+    if (!Number(claim.meta && claim.meta.changes) || Number(claim.meta.changes) < 1) {
+      return bad2("This request was already reviewed by another admin action.", 409);
+    }
     if (action === "reject") {
-      await env.DB.prepare(
-        `UPDATE upgrade_requests SET status = 'rejected', note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?`
-      ).bind(n(body.note, 300) || null, admin.username || admin.email, id).run();
-      await notify2(env, req.user_id, { title: "Upgrade request declined", body: n(body.note, 300) || "Your upgrade payment could not be verified.", kind: "error", action_url: "/upgrade", action_lbl: "Try again" });
+      await notify2(env, req.user_id, { title: "Upgrade request declined", body: note || "Your upgrade payment could not be verified.", kind: "error", action_url: "/upgrade", action_lbl: "Try again" });
       return json4({ ok: true, message: "Upgrade request rejected." });
     }
-    await env.DB.batch([
-      env.DB.prepare(
-        `UPDATE upgrade_requests SET status = 'approved', note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?`
-      ).bind(n(body.note, 300) || null, admin.username || admin.email, id),
-      env.DB.prepare(`UPDATE users SET tier = ?, tier_since = datetime('now') WHERE id = ?`).bind(req.to_tier, req.user_id)
-    ]);
+    await env.DB.prepare(`UPDATE users SET tier = ?, tier_since = datetime('now') WHERE id = ?`).bind(req.to_tier, req.user_id).run();
     await notify2(env, req.user_id, {
       title: "Account upgraded",
       body: `Your account was upgraded to ${req.to_tier.toUpperCase()}. Your new limits and design are active.`,

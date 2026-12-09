@@ -1,5 +1,5 @@
 /* Assetpulse — v5 portal views: KYC, cards, upgrades, loans, programs, chat, community, settings */
-import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=58';
+import { api, toast, esc, fmtUSD, fmtNum, dateShort, ICONS, applyContent, b64uEnc, b64uDec } from './app.js?v=59';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -2059,19 +2059,188 @@ export const EXTRA_ADMIN_TABS = {
 
   upgrades: async (panel) => {
     const { upgrades } = await api('/api/admin/upgrades');
+
+    const dataUrlToBlob = (raw) => {
+      const m = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(String(raw || ''));
+      if (!m) throw new Error('This slip is not a data URL.');
+      const mime = m[1] || 'application/octet-stream';
+      if (m[2]) {
+        const bin = atob(m[3].replace(/\s+/g, ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return { blob: new Blob([bytes], { type: mime }), mime };
+      }
+      return { blob: new Blob([decodeURIComponent(m[3])], { type: mime }), mime };
+    };
+
+    /* An in-panel lightbox. The old panel linked straight at the data: URL with
+       target=_blank; mobile browsers/installed PWAs either blocked it or replaced
+       the app frame with the raw data URL, which looked like being signed out.
+       Everything below stays inside this document. */
+    const openSlip = (u) => {
+      let url = '';
+      let revoke = false;
+      try {
+        if (/^data:/i.test(String(u.slip || ''))) {
+          const { blob } = dataUrlToBlob(u.slip);
+          url = URL.createObjectURL(blob);
+          revoke = true;
+        } else {
+          url = String(u.slip || '');
+        }
+      } catch (err) {
+        toast(err.message || 'Could not open this slip.', 'err');
+        return;
+      }
+      if (!url) return;
+      const mime = (/^data:([^;,]+)/i.exec(String(u.slip || '')) || [])[1] || '';
+      const isPdf = /pdf/i.test(mime) || /\.pdf($|\?)/i.test(url);
+      const ext = isPdf ? 'pdf' : /png/i.test(mime) ? 'png' : /webp/i.test(mime) ? 'webp' : 'jpg';
+      const box = document.createElement('div');
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      box.setAttribute('aria-label', 'Payment slip');
+      box.style.cssText = 'position:fixed;inset:0;z-index:120;background:rgba(12,18,28,.72);display:flex;align-items:center;justify-content:center;padding:12px;overflow:auto';
+      box.innerHTML = `<div style="width:min(760px,100%);max-height:92vh;display:flex;flex-direction:column;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 28px 70px -28px rgba(0,0,0,.6)">
+        <div style="display:flex;align-items:center;gap:8px;padding:11px 12px;border-bottom:1px solid #e6e8ec">
+          <div style="flex:1;min-width:0"><b style="font-size:12.5px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Payment slip · ${esc(u.full_name || u.email || '')}</b>
+            <span style="font-size:10px;color:#6b7280">Request #${esc(String(u.id))} · ${esc(u.to_tier || '')} · ${fmtUSD(u.fee)}</span></div>
+          <button type="button" class="btn btn-ghost btn-sm" data-slip-open>Open original</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-slip-download>Download</button>
+          <button type="button" class="btn btn-dark btn-sm" data-slip-close>Close</button>
+        </div>
+        <div data-slip-body style="flex:1;min-height:0;background:#0b1220;display:flex;align-items:center;justify-content:center;padding:10px;overflow:auto"></div>
+        <div style="padding:8px 12px;font-size:10px;color:#6b7280;border-top:1px solid #e6e8ec">Shown inside the admin console — the panel and your session stay where they are.</div>
+      </div>`;
+      document.body.appendChild(box);
+      const body = box.querySelector('[data-slip-body]');
+      if (isPdf) {
+        const frame = document.createElement('iframe');
+        frame.src = url;
+        frame.title = 'Payment slip PDF';
+        frame.style.cssText = 'width:100%;height:66vh;border:0;border-radius:8px;background:#fff';
+        body.appendChild(frame);
+      } else {
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = 'Payment slip';
+        img.style.cssText = 'max-width:100%;max-height:calc(92vh - 120px);object-fit:contain;border-radius:8px;background:#fff';
+        body.appendChild(img);
+      }
+      const close = () => {
+        if (revoke) { try { URL.revokeObjectURL(url); } catch (_) {} }
+        box.remove();
+        document.removeEventListener('keydown', onKey);
+      };
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      document.addEventListener('keydown', onKey);
+      box.addEventListener('click', (e) => {
+        if (e.target === box || e.target.closest('[data-slip-close]')) return close();
+        if (e.target.closest('[data-slip-download]')) {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `payment-slip-${u.id}.${ext}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        if (e.target.closest('[data-slip-open]')) {
+          const w = window.open(url, '_blank', 'noopener');
+          if (!w) toast('Your browser blocked the new tab — use Download instead.', 'err');
+        }
+      });
+    };
+
+    const renderUpgradeRow = (u, msg) => {
+      const pending = u.status === 'pending';
+      return `<div class="rounded-lg border border-line p-3" data-up-row="${esc(String(u.id))}">
+        <div class="flex flex-wrap items-center justify-between gap-2"><div class="min-w-0"><b class="text-[12.5px]">${esc(u.full_name || u.username || 'User')}</b> ${tiny('· ' + (u.from_tier || '—') + ' → ' + (u.to_tier || '—') + ' · ' + fmtUSD(u.fee))}</div>${badge(u.status)}</div>
+        <div class="text-[10.5px] text-muted">${esc(u.email || '')}${u.method ? ' · ' + esc(u.method) : ''} · ${dateShort(u.created_at)}</div>
+        ${u.address ? `<div class="mt-1 break-all rounded-md bg-page px-2 py-1 text-[10px] text-muted">${esc(u.address)}</div>` : ''}
+        <div class="mt-2 flex flex-wrap items-center gap-2">
+          ${u.slip ? `<button type="button" class="btn btn-ghost btn-sm" data-up-slip="${esc(String(u.id))}">View payment slip</button>` : '<span class="text-[10px] text-muted">No payment slip uploaded</span>'}
+          ${pending ? `<button type="button" class="btn btn-green btn-sm" data-up-ok="${esc(String(u.id))}">Approve upgrade</button><button type="button" class="btn btn-ghost btn-sm" data-up-no="${esc(String(u.id))}">Decline</button>` : ''}
+        </div>
+        ${pending ? `<div class="mt-2 hidden" data-up-reason-box><label class="field-label">Reason for declining (optional, shown to the user)</label><div class="flex flex-wrap gap-1"><input class="field" style="flex:1;min-width:180px" maxlength="300" data-up-reason placeholder="e.g. the amount did not match the requested plan" /><button type="button" class="btn btn-ghost btn-sm" data-up-reject-confirm="${esc(String(u.id))}">Confirm decline</button><button type="button" class="btn btn-ghost btn-sm" data-up-reject-cancel>Cancel</button></div></div>` : ''}
+        <div class="mt-1.5 text-[10.5px] ${msg && msg.ok === false ? 'text-red-600' : 'text-green'}" data-up-msg>${msg ? esc(msg.text) : ''}</div>
+      </div>`;
+    };
+
     panel.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Account upgrades</h2>
-      <div class="space-y-2 mt-3">${upgrades.map((u) => `<div class="rounded-lg border border-line p-3">
-        <div class="flex flex-wrap items-center justify-between gap-2"><div><b class="text-[12.5px]">${esc(u.full_name)}</b> ${tiny('· ' + u.from_tier + ' → ' + u.to_tier + ' · ' + fmtUSD(u.fee))}</div>${badge(u.status)}</div>
-        <div class="text-[10.5px] text-muted">${esc(u.email)} · ${esc(u.method || '')} · ${dateShort(u.created_at)}</div>
-        ${u.slip ? `<a class="text-[10px] text-blue underline" href="${u.slip}" target="_blank" rel="noopener">view payment slip</a>` : ''}
-        ${u.status === 'pending' ? `<div class="mt-2 flex gap-1"><button class="btn btn-green btn-sm" data-up-ok="${u.id}">Approve upgrade</button><button class="btn btn-ghost btn-sm" data-up-no="${u.id}">Decline</button></div>` : ''}
-      </div>`).join('') || '<p class="text-[12px] text-muted">No upgrade requests.</p>'}</div></div>`;
-    panel.querySelectorAll('[data-up-ok]').forEach((b) => (b.onclick = () => act(b.dataset.upOk, 'approve')));
-    panel.querySelectorAll('[data-up-no]').forEach((b) => (b.onclick = () => act(b.dataset.upNo, 'reject')));
-    async function act(id, action) {
-      try { const r = await api('/api/admin/upgrades/review', { method: 'POST', body: JSON.stringify({ id: +id, action }) }); toast(r.message); EXTRA_ADMIN_TABS.upgrades(panel); }
-      catch (err) { toast(err.message, 'err'); }
-    }
+      <p class="mt-0.5 text-[10.5px] text-muted">Review the payment slip and act here — no page reload, no sign-out.</p>
+      <div class="space-y-2 mt-3" data-up-list>${upgrades.map((u) => renderUpgradeRow(u)).join('') || '<p class="text-[12px] text-muted">No upgrade requests.</p>'}</div></div>`;
+
+    const setRowMessage = (row, text, ok = true) => {
+      const m = row && row.querySelector('[data-up-msg]');
+      if (!m) return;
+      m.textContent = text;
+      m.className = `mt-1.5 text-[10.5px] ${ok ? 'text-green' : 'text-red-600'}`;
+    };
+
+    const act = async (id, action, note, btn) => {
+      const row = btn.closest('[data-up-row]');
+      if (!row || row.dataset.busy === '1') return;
+      row.dataset.busy = '1';
+      const buttons = [...row.querySelectorAll('button, input')];
+      buttons.forEach((b) => (b.disabled = true));
+      const idle = btn.textContent;
+      btn.textContent = action === 'approve' ? 'Approving…' : 'Declining…';
+      setRowMessage(row, action === 'approve' ? 'Approving this upgrade…' : 'Declining this request…');
+      try {
+        const r = await api('/api/admin/upgrades/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note: note || undefined }) });
+        let updated = null;
+        try {
+          const fresh = await api('/api/admin/upgrades');
+          updated = (fresh.upgrades || []).find((x) => String(x.id) === String(id));
+        } catch (_) {}
+        if (!updated) {
+          const local = upgrades.find((x) => String(x.id) === String(id)) || { id: +id };
+          updated = { ...local, status: action === 'approve' ? 'approved' : 'rejected', note: note || local.note };
+        }
+        const holder = document.createElement('div');
+        holder.innerHTML = renderUpgradeRow(updated);
+        const next = holder.firstElementChild;
+        row.replaceWith(next);
+        setRowMessage(next, r.message || (action === 'approve' ? 'Upgrade approved.' : 'Request declined.'), true);
+        toast(r.message || 'Upgrade request updated.');
+      } catch (err) {
+        buttons.forEach((b) => { if (b.isConnected) b.disabled = false; });
+        if (btn.isConnected) btn.textContent = idle;
+        row.dataset.busy = '';
+        setRowMessage(row, err.message || 'Could not update this request. Please try again.', false);
+      }
+    };
+
+    panel.addEventListener('click', (e) => {
+      const slipBtn = e.target.closest('[data-up-slip]');
+      if (slipBtn) {
+        const u = upgrades.find((x) => String(x.id) === String(slipBtn.dataset.upSlip));
+        if (u) openSlip(u);
+        return;
+      }
+      const ok = e.target.closest('[data-up-ok]');
+      if (ok) return act(ok.dataset.upOk, 'approve', '', ok);
+      const no = e.target.closest('[data-up-no]');
+      if (no) {
+        const row = no.closest('[data-up-row]');
+        const box = row && row.querySelector('[data-up-reason-box]');
+        if (box) { box.classList.remove('hidden'); const input = box.querySelector('[data-up-reason]'); if (input) input.focus(); }
+        return;
+      }
+      const cancel = e.target.closest('[data-up-reject-cancel]');
+      if (cancel) {
+        const row = cancel.closest('[data-up-row]');
+        const box = row && row.querySelector('[data-up-reason-box]');
+        if (box) box.classList.add('hidden');
+        return;
+      }
+      const confirmNo = e.target.closest('[data-up-reject-confirm]');
+      if (confirmNo) {
+        const row = confirmNo.closest('[data-up-row]');
+        const input = row && row.querySelector('[data-up-reason]');
+        return act(confirmNo.dataset.upRejectConfirm, 'reject', input ? input.value.trim() : '', confirmNo);
+      }
+    });
   },
 
   loans: async (panel) => {

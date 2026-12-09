@@ -2,6 +2,7 @@
 
 import './video-controls.js?v=41';
 import { apFetch } from './resilience.js?v=2';
+import { verifiedMark } from './verified.js?v=1';
 
 export const SITE = {
   name: 'Assetpulse',
@@ -472,7 +473,7 @@ function appHeader(me, title) {
     <div class="hidden max-h-[75vh] overflow-y-auto border-t border-white/10 bg-[#1b2330] px-3 pb-4 pt-3" data-mobile-menu>
       <div class="mb-2 flex items-center justify-between px-1">
         <span class="text-[10px] uppercase tracking-[0.14em] text-white/40">Account overview</span>
-        <span class="text-[10px] text-white/40">@${esc(me?.username || "")}</span>
+        <span class="text-[10px] text-white/40">@${esc(me?.username || "")}${me?.emailVerified ? verifiedMark(me.emailVerified, me.tier) : ''}</span>
       </div>
       <div class="grid grid-cols-4 gap-1.5">
         ${ACCOUNT_LINKS.map(([href, label, icon]) => `<a class="drawer-tile" href="${href}">
