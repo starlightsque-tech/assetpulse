@@ -9,6 +9,7 @@ import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=29';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
+import { renderTrainEmran } from './train-emran.js?v=2';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -4045,6 +4046,11 @@ ADMIN_TABS.homestats = async (panel) => {
 
 ADMIN_TABS.book = async (panel) => renderBook(panel, 'desk');
 ADMIN_TABS.portal = async (panel) => renderPortal(panel);
+/* Worker training — the operator's desk for Emran's do's-and-don'ts and the
+   AI engine settings. This was the missing registration: the tab existed in
+   the console but no module was wired to it, so clicking it threw and showed
+   the generic retry card. */
+ADMIN_TABS.worker = async (panel) => renderTrainEmran(panel);
 
 /* ------------------------------------------------------- v5 view wiring */
 

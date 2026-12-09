@@ -1045,6 +1045,19 @@ export default {
       return new Response(null, { status: 302, headers });
     }
 
+    /* Emran training + AI-engine admin routes are owned by the app Worker
+       (D1 `settings`, `emran_instructions`, `support_knowledge`). They are
+       forwarded explicitly and never cached, so the Worker-training tab works
+       on the Pages origin exactly as it does on the Worker origin. */
+    if (url.pathname === '/api/admin/emran-ai' || url.pathname === '/api/admin/emran-ai/test'
+      || url.pathname === '/api/admin/emran-instructions'
+      || url.pathname === '/api/admin/emran-instructions/save') {
+      const res = await proxy(request, url, env);
+      const headers = new Headers(res.headers);
+      headers.set('cache-control', 'no-store');
+      headers.set('x-ap-via', 'pages-emran-admin');
+      return new Response(res.body, { status: res.status, headers });
+    }
     const avatarList = AVATAR_LISTS[url.pathname];
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);

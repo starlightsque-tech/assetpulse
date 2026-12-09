@@ -1,10 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Assetpulse">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#17e0a8"/>
-      <stop offset="1" stop-color="#7c5cff"/>
+    <radialGradient id="bg" cx="50%" cy="42%" r="62%">
+      <stop offset="0" stop-color="#2a2b30"/>
+      <stop offset="1" stop-color="#08080a"/>
+    </radialGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f5f7"/>
+      <stop offset=".45" stop-color="#b9bcc2"/>
+      <stop offset="1" stop-color="#6d7076"/>
     </linearGradient>
   </defs>
-  <rect width="32" height="32" rx="8" fill="#080d18"/>
-  <path d="M6 18h4l2.6-7 3.4 14 2.8-9 1.8 4H26" fill="none" stroke="url(#g)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="32" cy="32" r="31" fill="url(#bg)" stroke="#3a3c42" stroke-width="1"/>
+  <!-- simplified metallic A -->
+  <path d="M32 13 L43 47 H37.2 L35 40.4 H29 L26.8 47 H21 Z M30.5 34.6 H33.5 L32 29.4 Z"
+        fill="url(#silver)" fill-rule="evenodd"/>
+  <!-- heartbeat / pulse through the crossbar -->
+  <path d="M15 33 H24 L26.2 28.6 L29.2 38 L32.2 24.8 L35 36.4 L37.2 31 H49"
+        fill="none" stroke="#dfe3e8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

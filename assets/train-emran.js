@@ -76,6 +76,7 @@ function injectStyles() {
   .te-switch.on span{left:23px}
   .te-pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:600}
   .te-pill.cat{background:#eef4ff;color:#1a6def}
+  .te-pill.ok{background:#dcfce7;color:#15803d}
   .te-pill.lang{background:#f1f5f9;color:#475569}
   .te-pill.off{background:#fef3c7;color:#92400e}
   .te-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line,#e5e7eb)}
@@ -103,6 +104,16 @@ export async function renderTrainEmran(panel) {
     upload: { name: '', pairs: [], busy: false, done: 0 },
     busy: false,
     notice: '',
+    /* Emran's do's and don'ts — the `emran_instructions` rows the live prompt reads */
+    instr: [],
+    instrVersion: 0,
+    instrDraft: { id: null, title: '', body: '', match: '', priority: 100, active: true },
+    instrBusy: false,
+    /* the AI engine settings (key is write-only — never echoed back) */
+    ai: null,
+    aiKey: '',
+    aiBusy: false,
+    aiTest: null,
   };
 
   const stat = (label, value, tone) => `<div class="rounded-xl border border-line bg-white p-3">
@@ -110,18 +121,130 @@ export async function renderTrainEmran(panel) {
     <div class="display text-[19px] font-bold ${tone || 'text-ink'}">${esc(String(value))}</div></div>`;
 
   async function load() {
-    const [brain, settings] = await Promise.all([
+    const [brain, settings, instr, ai] = await Promise.all([
       api('/api/admin/brain'),
       api('/api/admin/settings').catch(() => ({ settings: [] })),
+      api('/api/admin/emran-instructions').catch((err) => ({ __err: err })),
+      api('/api/admin/emran-ai').catch((err) => ({ __err: err })),
     ]);
     state.stats = brain.stats || {};
     state.learnings = brain.learnings || [];
     state.failed = brain.failed || [];
     state.strict = state.stats.strict == null ? true : !!state.stats.strict;
     state.inbox = state.stats.inbox || DEFAULT_INBOX;
+    if (instr && !instr.__err) {
+      state.instr = instr.instructions || [];
+      state.instrVersion = instr.version || 0;
+    } else {
+      state.instr = [];
+      state.instrError = instr && instr.__err ? instr.__err.message : '';
+    }
+    if (ai && !ai.__err) {
+      state.ai = {
+        base_url: ai.base_url || 'https://api.openai.com/v1',
+        model: ai.model || 'gpt-4o-mini',
+        key_set: !!ai.key_set,
+        key_source: ai.key_source || 'none',
+        hint: ai.key_hint || '',
+        default_base_url: ai.default_base_url || 'https://api.openai.com/v1',
+        default_model: ai.default_model || 'gpt-4o-mini',
+      };
+    } else {
+      state.ai = null;
+      state.aiError = ai && ai.__err ? ai.__err.message : '';
+    }
     const row = (settings.settings || []).find((s) => s.key === DISABLED_KEY);
     try { state.disabled = row && row.value ? JSON.parse(row.value) : []; } catch (_) { state.disabled = []; }
     if (!Array.isArray(state.disabled)) state.disabled = [];
+  }
+
+  async function reloadInstructions() {
+    const d = await api('/api/admin/emran-instructions');
+    state.instr = d.instructions || [];
+    state.instrVersion = d.version || 0;
+    state.instrError = '';
+  }
+
+  async function saveInstruction() {
+    const d = state.instrDraft;
+    const title = String(d.title || '').trim();
+    const body = String(d.body || '').trim();
+    if (!title) { toast('Give the instruction a short title (for example: Never quote a payout date).', 'err'); return; }
+    if (!body) { toast('Write what Emran must do or must never do.', 'err'); return; }
+    if (state.instrBusy) return;
+    state.instrBusy = true; paint();
+    try {
+      const r = await api('/api/admin/emran-instructions', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: d.id ? +d.id : 0,
+          title,
+          body,
+          match: String(d.match || '').trim(),
+          priority: Number.isFinite(Number(d.priority)) ? Number(d.priority) : 100,
+          active: d.active !== false,
+        }),
+      });
+      state.instrDraft = { id: null, title: '', body: '', match: '', priority: d.priority, active: true };
+      toast(r.message || 'Instruction saved — Emran follows it on the next message.');
+      await reloadInstructions();
+    } catch (err) { toast(err.message, 'err'); }
+    state.instrBusy = false; paint();
+  }
+
+  async function instructAction(payload, okText) {
+    try {
+      const r = await api('/api/admin/emran-instructions', { method: 'POST', body: JSON.stringify(payload) });
+      toast(r.message || okText || 'Saved.');
+      await reloadInstructions();
+      paint();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function moveInstruction(row, dir) {
+    const ids = state.instr.map((x) => +x.id);
+    const at = ids.indexOf(+row.id);
+    const to = at + dir;
+    if (at < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ids.splice(at, 1)[0]);
+    /* reorder rewrites priority 10,20,30… so the list order is the prompt order */
+    await instructAction({ action: 'reorder', ids }, 'Order saved.');
+  }
+
+  async function deleteInstruction(row) {
+    if (!confirm(`Delete the instruction “${row.title}”? Emran stops following it immediately.`)) return;
+    await instructAction({ action: 'delete', id: +row.id }, 'Instruction deleted.');
+    if (String(state.instrDraft.id) === String(row.id)) state.instrDraft = { id: null, title: '', body: '', match: '', priority: 100, active: true };
+  }
+
+  async function saveAI() {
+    if (!state.ai || state.aiBusy) return;
+    state.aiBusy = true; state.aiTest = null; paint();
+    try {
+      const payload = { base_url: state.ai.base_url, model: state.ai.model };
+      if (state.aiKey.trim()) payload.api_key = state.aiKey.trim();
+      const r = await api('/api/admin/emran-ai', { method: 'POST', body: JSON.stringify(payload) });
+      state.aiKey = '';
+      toast(r.message || 'Emran AI engine saved.');
+      await load();
+    } catch (err) { toast(err.message, 'err'); }
+    state.aiBusy = false; paint();
+  }
+
+  async function testAI() {
+    if (!state.ai || state.aiBusy) return;
+    state.aiBusy = true; state.aiTest = { state: 'running' }; paint();
+    try {
+      const r = await api('/api/admin/emran-ai/test', { method: 'POST', body: '{}' });
+      state.aiTest = r.ok
+        ? { state: 'ok', latency: r.latency_ms, model: r.model, sample: r.sample || '' }
+        : { state: 'err', error: r.error || 'The provider did not answer.' };
+      toast(r.ok ? `Connected — answered in ${r.latency_ms} ms.` : `Test failed: ${r.error || 'no answer'}`, r.ok ? 'ok' : 'err');
+    } catch (err) {
+      state.aiTest = { state: 'err', error: err.message };
+      toast(err.message, 'err');
+    }
+    state.aiBusy = false; paint();
   }
 
   const allTrainings = () => {
@@ -325,7 +448,101 @@ export async function renderTrainEmran(panel) {
         </div>
       </div>
 
-      <div class="card p-4" id="te-train-form">
+      <div class="card p-4" id="te-ai-engine">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="display text-[13px] font-bold">Emran AI engine</h3>
+            <p class="mt-1 text-[10.5px] leading-relaxed text-muted">The language model that answers investors' general questions. It is tried first, then Emran's own rules and FAQs answer anything it cannot. Money flows (deposit/withdrawal review, reversal, guided steps) never use it. Any OpenAI-compatible <code>/chat/completions</code> provider works.</p>
+          </div>
+          <span class="te-pill ${state.ai && state.ai.key_set ? 'ok' : 'off'}">${state.ai && state.ai.key_set ? 'key set' : 'no key — rules only'}</span>
+        </div>
+        ${!state.ai ? `<div class="mt-3 rounded-lg bg-[#fef3c7] px-3 py-2 text-[11px] text-[#92400e]">AI settings could not be loaded${state.aiError ? `: ${esc(state.aiError)}` : ''}. Emran still answers from the rule engine.</div>` : `
+        <div class="mt-2 grid gap-2 sm:grid-cols-2">
+          <div>
+            <label class="field-label" for="te-ai-base">Provider base URL</label>
+            <input class="field text-[12px]" id="te-ai-base" data-ai="base_url" placeholder="https://api.openai.com/v1" value="${esc(state.ai.base_url)}" />
+          </div>
+          <div>
+            <label class="field-label" for="te-ai-model">Model</label>
+            <input class="field text-[12px]" id="te-ai-model" data-ai="model" placeholder="gpt-4o-mini" value="${esc(state.ai.model)}" />
+          </div>
+          <div class="sm:col-span-2">
+            <label class="field-label" for="te-ai-key">API key <span class="text-muted">(write-only)</span></label>
+            <input class="field text-[12px]" id="te-ai-key" data-ai="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="${state.ai.key_set ? 'A key is saved — paste a new one to replace it' : 'Paste the provider API key'}" value="${esc(state.aiKey)}" />
+            <p class="mt-1 text-[10px] leading-relaxed text-muted">${state.ai.key_set ? `Key set (${esc(state.ai.key_source === 'env' ? 'from the server environment' : 'saved in settings')}${state.ai.hint ? `, ${esc(state.ai.hint)}` : ''}). It is never shown again.` : 'No key saved. Paste one and press Save to switch Emran onto the model.'}</p>
+          </div>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <button class="btn btn-blue" data-ai-save ${state.aiBusy ? 'disabled' : ''}>${state.aiBusy ? 'Working…' : 'Save AI engine'}</button>
+          <button class="btn btn-ghost" data-ai-test ${state.aiBusy ? 'disabled' : ''}>Test connection</button>
+          <span class="text-[10.5px] text-muted">Test sends a single “ping” to the provider.</span>
+        </div>
+        ${state.aiTest ? `<div class="mt-2 rounded-lg px-3 py-2 text-[11px] ${state.aiTest.state === 'ok' ? 'bg-[#e7f8f0] text-[#0f7a52]' : state.aiTest.state === 'err' ? 'bg-[#fdecea] text-[#b42318]' : 'bg-[#eef4ff] text-[#1a6def]'}">${
+          state.aiTest.state === 'running' ? 'Testing the provider…'
+            : state.aiTest.state === 'ok' ? `Connected — model <b>${esc(state.aiTest.model || '')}</b> answered in <b>${esc(String(state.aiTest.latency))} ms</b>${state.aiTest.sample ? ` (“${esc(String(state.aiTest.sample).slice(0, 60))}”)` : ''}.`
+              : `Test failed — ${esc(String(state.aiTest.error || '').slice(0, 220))}`
+        }</div>` : ''}`}
+      </div>
+
+      <div class="card p-4" id="te-instructions">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="display text-[13px] font-bold">Do's &amp; don'ts for Emran</h3>
+            <p class="mt-1 text-[10.5px] leading-relaxed text-muted">Standing instructions every reply must obey — the highest authority in Emran's prompt, above the FAQs and the learned answers. Order matters: the list is applied top to bottom. Example: <i>“Never quote a payout date. Tell the investor the payout team confirms it.”</i></p>
+          </div>
+          <span class="te-pill ${state.instr.length ? 'ok' : 'off'}">${state.instr.length} saved · v${esc(String(state.instrVersion || 0))}</span>
+        </div>
+        ${state.instrError ? `<div class="mt-2 rounded-lg bg-[#fef3c7] px-3 py-2 text-[11px] text-[#92400e]">${esc(state.instrError)}</div>` : ''}
+        <div class="mt-3 rounded-xl border border-line bg-page/40 p-3">
+          <div class="text-[11.5px] font-bold">${state.instrDraft.id ? 'Edit instruction' : 'Add an instruction'}</div>
+          <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            <div class="sm:col-span-2">
+              <label class="field-label" for="te-ins-title">Title</label>
+              <input class="field text-[12px]" id="te-ins-title" data-ins="title" maxlength="120" placeholder="e.g. Never quote a payout date" value="${esc(state.instrDraft.title)}" />
+            </div>
+            <div class="sm:col-span-2">
+              <label class="field-label" for="te-ins-body">Instruction (what Emran must do / must never do)</label>
+              <textarea class="field text-[12px]" id="te-ins-body" data-ins="body" rows="3" maxlength="4000" placeholder="Write the rule exactly as Emran must follow it…">${esc(state.instrDraft.body)}</textarea>
+            </div>
+            <div>
+              <label class="field-label" for="te-ins-match">Only when the message mentions <span class="text-muted">(optional, comma separated)</span></label>
+              <input class="field text-[12px]" id="te-ins-match" data-ins="match" maxlength="300" placeholder="payout, withdrawal date" value="${esc(state.instrDraft.match)}" />
+            </div>
+            <div>
+              <label class="field-label" for="te-ins-priority">Priority <span class="text-muted">(lower = earlier)</span></label>
+              <input class="field text-[12px] numeric" id="te-ins-priority" data-ins="priority" type="number" min="1" max="9999" step="1" value="${esc(String(state.instrDraft.priority == null ? 100 : state.instrDraft.priority))}" />
+            </div>
+          </div>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            <button class="btn btn-dark btn-sm" data-ins-save ${state.instrBusy ? 'disabled' : ''}>${state.instrBusy ? 'Saving…' : state.instrDraft.id ? 'Save instruction' : 'Add instruction'}</button>
+            ${state.instrDraft.id ? '<button class="btn btn-ghost btn-sm" data-ins-cancel>Cancel edit</button>' : ''}
+            <span class="text-[10px] text-muted">Live on Emran's next message.</span>
+          </div>
+        </div>
+        <div class="mt-2">
+          ${state.instr.length ? state.instr.map((ins, i) => `<div class="te-row ${Number(ins.active) === 1 ? '' : 'opacity-60'}">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="te-pill lang">#${i + 1}</span>
+                <span class="te-pill cat">priority ${esc(String(ins.priority == null ? 100 : ins.priority))}</span>
+                ${Number(ins.active) === 1 ? '<span class="te-pill ok">active</span>' : '<span class="te-pill off">paused</span>'}
+                ${ins.match ? `<span class="te-pill lang">only: ${esc(String(ins.match).slice(0, 60))}</span>` : ''}
+              </div>
+              <div class="mt-1 text-[11.5px] font-semibold">${esc(ins.title)}</div>
+              <div class="mt-0.5 text-[10.5px] leading-relaxed text-muted">${esc(String(ins.body || '').slice(0, 200))}${String(ins.body || '').length > 200 ? '…' : ''}</div>
+              <div class="mt-0.5 text-[9.5px] text-muted">${ins.updated_by ? `by ${esc(ins.updated_by)} · ` : ''}${esc(ins.updated_at || '')}</div>
+            </div>
+            <div class="flex shrink-0 flex-wrap justify-end gap-1">
+              <button class="btn btn-ghost btn-sm" data-ins-up="${esc(String(ins.id))}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
+              <button class="btn btn-ghost btn-sm" data-ins-down="${esc(String(ins.id))}" ${i === state.instr.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+              <button class="btn btn-ghost btn-sm" data-ins-edit="${esc(String(ins.id))}">Edit</button>
+              <button class="btn btn-ghost btn-sm ${Number(ins.active) === 1 ? '' : 'text-green'}" data-ins-toggle="${esc(String(ins.id))}">${Number(ins.active) === 1 ? 'Disable' : 'Enable'}</button>
+              <button class="btn btn-ghost btn-sm text-red-600" data-ins-del="${esc(String(ins.id))}">Delete</button>
+            </div>
+          </div>`).join('') : '<p class="py-3 text-[11.5px] text-muted">No instructions yet. Add the first do or don\'t above — until then Emran follows the FAQs and trained answers only.</p>'}
+        </div>
+      </div>
+
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h3 class="display text-[13px] font-bold">${d.id ? 'Edit training' : 'Train Emran — paste question and correct answer'}</h3>
@@ -444,6 +661,57 @@ export async function renderTrainEmran(panel) {
     /* ---- wiring ---- */
     panel.querySelector('[data-refresh]').onclick = async () => { state.notice = ''; try { await load(); paint(); } catch (err) { toast(err.message, 'err'); } };
     panel.querySelector('[data-strict]').onclick = () => setStrict(!state.strict);
+
+    /* ---- AI engine ---- */
+    panel.querySelectorAll('[data-ai]').forEach((el) => {
+      el.oninput = () => {
+        const f = el.dataset.ai;
+        if (f === 'api_key') state.aiKey = el.value;
+        else if (state.ai) state.ai[f] = el.value;
+      };
+    });
+    const aiSave = panel.querySelector('[data-ai-save]');
+    if (aiSave) aiSave.onclick = saveAI;
+    const aiTest = panel.querySelector('[data-ai-test]');
+    if (aiTest) aiTest.onclick = testAI;
+
+    /* ---- do's and don'ts ---- */
+    panel.querySelectorAll('[data-ins]').forEach((el) => {
+      el.oninput = () => { state.instrDraft[el.dataset.ins] = el.value; };
+      el.onchange = () => { state.instrDraft[el.dataset.ins] = el.value; };
+    });
+    const insSave = panel.querySelector('[data-ins-save]');
+    if (insSave) insSave.onclick = saveInstruction;
+    const insCancel = panel.querySelector('[data-ins-cancel]');
+    if (insCancel) insCancel.onclick = () => { state.instrDraft = { id: null, title: '', body: '', match: '', priority: 100, active: true }; paint(); };
+    panel.querySelectorAll('[data-ins-edit]').forEach((b) => (b.onclick = () => {
+      const row = state.instr.find((x) => String(x.id) === b.dataset.insEdit);
+      if (!row) return;
+      state.instrDraft = {
+        id: row.id, title: row.title || '', body: row.body || '', match: row.match || '',
+        priority: row.priority == null ? 100 : row.priority, active: Number(row.active) === 1,
+      };
+      paint();
+      const form = panel.querySelector('#te-instructions');
+      if (form) form.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }));
+    panel.querySelectorAll('[data-ins-toggle]').forEach((b) => (b.onclick = () => {
+      const row = state.instr.find((x) => String(x.id) === b.dataset.insToggle);
+      if (!row) return;
+      instructAction({ action: 'toggle', id: +row.id, active: Number(row.active) === 1 ? 0 : 1 });
+    }));
+    panel.querySelectorAll('[data-ins-del]').forEach((b) => (b.onclick = () => {
+      const row = state.instr.find((x) => String(x.id) === b.dataset.insDel);
+      if (row) deleteInstruction(row);
+    }));
+    panel.querySelectorAll('[data-ins-up]').forEach((b) => (b.onclick = () => {
+      const row = state.instr.find((x) => String(x.id) === b.dataset.insUp);
+      if (row) moveInstruction(row, -1);
+    }));
+    panel.querySelectorAll('[data-ins-down]').forEach((b) => (b.onclick = () => {
+      const row = state.instr.find((x) => String(x.id) === b.dataset.insDown);
+      if (row) moveInstruction(row, 1);
+    }));
 
     panel.querySelectorAll('[data-f]').forEach((el) => {
       el.oninput = () => { state.draft[el.dataset.f] = el.value; };
