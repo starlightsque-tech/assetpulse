@@ -6,7 +6,7 @@ import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-c
 import { renderPortal } from './portal-admin.js?v=29';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=58';
 import { renderBook } from './book.js?v=28';
-import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=34';
+import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=35';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {

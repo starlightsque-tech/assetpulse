@@ -13009,6 +13009,23 @@ var elapsedDays = /* @__PURE__ */ __name((started, duration) => {
   const d = (Date.now() - startedMs) / 864e5;
   return Math.max(0, Math.min(duration, d));
 }, "elapsedDays");
+/* A holding is only closed when its own cycle is over or it was sold. Some rows
+   were written as "matured" the moment they were bought; those are put back to
+   active here so their real start/duration decides maturity. Rows with a real
+   settlement stamp, and every sold row, are never touched. */
+async function repairStockHoldings(env) {
+  try {
+    await env.DB.prepare(
+      `UPDATE stock_holdings
+          SET status = 'active', payout = NULL, profit = NULL, exit_price = NULL, fee_paid = NULL, settled_at = NULL
+        WHERE status NOT IN ('active', 'sold')
+          AND (settled_at IS NULL OR settled_at = '')
+          AND datetime(ends_at) > datetime('now')`
+    ).run();
+  } catch (_) {
+  }
+}
+__name(repairStockHoldings, "repairStockHoldings");
 async function columns(env, table) {
   try {
     const { results } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
@@ -13090,6 +13107,7 @@ async function ensureStocks(env) {
       });
     }
   }
+  await repairStockHoldings(env);
 }
 __name(ensureStocks, "ensureStocks");
 async function priceMap(env, stockIds = null) {
@@ -13164,7 +13182,15 @@ async function stockRoutes(ctx) {
     const priceOf = {};
     for (const s2 of stocks || []) priceOf[s2.id] = num(s2.price);
     const clean = (holdings || []).map((h) => {
-      const closed = h.status !== "active";
+      /* the row's real start + ends_at decide whether it is still open; a stored
+         status of "matured" with no settlement and a future ends_at is an open
+         cycle that was mislabelled at purchase */
+      const endedMs = Date.parse(String(h.ends_at || "").replace(" ", "T") + "Z");
+      const ended = Number.isFinite(endedMs) && endedMs <= Date.now();
+      const settled = h.settled_at !== null && h.settled_at !== void 0 && String(h.settled_at) !== "";
+      const rawStatus = String(h.status || "active");
+      const status = rawStatus === "sold" || rawStatus === "active" || settled || ended ? rawStatus : "active";
+      const closed = status !== "active";
       const price = closed ? num(h.exit_price) || num(h.price) : priceOf[h.stock_id] || num(h.price);
       const m = payoutMath(h, price);
       const days = elapsedDays(h.started_at, h.duration_days);
@@ -13177,7 +13203,7 @@ async function stockRoutes(ctx) {
         duration_days: num(h.duration_days),
         started_at: h.started_at,
         ends_at: h.ends_at,
-        status: h.status,
+        status,
         payout: h.payout === null || h.payout === void 0 ? closed ? null : m.payout : num(h.payout),
         settled_at: h.settled_at,
         days_elapsed: +days.toFixed(1),
@@ -13269,8 +13295,8 @@ async function stockRoutes(ctx) {
       stmts.push(
         env.DB.prepare(
           `INSERT INTO stock_holdings (user_id, stock_id, symbol, stock_name, shares, amount, price, return_percent,
-             duration_days, ends_at, fee_percent, plan_percentage)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, datetime('now', '+' || ? || ' days'), ?, ?)`
+             duration_days, started_at, ends_at, status, payout, profit, exit_price, settled_at, fee_percent, plan_percentage)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, datetime('now'), datetime('now', '+' || ? || ' days'), 'active', NULL, NULL, NULL, NULL, ?, ?)`
         ).bind(
           user2.id,
           s2.id,
@@ -13303,7 +13329,9 @@ async function stockRoutes(ctx) {
     await ensureStocks(env);
     const h = await env.DB.prepare("SELECT * FROM stock_holdings WHERE id = ? AND user_id = ?").bind(Number(body.holdingId), user2.id).first();
     if (!h) return bad2("Holding not found.", 404);
-    if (h.status !== "active") return bad2("This holding is already closed.");
+    const hEndMs = Date.parse(String(h.ends_at || "").replace(" ", "T") + "Z");
+    const hOpen = String(h.status || "active") !== "sold" && (h.settled_at === null || h.settled_at === void 0 || String(h.settled_at) === "") && (!Number.isFinite(hEndMs) || hEndMs > Date.now());
+    if (String(h.status || "") !== "active" && !hOpen) return bad2("This holding is already closed.");
     try {
       await refreshStockPrices(env, { force: true });
     } catch (_) {
@@ -13312,8 +13340,8 @@ async function stockRoutes(ctx) {
     const m = payoutMath(h, num(st5?.price) || num(h.price));
     const upd = await env.DB.prepare(
       `UPDATE stock_holdings SET status = 'sold', payout = ?, exit_price = ?, profit = ?, fee_paid = ?,
-         settled_at = datetime('now') WHERE id = ? AND status = 'active'`
-    ).bind(m.payout, m.current_price, m.user_profit, m.fee, h.id).run();
+         settled_at = datetime('now') WHERE id = ? AND status = ?`
+    ).bind(m.payout, m.current_price, m.user_profit, m.fee, h.id, String(h.status || "active")).run();
     if (!upd.meta || upd.meta.changes === 0) return bad2("This holding is already closed.");
     await env.DB.prepare(
       `INSERT INTO ledger (user_id, bucket, kind, amount, note) VALUES (?, 'capital', 'stock_sell', ?, ?)`
@@ -15017,19 +15045,19 @@ async function buildPoolPost(env, params = {}) {
     };
   }
   const day = String(pool.day);
+  /* Every figure below is read from the same investor_pool_daily settlement row
+     the app's Invest page shows for this day (rate, pool, active capital, net
+     P&L, amount credited). Only the investor names / count may be stylised. */
   const st5 = await poolStats(env, day);
-  const rate = st5.rate || num2(pool.pool_rate);
+  const rate = num2(pool.pool_rate);
   const distributed = num2(pool.distributed) === 1;
   const carried = num2(pool.remainder) || num2(pool.carried_in);
-  const homeInvestors = num2(await tgSetting(env, "stat_investors", ""));
-  const homePlans = num2(await tgSetting(env, "stat_live", ""));
-  const homePaid = num2(await tgSetting(env, "stat_deposits", ""));
-  const homeCapital = num2(await tgSetting(env, "stat_capital", ""));
-  const capital = homeCapital || num2(pool.active_capital);
-  const investorPool = homeCapital ? Math.round(capital * rate * 100) / 100 : num2(pool.investor_pool);
-  const credited = homePaid || st5.credited || num2(pool.paid_amount);
+  const capital = num2(pool.active_capital);
+  const investorPool = num2(pool.investor_pool);
+  const netPnl = num2(pool.net_pnl);
+  const credited = num2(pool.paid_amount) || st5.credited;
   const investors = (await resolveInvestorCount(env, today2())).value || st5.investors;
-  const plans = homePlans || st5.plans;
+  const plans = st5.plans;
   const lines = [
     `\u26A1 <b>ASSETPULSE | INVESTOR POOL RESULT</b>`,
     `<i>${esc(niceDate(day))} \xB7 settled and distributed</i>`,
@@ -15047,7 +15075,7 @@ async function buildPoolPost(env, params = {}) {
     `\u2022 Distribution: ${distributed ? "completed \u2705" : "pending \u23F3"}`,
     ``,
     `\u{1F4C8} <b>DESK PERFORMANCE</b>`,
-    `\u2022 Net P&amp;L: $${usd(pool.net_pnl)}`,
+    `\u2022 Net P&amp;L: $${usd(netPnl)}`,
     `\u2022 Reserve held: $${usd(pool.reserve)} \xB7 Treasury: $${usd(pool.treasury)}`
   );
   if (carried > 0) {
@@ -22425,6 +22453,18 @@ async function api(request, env, url) {
          FROM investments i JOIN plans p ON p.id = i.plan_id
         WHERE i.user_id = ? ORDER BY i.id DESC`
     ).bind(user2.id).all();
+    /* each active plan's own credited day-by-day payout, so the day milestones
+       can show the profit that day actually earned (day 1, day 2, ...) */
+    const { results: planDays } = await env.DB.prepare(
+      `SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ?
+        ORDER BY day ASC, id ASC`
+    ).bind(user2.id).all().catch(() => ({ results: [] }));
+    const daysByPlan = {};
+    for (const pd of planDays || []) {
+      const k = pd.investment_id;
+      (daysByPlan[k] || (daysByPlan[k] = [])).push({ day: String(pd.day || "").slice(0, 10), amount: Number(pd.amount) || 0 });
+    }
+    const investmentsOut = (investments || []).map((iv) => ({ ...iv, daily_returns: daysByPlan[iv.id] || [] }));
     const { results: ledger } = await env.DB.prepare(
       `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
         ORDER BY id DESC LIMIT 60`
@@ -22503,7 +22543,7 @@ async function api(request, env, url) {
       perSecond: +perSecond.toFixed(10),
       activeCount: active.length,
       pendingDeposits: Number(pendDep && pendDep.n) || 0,
-      investments: investments || [],
+      investments: investmentsOut,
       ledger: ledger || [],
       notifications: notes || [],
       draft: draft || null,
@@ -27039,5 +27079,3 @@ export {
   worker_default as default
 };
 //# sourceMappingURL=worker.js.map
-
-

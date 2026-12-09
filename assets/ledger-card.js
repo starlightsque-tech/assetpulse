@@ -216,6 +216,7 @@ export function milestoneSteps(plan, now = Date.now()) {
 
 export function milestonePanelHtml(plan) {
   const { steps, days } = milestoneSteps(plan, 0);
+  const credited = Array.isArray(plan.daily_returns) ? plan.daily_returns : [];
   const rows = steps.map((st) => {
     const final = st.step === days;
     const desc = st.step === 0
@@ -223,12 +224,18 @@ export function milestonePanelHtml(plan) {
       : final
         ? 'Plan matured — capital + profit ready for payout'
         : `Day ${st.step} completed`;
+    /* the payout this plan actually earned on that day of its cycle */
+    const earn = st.step > 0 ? credited[st.step - 1] : null;
+    const earnHtml = earn
+      ? `<span class="apms-step-roi${earn.amount < 0 ? ' is-neg' : ''}" title="Credited for ${esc(fmtDay(earn.day))}">${earn.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(earn.amount))}</span>`
+      : '';
     return `<li class="apms-step${final ? ' apms-final' : ''}" data-step="${st.step}">
       <span class="apms-dot"></span>
       <div class="apms-step-main">
         <div class="apms-step-h"><b>${st.step}/${days}</b><span>${desc}</span></div>
         <div class="apms-step-meta">${st.seconds.toLocaleString('en-US')} s counted${st.step ? ` · ${Math.round(st.seconds / 3600)} h` : ''}</div>
       </div>
+      ${earnHtml}
       <time class="apms-step-t" datetime="${new Date(st.at).toISOString()}">${fmtStamp(st.at)}</time>
     </li>`;
   }).join('');
@@ -549,6 +556,8 @@ export function injectLedgerStyles() {
   .apms-step.done .apms-step-t{color:#0f9b6c}
   .apms-step.current .apms-step-t{color:#1a6def;font-weight:700}
   .apms-step.pending .apms-step-t{color:#b3b9c4}
+  .apms-step-roi{flex:none;margin-left:auto;align-self:center;font-size:10.5px;font-weight:800;color:#0f9b6c;font-variant-numeric:tabular-nums;white-space:nowrap;margin-top:1px}
+  .apms-step-roi.is-neg{color:#c53434}
   @media(max-width:520px){
     .apms-step{flex-wrap:wrap}
     .apms-step-t{width:100%;text-align:left;padding-left:22px;margin-top:-2px}
