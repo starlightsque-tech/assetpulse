@@ -6,11 +6,11 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.09-0211` |
-| Published at | `2026-12-09 02:11 UTC` |
+| Version | `2026.12.09-0835` |
+| Published at | `2026-12-09 08:35 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `2b4cf88` (Emran guided flows + admin instruction list + guardrails) |
+| Build commit | `e135884` (stock holding lifecycle, Telegram pool post, per-day ROI on milestones) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
