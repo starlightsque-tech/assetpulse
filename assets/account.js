@@ -2284,7 +2284,14 @@ VIEWS.admin = async () => {
     $$('[data-tabs] button').forEach((b) => (b.className = 'btn btn-ghost btn-sm'));
     $(`[data-tab="${id}"]`).className = 'btn btn-dark btn-sm';
     panel.innerHTML = '<div class="h-40 skeleton"></div>';
-    try { await ADMIN_TABS[id](panel); } catch (err) { panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(err.message)}</div>`; }
+    try { await ADMIN_TABS[id](panel); } catch (err) {
+      const msg = err && err.status === 503
+        ? 'The admin service was briefly overloaded (503). Tap Retry.'
+        : (err && err.message) || 'This panel could not load.';
+      panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(msg)}<div class="mt-2"><button class="btn btn-ghost btn-sm" type="button" data-panel-retry>Retry</button></div></div>`;
+      const retry = panel.querySelector('[data-panel-retry]');
+      if (retry) retry.onclick = () => setTab(id);
+    }
   };
   $$('[data-tabs] button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
   const first = readTab();
@@ -2296,7 +2303,7 @@ VIEWS.admin = async () => {
     if (depTab) {
       try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (_) {}
       const paint = async (first) => {
-        const d = await api('/api/admin/deposits').catch(() => null);
+        const d = await api('/api/admin/deposits?summary=1').catch(() => null);
         if (!d) return;
         const n = Number(d.pending_count) || 0;
         let b = depTab.querySelector('[data-dep-badge]');

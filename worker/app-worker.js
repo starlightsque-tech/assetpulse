@@ -302,7 +302,14 @@ async function ensureEngine(env) {
    rows snapshot it at activation, so repair any active row whose snapshot has
    drifted (older default multipliers) before it is displayed or settled.
    Completed plans keep their historical rate: their payout is already booked. */
+var __apRatesAt = 0;
 async function syncActivePlanRates(env) {
+  /* This repair runs on hot paths (/api/me, the engine). Throttle it so a burst
+     of page loads or admin polling cannot stack repair writes on every call;
+     a failure is still swallowed and can never fail the request around it. */
+  const nowMs = Date.now();
+  if (__apRatesAt && nowMs - __apRatesAt < 15000) return;
+  __apRatesAt = nowMs;
   try {
     /* the legacy basis-point column is derived, never authoritative */
     await env.DB.prepare(
@@ -11396,6 +11403,14 @@ async function featureAdminRoutes(ctx) {
   if (path === "/api/admin/deposits" && method === "GET") {
     await ensureDepositCreditSchema(env).catch(() => {
     });
+    /* The console polls this endpoint every 30 s just for the pending badge.
+       The full list carries base64 payment slips (hundreds of KB), so a
+       summary call returns the counts only and keeps the poll cheap. */
+    if (ctx.url.searchParams.get("summary") === "1") {
+      const pend2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
+      const pendingCount2 = Number(pend2 && pend2.n) || 0;
+      return json4({ ok: true, pending_count: pendingCount2, awaiting_review: pendingCount2, summary: true });
+    }
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
       `SELECT d.*, u.full_name, u.username, u.email, u.tier, u.first_deposit_at
@@ -19452,15 +19467,16 @@ var PgDb = class {
   }
   async _query(sql, params) {
     let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       let client;
       try {
         const pool = getPool(this.connectionString, this.useSocket, this.requestPool);
+        if (!pool) throw new Error("pg_pool_unavailable");
         client = await pool.connect();
         const t0 = Date.now();
         const res = await Promise.race([
           client.query(sql, params || []),
-          new Promise((_r, reject) => setTimeout(() => reject(new Error("pg_timeout")), 7e3))
+          new Promise((_r, reject) => setTimeout(() => reject(new Error("pg_timeout")), 6e3))
         ]);
         client.release();
         if (Date.now() - t0 > 2500) console.log("[pgsql slow]", Date.now() - t0, sql.replace(/\s+/g, " ").slice(0, 110));
@@ -20125,16 +20141,25 @@ async function googleTranslateBatch(texts, tl) {
   return parts.map((p) => String(p || "").trim());
 }
 __name(googleTranslateBatch, "googleTranslateBatch");
+var __apPresenceReady = false;
 async function ensureSupportPresence(env) {
+  if (__apPresenceReady) return;
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS support_presence (
        admin_id  INTEGER PRIMARY KEY,
        last_seen TEXT NOT NULL
      )`
   ).run();
+  __apPresenceReady = true;
 }
 __name(ensureSupportPresence, "ensureSupportPresence");
+var __apPresenceAt = 0;
 async function touchSupportPresence(env, adminId) {
+  /* a presence heartbeat, not an audit log: one write per 20 s is enough for
+     the 3-minute online window, and it keeps the admin path read-mostly */
+  const now = Date.now();
+  if (__apPresenceAt && now - __apPresenceAt < 20000) return;
+  __apPresenceAt = now;
   try {
     await ensureSupportPresence(env);
     await env.DB.prepare(
@@ -21608,7 +21633,6 @@ async function api(request, env, url) {
     }
     await ensureInvestmentStart(env).catch(() => {
     });
-    await syncActivePlanRates(env);
     const state = await engineState(env, user2.id, { cycle: true });
     const gate = await canActivate(env, user2.id);
     const { results: plans } = await env.DB.prepare(
@@ -22469,7 +22493,8 @@ async function api(request, env, url) {
     });
     await ensureInvestmentStart(env).catch(() => {
     });
-    await syncActivePlanRates(env);
+    /* the plan-rate repair is a write; it belongs to the payout paths
+       (distributeDay/settleMatured), not to every page load */
     try {
       await settleMatured(env, user2.id);
     } catch (_) {
