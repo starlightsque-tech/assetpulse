@@ -6,11 +6,11 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.09-0835` |
-| Published at | `2026-12-09 08:35 UTC` |
+| Version | `2026.12.09-0945` |
+| Published at | `2026-12-09 09:45 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `e135884` (stock holding lifecycle, Telegram pool post, per-day ROI on milestones) |
+| Build commit | `1e96585` (admin plans.daily_rate as the single ROI/payout source + one-shot daily-payout recalculation) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
