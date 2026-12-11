@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.11-1504` |
-| Published at | `2026-12-11 15:05 UTC` |
+| Version | `2026.12.11-1733` |
+| Published at | `2026-12-11 17:33 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `86f6d08` (OpenAI Emran worker: gpt-4o + gpt-4o-mini fallback, SSE streaming, P.I.E knowledge, strict guide gating, human handoff; plan cards show daily %) |
