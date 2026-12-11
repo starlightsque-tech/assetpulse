@@ -10,13 +10,13 @@
 | Published at | `2026-12-11 15:05 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `48bc521` (tier design system + live-tier pill: approval shows immediately) |
+| Build commit | `86f6d08` (OpenAI Emran worker: gpt-4o + gpt-4o-mini fallback, SSE streaming, P.I.E knowledge, strict guide gating, human handoff; plan cards show daily %) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | `6069cc4e.assetpulse-app.pages.dev` (2026-12-09 11:20 UTC) |
-| Worker (API) | `app` — content-only PUT 2026-12-09 11:19 UTC, deployment `f097cc42-0521-4614-802c-6274e6ba2754`, 32 bindings / 4 crons preserved; patch notes in `worker-patches/2026-12-09-tier-single-source-and-designs.md` |
+| Pages deployment | `5e09cc99.assetpulse-app.pages.dev` (2026-12-11 15:05 UTC, production alias assetpulse-app.pages.dev) |
+| Worker (API) | `app` — content-only PUT 2026-12-11 15:00 UTC, 33 bindings (secret `AI_API_KEY` added) / 4 crons preserved; patch notes in `worker-patches/2026-12-11-emran-openai-streaming.md` |
 
 ## Rules for every future build
 
