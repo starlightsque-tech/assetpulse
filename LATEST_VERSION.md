@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.09-1308` |
-| Published at | `2026-12-09 13:08 UTC` |
+| Version | `2026.12.11-1504` |
+| Published at | `2026-12-11 15:05 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `48bc521` (tier design system + live-tier pill: approval shows immediately) |
