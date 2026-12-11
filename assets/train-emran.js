@@ -20,9 +20,11 @@ const LANGUAGES = ['English', 'Pidgin'];
 const DISABLED_KEY = 'brain_disabled';
 const DEFAULT_INBOX = 'assetpulse-zite@hotmail.com';
 
-/* Provider presets: OpenAI is the default (primary gpt-4o, fallback gpt-4o-mini).
-   Every preset speaks the OpenAI chat/completions shape with Bearer auth. */
+/* Provider presets: Groq is the default (primary llama-3.3-70b-versatile,
+   fallback openai/gpt-oss-20b). Every preset speaks the OpenAI
+   chat/completions shape with Bearer auth. */
 const AI_PRESETS = [
+  { id: 'groq', label: 'Groq (default)', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', fallback: 'openai/gpt-oss-20b', hint: 'llama-3.3-70b-versatile (primary), openai/gpt-oss-20b (fallback) — Groq API keys start with gsk_' },
   { id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o', fallback: 'gpt-4o-mini', hint: 'gpt-4o (primary), gpt-4o-mini (fallback)' },
   { id: 'grok', label: 'Grok / xAI', base: 'https://api.x.ai/v1', model: 'grok-4', fallback: 'grok-3-mini', hint: 'grok-4, grok-3-mini' },
   { id: 'openrouter', label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', hint: 'vendor/model ids' },
@@ -31,11 +33,12 @@ const AI_PRESETS = [
 ];
 const presetFor = (base) => {
   const b = String(base || '').toLowerCase();
+  if (b.includes('groq.com')) return 'groq';
   if (b.includes('x.ai')) return 'grok';
   if (b.includes('openrouter')) return 'openrouter';
   if (b.includes('deepseek')) return 'deepseek';
   if (b.includes('openai.com')) return 'openai';
-  return b ? 'custom' : 'openai';
+  return b ? 'custom' : 'groq';
 };
 /* One phrase for every failure: the server's message plus the HTTP status. */
 const errText = (err) => {
@@ -138,7 +141,7 @@ export async function renderTrainEmran(panel) {
     aiKey: '',
     aiBusy: false,
     aiTest: null,
-    aiPreset: 'openai',
+    aiPreset: 'groq',
     aiError: '',
   };
 
@@ -167,14 +170,14 @@ export async function renderTrainEmran(panel) {
     }
     if (ai && !ai.__err) {
       state.ai = {
-        base_url: ai.base_url || 'https://api.openai.com/v1',
-        model: ai.model || 'gpt-4o',
-        fallback_model: ai.fallback_model || 'gpt-4o-mini',
+        base_url: ai.base_url || 'https://api.groq.com/openai/v1',
+        model: ai.model || 'llama-3.3-70b-versatile',
+        fallback_model: ai.fallback_model || 'openai/gpt-oss-20b',
         key_set: !!ai.key_set,
         key_source: ai.key_source || 'none',
         hint: ai.key_hint || '',
-        default_base_url: ai.default_base_url || 'https://api.openai.com/v1',
-        default_model: ai.default_model || 'gpt-4o',
+        default_base_url: ai.default_base_url || 'https://api.groq.com/openai/v1',
+        default_model: ai.default_model || 'llama-3.3-70b-versatile',
       };
       state.aiPreset = presetFor(state.ai.base_url);
     } else {
@@ -514,16 +517,16 @@ export async function renderTrainEmran(panel) {
           </div>
           <div>
             <label class="field-label" for="te-ai-base">Base URL</label>
-            <input class="field text-[12px]" id="te-ai-base" data-ai="base_url" placeholder="https://api.openai.com/v1" value="${esc(state.ai.base_url)}" />
+            <input class="field text-[12px]" id="te-ai-base" data-ai="base_url" placeholder="https://api.groq.com/openai/v1" value="${esc(state.ai.base_url)}" />
           </div>
           <div>
             <label class="field-label" for="te-ai-model">Model</label>
-            <input class="field text-[12px]" id="te-ai-model" data-ai="model" placeholder="gpt-4o" value="${esc(state.ai.model)}" />
+            <input class="field text-[12px]" id="te-ai-model" data-ai="model" placeholder="llama-3.3-70b-versatile" value="${esc(state.ai.model)}" />
             <p class="mt-1 text-[10px] text-muted">${esc((AI_PRESETS.find((p) => p.id === state.aiPreset) || AI_PRESETS[0]).hint || '')}</p>
           </div>
           <div>
             <label class="field-label" for="te-ai-fallback">Fallback model</label>
-            <input class="field text-[12px]" id="te-ai-fallback" data-ai="fallback_model" placeholder="gpt-4o-mini" value="${esc(state.ai.fallback_model || '')}" />
+            <input class="field text-[12px]" id="te-ai-fallback" data-ai="fallback_model" placeholder="openai/gpt-oss-20b" value="${esc(state.ai.fallback_model || '')}" />
             <p class="mt-1 text-[10px] text-muted">Used when the primary model is unavailable or rate-limited.</p>
           </div>
           <div class="sm:col-span-2">
