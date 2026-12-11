@@ -628,7 +628,7 @@ async function emranAiRequest(env, cfg, messages, model, opts = {}) {
       model,
       temperature: 0.3,
       /* reasoning models need room: a tiny max_tokens comes back empty */
-      max_tokens: 900,
+      max_tokens: 1600,
       messages
     };
     if (/gpt-oss/i.test(model)) payload.reasoning_effort = "low";

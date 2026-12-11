@@ -1,0 +1,42 @@
+{
+  "note": "GROQ_API_KEY temporarily invalidated; real key restored in finally",
+  "steps": [
+    {
+      "label": "Why does AssetPulse use several trading algorithms instead of just one?",
+      "ok": true,
+      "provider": "cerebras",
+      "engine": "ai",
+      "model": "gpt-oss-120b",
+      "latency_ms": 467,
+      "reply": "- Different algorithms target various market conditions (trend, volatility, arbitrage), helping the platform capture opportunities across assets. - Diversifying the trading approaches smooths daily pool performance, whic"
+    },
+    {
+      "label": "Who manages the portfolio and how are the strategies selected?",
+      "ok": true,
+      "provider": "cerebras",
+      "engine": "ai",
+      "model": "gpt-oss-120b",
+      "latency_ms": 276,
+      "reply": "- They continuously research market data and test new models; the best‑performing algorithms are added to the pool while under‑performing ones are retired. - All active algorithms feed into the daily investor pool, which"
+    },
+    {
+      "label": "How does diversifying across strategies help the platform?",
+      "ok": true,
+      "provider": "cerebras",
+      "engine": "ai",
+      "model": "gpt-oss-120b",
+      "latency_ms": 375,
+      "reply": "- Spreading capital over multiple algorithms reduces reliance on any single strategy’s success, so a poor day for one model is offset by better results from others. \n- This diversification stabilizes the daily profit poo"
+    },
+    {
+      "label": "Which slice of the pie is shared with active investors?",
+      "ok": true,
+      "provider": "groq",
+      "engine": "ai",
+      "model": "openai/gpt-oss-120b",
+      "latency_ms": 710,
+      "reply": "- The **70 % slice** of the daily profit pie is allocated to **Active Investors**. \n- This portion is divided among all investors who are active in that day’s pool, based on the Daily Profit formula. \n\nWhich plan or feat"
+    }
+  ],
+  "restored_at": "2026-12-11T19:22:26.278Z"
+}
