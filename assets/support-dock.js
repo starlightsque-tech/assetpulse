@@ -212,7 +212,7 @@
   function bubble(m) {
     var meta = guideMeta(m) || {};
     var shot = shotHtml(meta);
-    var label = m.role === 'support' ? 'Pulse · Assetpulse support' : m.role === 'admin' ? 'Support team' : '';
+    var label = m.role === 'support' ? 'Emran · Assetpulse support' : m.role === 'admin' ? 'Support team' : '';
     var head = label ? '<div class="apc-who">' + label + '</div>' : '';
     /* the person on the other side of a live case: their photo, when we have it */
     if (m.role === 'support' && state.thread && state.thread.avatar && state.thread.user_id) {
@@ -419,7 +419,7 @@
     var launch = document.createElement('button');
     launch.type = 'button';
     launch.className = 'apc-launcher';
-    launch.innerHTML = '<span class="apc-dot"></span><span>Pulse</span><span class="apc-count" hidden>0</span>';
+    launch.innerHTML = '<span class="apc-dot"></span><span>Support</span><span class="apc-count" hidden>0</span>';
     launch.setAttribute('aria-label', 'Open support chat');
     document.body.appendChild(launch);
     el.launcher = launch;
@@ -431,7 +431,7 @@
     panel.setAttribute('aria-label', 'Support chat');
     panel.innerHTML =
       '<div class="apc-head"><span class="apc-dot" style="width:8px;height:8px;border-radius:99px;background:#34d399"></span>' +
-      '<div><b>Pulse</b><small data-apc-sub>Online · Replies instantly</small></div>' +
+      '<div><b>Emran</b><small data-apc-sub>Support · Online · Replies instantly</small></div>' +
       '<div class="apc-hbtn"><button type="button" data-apc-min title="Minimise">–</button><button type="button" data-apc-hide title="Close">✕</button></div></div>' +
       '<div class="apc-tabs" data-apc-tabs hidden><button type="button" data-apc-tab="inbox" class="on">Case inbox</button><button type="button" data-apc-tab="chat">My chat</button></div>' +
       '<div class="apc-body" data-apc-body></div>' +
@@ -1335,18 +1335,18 @@
        thinking… → Emran is typing… (bouncing dots) → the answer streams in. */
     var live = '';
     if (!admin && state.phase === 'thinking') {
-      live = '<div class="apc-row"><div class="apc-think">Pulse is thinking<i></i><i></i><i></i></div>'
+      live = '<div class="apc-row"><div class="apc-think">Emran is thinking<i></i><i></i><i></i></div>'
         + '<div class="apc-typing-label">' + esc(state.thinkingLabel || 'Reading your message…') + '</div></div>';
     } else if (!admin && state.phase === 'typing') {
       live = '<div class="apc-row"><div class="apc-typing"><i></i><i></i><i></i></div>'
-        + '<div class="apc-typing-label">Pulse is typing…</div></div>';
+        + '<div class="apc-typing-label">Emran is typing…</div></div>';
     } else if (!admin && state.phase === 'streaming' && state.stream) {
       var shown = state.stream.text.slice(0, state.stream.shown);
-      live = '<div class="apc-row"><div class="apc-bubble apc-support"><div class="apc-who">Pulse · Assetpulse support</div>'
+      live = '<div class="apc-row"><div class="apc-bubble apc-support"><div class="apc-who">Emran · Assetpulse support</div>'
         + '<div class="apc-text">' + md(shown) + '<span class="apc-caret"></span></div></div></div>';
     } else if (!admin && state.typing) {
       live = '<div class="apc-row"><div class="apc-typing"><i></i><i></i><i></i></div>'
-        + '<div class="apc-typing-label">Pulse is typing…</div></div>';
+        + '<div class="apc-typing-label">Emran is typing…</div></div>';
     }
     var follow = (!admin && !state.phase && !state.sending && rows && !live)
       ? '<div class="apc-follow"><button type="button" class="apc-mini" data-apc-q="Check my withdrawal status">Check withdrawal status</button>' +
