@@ -512,7 +512,10 @@ export async function chat() {
       <div class="mt-3 flex gap-1.5 overflow-x-auto pb-1" data-quick>
         ${['Deposit Help', 'Withdraw Help', 'Forgot Password', 'Check Balance', 'Talk to Human'].map((q) => `<button class="btn btn-ghost btn-sm shrink-0" data-quick-q="${esc(q)}">${esc(q)}</button>`).join('')}
       </div>
-      <div class="mt-1 max-h-[45vh] space-y-2 overflow-y-auto" data-msg-list>${chatMessagesHtml(d.messages || [], d.supportTyping)}</div>
+      <div class="relative mt-1">
+        <div class="space-y-2 overflow-y-auto overscroll-contain" style="height:calc(100dvh - 320px);min-height:320px;max-height:calc(100dvh - 260px)" data-msg-list>${chatMessagesHtml(d.messages || [], d.supportTyping)}</div>
+        <button class="btn btn-dark btn-sm absolute bottom-3 right-3 hidden shadow-lg" data-jump-latest>↓ New messages · Jump to latest</button>
+      </div>
       <div class="mt-3 flex items-center gap-2">
         <input class="field" data-msg placeholder="Write a message to support…" autocomplete="off" />
         <input type="file" accept="image/*" data-msg-file hidden />
@@ -571,15 +574,35 @@ export async function chat() {
   let supportTyping = !!d.supportTyping;
   let sending = false;
 
-  function paint(messages, typing) {
+  const jump = $('[data-jump-latest]');
+  if (jump) jump.onclick = () => {
+    list.scrollTop = list.scrollHeight;
+    jump.classList.add('hidden');
+  };
+
+  /* Sticky bottom: repaint only follows the conversation when the reader is
+     already at (or near) the bottom. Scrolling up to read older messages is
+     never undone by the 3 s poll or the word-by-word stream. */
+  function paint(messages, typing, opts) {
     if (!list) return;
-    lastMessages = messages || lastMessages;
+    const force = !!(opts && opts.force);
+    const prevTop = list.scrollTop;
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const next = messages || lastMessages;
+    const appended = next.length > lastMessages.length;
+    lastMessages = next;
     supportTyping = !!typing;
     list.innerHTML = chatMessagesHtml(lastMessages, supportTyping);
-    list.scrollTop = list.scrollHeight;
+    if (force || nearBottom) {
+      list.scrollTop = list.scrollHeight;
+      if (jump) jump.classList.add('hidden');
+    } else {
+      list.scrollTop = prevTop;
+      if (jump && appended) jump.classList.remove('hidden');
+    }
     bindCerts();
   }
-  paint(lastMessages, supportTyping);
+  paint(lastMessages, supportTyping, { force: true });
 
   function bindCerts() {
     $$('[data-cert]').forEach((b) => (b.onclick = async () => {
@@ -753,7 +776,7 @@ export async function chat() {
       const started = Date.now();
       const optimistic = lastMessages.concat([{ id: 'pending', role: 'user', body: text || '📎 Screenshot', created_at: new Date().toISOString(),
         kind: file ? 'image' : 'text', meta: file && spot ? { localUrl: null, anchor: spot.anchor, label: 'Your screenshot' } : null }]);
-      paint(optimistic, false);
+      paint(optimistic, false, { force: true });
 
       try {
         let attachment = null;

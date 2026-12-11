@@ -70,6 +70,8 @@ function makeDB() {
 export const testEnv = {
   get DB() { return makeDB(); },
   get AI_API_KEY() { return testState.envKeys.AI_API_KEY; },
+  get GROQ_API_KEY() { return testState.envKeys.GROQ_API_KEY; },
+  get CEREBRAS_API_KEY() { return testState.envKeys.CEREBRAS_API_KEY; },
   get OPENAI_API_KEY() { return testState.envKeys.OPENAI_API_KEY; },
 };
 `;
@@ -103,7 +105,7 @@ const mod =
   saCode +
   routeStubs +
   routeCode +
-  '\nexport { supportAnswer, emranAiAnswer, emranAiEligible, emranAiSystemPrompt, emranAIConfig, invalidateEmranAI, emranAiRoutes };\n';
+  '\nexport { supportAnswer, emranAiAnswer, emranAiEligible, emranAiSystemPrompt, emranAIConfig, invalidateEmranAI, emranAiRoutes, emranAiProviderChain, emranAiHealthGet, emranAiHealthSave, emranAiHealthProbe, emranAiMarkDown, emranAiMarkUp, EM_AI_PROVIDERS };\n';
 
 writeFileSync(new URL('./emran-ai.mjs', import.meta.url), mod);
 console.log('work/emran-ai.mjs written,', mod.length, 'bytes');

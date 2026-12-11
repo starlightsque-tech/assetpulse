@@ -20,11 +20,13 @@ const LANGUAGES = ['English', 'Pidgin'];
 const DISABLED_KEY = 'brain_disabled';
 const DEFAULT_INBOX = 'assetpulse-zite@hotmail.com';
 
-/* Provider presets: Groq is the default (primary llama-3.3-70b-versatile,
-   fallback openai/gpt-oss-20b). Every preset speaks the OpenAI
-   chat/completions shape with Bearer auth. */
+/* Provider presets. The Worker's live chain is Groq primary → Cerebras
+   automatic backup (both keys are Worker secrets); the fields below are the
+   legacy single-provider D1 config, kept so ops can override everything.
+   Every preset speaks the OpenAI chat/completions shape with Bearer auth. */
 const AI_PRESETS = [
-  { id: 'groq', label: 'Groq (default)', base: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', fallback: 'openai/gpt-oss-20b', hint: 'llama-3.3-70b-versatile (primary), openai/gpt-oss-20b (fallback) — Groq API keys start with gsk_' },
+  { id: 'groq', label: 'Groq (primary, default)', base: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b', fallback: 'openai/gpt-oss-20b', hint: 'openai/gpt-oss-120b (primary), openai/gpt-oss-20b (fallback) — Groq API keys start with gsk_' },
+  { id: 'cerebras', label: 'Cerebras (automatic backup)', base: 'https://api.cerebras.ai/v1', model: 'gpt-oss-120b', fallback: 'qwen-3.8-27b', hint: 'gpt-oss-120b (primary), qwen-3.8-27b (fallback) — used automatically when Groq is down' },
   { id: 'openai', label: 'OpenAI', base: 'https://api.openai.com/v1', model: 'gpt-4o', fallback: 'gpt-4o-mini', hint: 'gpt-4o (primary), gpt-4o-mini (fallback)' },
   { id: 'grok', label: 'Grok / xAI', base: 'https://api.x.ai/v1', model: 'grok-4', fallback: 'grok-3-mini', hint: 'grok-4, grok-3-mini' },
   { id: 'openrouter', label: 'OpenRouter', base: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', hint: 'vendor/model ids' },
@@ -34,6 +36,7 @@ const AI_PRESETS = [
 const presetFor = (base) => {
   const b = String(base || '').toLowerCase();
   if (b.includes('groq.com')) return 'groq';
+  if (b.includes('cerebras.ai')) return 'cerebras';
   if (b.includes('x.ai')) return 'grok';
   if (b.includes('openrouter')) return 'openrouter';
   if (b.includes('deepseek')) return 'deepseek';
@@ -171,13 +174,16 @@ export async function renderTrainEmran(panel) {
     if (ai && !ai.__err) {
       state.ai = {
         base_url: ai.base_url || 'https://api.groq.com/openai/v1',
-        model: ai.model || 'llama-3.3-70b-versatile',
+        model: ai.model || 'openai/gpt-oss-120b',
         fallback_model: ai.fallback_model || 'openai/gpt-oss-20b',
         key_set: !!ai.key_set,
         key_source: ai.key_source || 'none',
         hint: ai.key_hint || '',
         default_base_url: ai.default_base_url || 'https://api.groq.com/openai/v1',
-        default_model: ai.default_model || 'llama-3.3-70b-versatile',
+        default_model: ai.default_model || 'openai/gpt-oss-120b',
+        providers: ai.providers || [],
+        primary_provider: ai.primary_provider || 'groq',
+        fault_provider: ai.fault_provider || 'none',
       };
       state.aiPreset = presetFor(state.ai.base_url);
     } else {
@@ -265,6 +271,7 @@ export async function renderTrainEmran(panel) {
     state.aiBusy = true; state.aiTest = null; state.aiError = ''; paint();
     try {
       const payload = { base_url: state.ai.base_url, model: state.ai.model, fallback_model: state.ai.fallback_model || '' };
+      if (state.aiPreset === 'groq' || state.aiPreset === 'cerebras') payload.primary_provider = state.aiPreset;
       if (state.aiKey.trim()) payload.api_key = state.aiKey.trim();
       const r = await api('/api/admin/emran-ai', { method: 'POST', body: JSON.stringify(payload) });
       state.aiKey = '';
@@ -279,14 +286,16 @@ export async function renderTrainEmran(panel) {
     paint();
   }
 
-  async function testAI() {
+  async function testAI(provider) {
     if (!state.ai || state.aiBusy) return;
-    state.aiBusy = true; state.aiTest = { state: 'running' }; paint();
+    state.aiBusy = true;
+    state.aiTest = { state: 'running', provider: provider || 'auto' }; paint();
     try {
-      const r = await api('/api/admin/emran-ai/test', { method: 'POST', body: '{}' });
+      const r = await api('/api/admin/emran-ai/test', { method: 'POST', body: JSON.stringify({ provider: provider || 'auto' }) });
+      const first = (r.results || []).find((x) => x.ok) || (r.results || [])[0] || {};
       state.aiTest = r.ok
-        ? { state: 'ok', latency: r.latency_ms, model: r.model, sample: r.sample || '', status: r.status || 200 }
-        : { state: 'err', error: r.error || 'The provider did not answer.', status: r.status || 0 };
+        ? { state: 'ok', latency: r.latency_ms, model: r.model, sample: r.sample || '', status: r.status || 200, provider: first.provider || provider || 'auto' }
+        : { state: 'err', error: r.error || 'The provider did not answer.', status: r.status || 0, provider: first.provider || provider || 'auto' };
       toast(r.ok ? `Connected — answered in ${r.latency_ms} ms.` : `Test failed (${r.status ? 'HTTP ' + r.status : 'no answer'}): ${r.error || 'the provider refused the request'}`, r.ok ? 'ok' : 'err');
     } catch (err) {
       state.aiTest = { state: 'err', error: errText(err), status: err.status || 0 };
@@ -535,6 +544,33 @@ export async function renderTrainEmran(panel) {
             <p class="mt-1 text-[10px] leading-relaxed text-muted">${state.ai.key_set ? `Key set (${esc(state.ai.key_source === 'env' ? 'from the server environment' : 'saved in settings')}${state.ai.hint ? `, ${esc(state.ai.hint)}` : ''}). It is never shown again.` : 'No key saved. Paste one and press Save to switch Emran onto the model.'}</p>
           </div>
         </div>
+        ${state.ai.providers && state.ai.providers.length ? `<div class="mt-4 overflow-x-auto rounded-xl border border-line">
+          <table class="w-full text-left text-[10.5px]">
+            <thead class="bg-page text-muted"><tr>
+              <th class="px-2.5 py-1.5 font-semibold">Provider</th>
+              <th class="px-2.5 py-1.5 font-semibold">Model / fallback</th>
+              <th class="px-2.5 py-1.5 font-semibold">Key</th>
+              <th class="px-2.5 py-1.5 font-semibold">State</th>
+              <th class="px-2.5 py-1.5 font-semibold">Latency</th>
+              <th class="px-2.5 py-1.5 font-semibold"></th>
+            </tr></thead>
+            <tbody>
+              ${state.ai.providers.map((p) => {
+                const down = p.state === 'down';
+                const active = p.state === 'active';
+                const cls = down ? 'bg-[#fdecea] text-[#b42318]' : active ? 'bg-[#e7f8f0] text-[#0f7a52]' : 'bg-[#f1f5f9] text-[#475569]';
+                return `<tr class="border-t border-line align-top ${active ? 'bg-[#f4fbf8]' : ''}">
+                  <td class="px-2.5 py-2"><b>${esc(p.name)}</b>${p.primary ? ' <span class="te-pill ok">primary</span>' : ''}${p.faulted ? ' <span class="te-pill off">fault injected</span>' : ''}<div class="text-[9.5px] text-muted">${esc(p.base_url || '')}</div></td>
+                  <td class="px-2.5 py-2">${esc(p.model || '')}<div class="text-[9.5px] text-muted">fallback: ${esc(p.fallback_model || '—')}</div></td>
+                  <td class="px-2.5 py-2">${p.key_set ? `<b>set</b><div class="text-[9.5px] text-muted">${esc(p.key_hint || '')}</div>` : '<span class="text-[#b42318]">missing</span>'}</td>
+                  <td class="px-2.5 py-2"><span class="inline-block rounded-full px-2 py-0.5 font-bold ${cls}">${esc(p.state)}</span>${down && p.cooldown_until ? `<div class="text-[9.5px] text-muted">until ${esc(String(p.cooldown_until).slice(11, 19))} UTC</div>` : ''}${down && p.last_error ? `<div class="text-[9.5px] text-[#b42318]">${esc(String(p.last_error).slice(0, 90))}</div>` : ''}</td>
+                  <td class="px-2.5 py-2">${p.latency_ms ? esc(String(p.latency_ms)) + ' ms' : '—'}<div class="text-[9.5px] text-muted">${esc(p.last_ok_at ? 'ok ' + String(p.last_ok_at).slice(11, 19) + ' UTC' : 'not tested')}</div></td>
+                  <td class="px-2.5 py-2"><button class="btn btn-ghost btn-sm" data-ai-provider-test="${esc(p.name)}" ${state.aiBusy ? 'disabled' : ''}>Test</button></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>` : ''}
         ${state.aiError ? `<div class="mt-2 rounded-lg bg-[#fdecea] px-3 py-2 text-[11px] text-[#b42318]">${esc(state.aiError)}</div>` : ''}
         <div class="mt-3 flex flex-wrap items-center gap-2">
           <button class="btn btn-blue" data-ai-save ${state.aiBusy ? 'disabled' : ''}>${state.aiBusy ? 'Working…' : 'Save AI engine'}</button>
@@ -543,7 +579,7 @@ export async function renderTrainEmran(panel) {
         </div>
         ${state.aiTest ? `<div class="mt-2 rounded-lg px-3 py-2 text-[11px] ${state.aiTest.state === 'ok' ? 'bg-[#e7f8f0] text-[#0f7a52]' : state.aiTest.state === 'err' ? 'bg-[#fdecea] text-[#b42318]' : 'bg-[#eef4ff] text-[#1a6def]'}">${
           state.aiTest.state === 'running' ? 'Testing the provider…'
-            : state.aiTest.state === 'ok' ? `Connected — model <b>${esc(state.aiTest.model || '')}</b> answered in <b>${esc(String(state.aiTest.latency))} ms</b>${state.aiTest.sample ? ` (“${esc(String(state.aiTest.sample).slice(0, 60))}”)` : ''}.`
+            : state.aiTest.state === 'ok' ? `${esc(String(state.aiTest.provider || 'auto').toUpperCase())} connected — model <b>${esc(state.aiTest.model || '')}</b> answered in <b>${esc(String(state.aiTest.latency))} ms</b>${state.aiTest.sample ? ` (“${esc(String(state.aiTest.sample).slice(0, 60))}”)` : ''}.`
               : `Test failed — ${esc(String(state.aiTest.error || '').slice(0, 220))}`
         }</div>` : ''}`}
       </div>
@@ -766,7 +802,10 @@ export async function renderTrainEmran(panel) {
     const aiSave = panel.querySelector('[data-ai-save]');
     if (aiSave) aiSave.onclick = saveAI;
     const aiTest = panel.querySelector('[data-ai-test]');
-    if (aiTest) aiTest.onclick = testAI;
+    if (aiTest) aiTest.onclick = () => testAI('auto');
+    panel.querySelectorAll('[data-ai-provider-test]').forEach((b) => {
+      b.onclick = () => testAI(b.dataset.aiProviderTest);
+    });
 
     /* ---- do's and don'ts ---- */
     panel.querySelectorAll('[data-ins]').forEach((el) => {

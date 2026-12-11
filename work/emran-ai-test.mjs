@@ -69,7 +69,7 @@ await ok('working provider → AI answer first', async () => {
     const body = JSON.parse(init.body);
     assert.equal(body.model, 'gpt-4o-mini');
     assert.equal(body.temperature, 0.3);
-    assert.equal(body.max_tokens, 800);
+    assert.equal(body.max_tokens, 900);
     assert.ok(body.messages[0].content.includes('You are Emran'));
     return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'AI_ANSWER' } }] }) };
   };

@@ -405,6 +405,9 @@
       '.apc-quick button:hover{background:#eef4ff}',
       '.apc-follow{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 10px}',
       '.apc-stop{height:36px;padding:0 11px;border-radius:10px;border:1px solid #fecaca;background:#fef2f2;color:#b91c1c;font:700 11.5px Inter,sans-serif;cursor:pointer}',
+      '.apc-jump{position:absolute;right:14px;bottom:92px;z-index:6;border:1px solid #1a6def;background:#1a6def;color:#fff;border-radius:99px;padding:7px 12px;font:700 11px Inter,sans-serif;cursor:pointer;box-shadow:0 8px 20px rgba(26,109,239,.35)}',
+      '.apc-jump:hover{background:#1558c4}',
+      '.apc-fulllink{color:#1a6def;font-weight:700;text-decoration:none;white-space:nowrap}',
       '@media (max-width:520px){.apc-panel{right:6px;left:6px;bottom:6px;width:auto;height:min(78dvh,640px);border-radius:16px}.apc-launcher{right:12px;bottom:18px}}',
     ].join('');
     document.head.appendChild(style);
@@ -448,7 +451,8 @@
       '<textarea rows="1" data-apc-text placeholder="Ask anything, or send a screenshot…"></textarea>' +
       '<button type="button" class="apc-stop" data-apc-stop hidden>Stop</button>' +
       '<button type="button" class="apc-send" data-apc-send>Send</button>' +
-      '</div><div class="apc-hint" data-apc-hint">Send a screenshot with 📎 and the worker circles the button to tap.</div></div>';
+      '</div><div class="apc-hint" data-apc-hint">Send a screenshot with 📎 and the worker circles the button to tap. <a class="apc-fulllink" href="/chat">Open full chat →</a></div></div>' +
+      '<button type="button" class="apc-jump" data-apc-jump hidden>↓ New messages · Jump to latest</button>';
     document.body.appendChild(panel);
     el.panel = panel;
     el.body = panel.querySelector('[data-apc-body]');
@@ -460,6 +464,19 @@
     el.file = panel.querySelector('[data-apc-file]');
     el.tabs = panel.querySelector('[data-apc-tabs]');
     el.sub = panel.querySelector('[data-apc-sub]');
+    el.jump = panel.querySelector('[data-apc-jump]');
+    if (el.jump) el.jump.onclick = function () {
+      el.body.scrollTop = el.body.scrollHeight;
+      state.jump = false;
+      el.jump.hidden = true;
+    };
+    el.body.addEventListener('scroll', function () {
+      if (!el.jump || el.jump.hidden) return;
+      if (el.body.scrollHeight - el.body.scrollTop - el.body.clientHeight < 80) {
+        state.jump = false;
+        el.jump.hidden = true;
+      }
+    }, { passive: true });
 
     launch.onclick = function () { setOpen(true); };
     /* assets/chat.js may already know which control owns the corner — adopt its
@@ -1302,6 +1319,12 @@
 
   function paint() {
     build();
+    var prevTop = el.body ? el.body.scrollTop : 0;
+    var prevCount = (state.messages || []).length;
+    var prevShown = state.stream ? state.stream.shown : 0;
+    /* Is the reader at the bottom? If they scrolled up to read older messages
+       the repaint must not yank them back down. */
+    var nearBottom = el.body ? (el.body.scrollHeight - el.body.scrollTop - el.body.clientHeight < 80) : true;
     var admin = state.me && state.me.role === 'admin';
     el.tabs.hidden = !admin;
     if (admin) {
@@ -1359,7 +1382,16 @@
         '<button type="button" class="apc-mini" data-apc-q="What is the 70/20/10 split?">What is the 70/20/10 split?</button></div>'
       : '';
     el.body.innerHTML = head + opening + (rows || '<p style="font-size:11.5px;color:#94a3b8;padding:8px 4px">Ask anything about AssetPulse — Pulse answers here, and a human can take over when you need one.</p>') + live + follow;
-    el.body.scrollTop = el.body.scrollHeight;
+    var grew = (state.messages || []).length > prevCount || (state.stream && state.stream.shown > prevShown);
+    if (state.forceBottom || nearBottom) {
+      el.body.scrollTop = el.body.scrollHeight;
+      state.jump = false;
+    } else {
+      el.body.scrollTop = prevTop;
+      if (grew) state.jump = true;
+    }
+    state.forceBottom = false;
+    if (el.jump) el.jump.hidden = !state.jump;
     var busy = state.sending || !!state.phase;
     el.send.disabled = busy;
     el.text.disabled = busy || (operator && !state.thread);
@@ -1657,6 +1689,7 @@
         meta: attachment && shot && shot.info ? { localUrl: shot.dataUrl, anchor: shot.info.anchor, label: state.lastGuide ? state.lastGuide.label : '' } : null,
       };
       state.messages = state.messages.concat([optimistic]);
+      state.forceBottom = true;
       paint();
 
       var payload = admin
