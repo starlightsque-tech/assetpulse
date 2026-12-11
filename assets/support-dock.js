@@ -212,7 +212,7 @@
   function bubble(m) {
     var meta = guideMeta(m) || {};
     var shot = shotHtml(meta);
-    var label = m.role === 'support' ? 'Emran · Assetpulse support' : m.role === 'admin' ? 'Support team' : '';
+    var label = m.role === 'support' ? 'Pulse · Assetpulse support' : m.role === 'admin' ? 'Support team' : '';
     var head = label ? '<div class="apc-who">' + label + '</div>' : '';
     /* the person on the other side of a live case: their photo, when we have it */
     if (m.role === 'support' && state.thread && state.thread.avatar && state.thread.user_id) {
@@ -232,6 +232,10 @@
       actions = '<div class="apc-actions">'
         + '<button type="button" class="apc-mini" data-apc-livechat="1" style="background:#1a6def;color:#fff;border-color:#1a6def">Connect with live support team</button>'
         + '<button type="button" class="apc-mini" data-apc-end>End chat</button></div>';
+    } else if ((meta.dispute || meta.action === 'dispute') && m.role !== 'user') {
+      actions = '<div class="apc-actions">' +
+        '<a class="apc-mini" href="/dispute.html" data-apc-nav="/dispute.html" style="background:#1a6def;color:#fff;border-color:#1a6def">File a dispute</a>' +
+        '<button type="button" class="apc-mini" data-apc-livechat="1">Talk to live support</button></div>';
     } else if (meta.action === 'reversal' && m.role !== 'user') {
       actions = '<div class="apc-actions"><a class="apc-mini" href="/reversal" data-apc-nav="/reversal" style="background:#1a6def;color:#fff;border-color:#1a6def">Request asset reversal</a></div>';
     } else if (meta.livechat === true && m.role !== 'user') {
@@ -241,7 +245,9 @@
         + '<button type="button" class="apc-mini" data-apc-offer="yes" style="background:#1a6def;color:#fff;border-color:#1a6def">Yes, connect me</button>'
         + '<button type="button" class="apc-mini" data-apc-offer="no">No, keep chatting here</button></div>';
     } else if (m.kind === 'livechat' && m.role === 'support') {
-      actions = '<div class="apc-actions"><button type="button" class="apc-mini" data-apc-livechat="1" style="background:#1a6def;color:#fff;border-color:#1a6def">Open live chat</button></div>';
+      actions = '<div class="apc-actions">' +
+        '<button type="button" class="apc-mini" data-apc-livechat="1" style="background:#1a6def;color:#fff;border-color:#1a6def">Open live chat</button>' +
+        '<a class="apc-mini" href="/livechat.html" data-apc-nav="/livechat.html">Live chat page</a></div>';
     } else if (Array.isArray(meta.choices) && meta.choices.length && m.role !== 'user') {
       actions = '<div class="apc-actions">' + meta.choices.map(function (c) {
         return '<button type="button" class="apc-mini" data-apc-choice="' + esc(c.value) + '">' + esc(c.label) + '</button>';
@@ -413,7 +419,7 @@
     var launch = document.createElement('button');
     launch.type = 'button';
     launch.className = 'apc-launcher';
-    launch.innerHTML = '<span class="apc-dot"></span><span>Support</span><span class="apc-count" hidden>0</span>';
+    launch.innerHTML = '<span class="apc-dot"></span><span>Pulse</span><span class="apc-count" hidden>0</span>';
     launch.setAttribute('aria-label', 'Open support chat');
     document.body.appendChild(launch);
     el.launcher = launch;
@@ -425,16 +431,16 @@
     panel.setAttribute('aria-label', 'Support chat');
     panel.innerHTML =
       '<div class="apc-head"><span class="apc-dot" style="width:8px;height:8px;border-radius:99px;background:#34d399"></span>' +
-      '<div><b>Assetpulse support</b><small data-apc-sub>AI Assistant · A human will help if needed</small></div>' +
+      '<div><b>Pulse</b><small data-apc-sub>Online · Replies instantly</small></div>' +
       '<div class="apc-hbtn"><button type="button" data-apc-min title="Minimise">–</button><button type="button" data-apc-hide title="Close">✕</button></div></div>' +
       '<div class="apc-tabs" data-apc-tabs hidden><button type="button" data-apc-tab="inbox" class="on">Case inbox</button><button type="button" data-apc-tab="chat">My chat</button></div>' +
       '<div class="apc-body" data-apc-body></div>' +
       '<div class="apc-quick" data-apc-quick>' +
-      '<button type="button" data-apc-q="I need help with a deposit">Deposit Help</button>' +
-      '<button type="button" data-apc-q="I need help with a withdrawal">Withdraw Help</button>' +
-      '<button type="button" data-apc-q="I forgot my password">Forgot Password</button>' +
-      '<button type="button" data-apc-q="What is my balance?">Check Balance</button>' +
-      '<button type="button" data-apc-q="I want to talk to a human">Talk to Human</button>' +
+      '<button type="button" data-apc-q="How Does P.I.E Work?">How Does P.I.E Work?</button>' +
+      '<button type="button" data-apc-q="Calculate My Daily Profit">Calculate My Daily Profit</button>' +
+      '<button type="button" data-apc-q="How Do I Deposit?">How Do I Deposit?</button>' +
+      '<button type="button" data-apc-q="How Do I Withdraw?">How Do I Withdraw?</button>' +
+      '<button type="button" data-apc-q="Talk to Human">Talk to Human</button>' +
       '</div>' +
       '<div class="apc-foot"><div class="apc-input">' +
       '<input type="file" accept="image/*" data-apc-file hidden />' +
@@ -1305,7 +1311,7 @@
     }
     el.sub.textContent = admin
       ? (state.thread ? 'Case ' + (state.thread.case_id || '') : 'Operator inbox')
-      : 'Emran · Support assistant';
+      : 'Online · Replies instantly';
 
     if (admin && state.tab === 'inbox') {
       el.body.innerHTML = adminInboxHtml();
@@ -1329,24 +1335,30 @@
        thinking… → Emran is typing… (bouncing dots) → the answer streams in. */
     var live = '';
     if (!admin && state.phase === 'thinking') {
-      live = '<div class="apc-row"><div class="apc-think">Emran is thinking<i></i><i></i><i></i></div>'
+      live = '<div class="apc-row"><div class="apc-think">Pulse is thinking<i></i><i></i><i></i></div>'
         + '<div class="apc-typing-label">' + esc(state.thinkingLabel || 'Reading your message…') + '</div></div>';
     } else if (!admin && state.phase === 'typing') {
       live = '<div class="apc-row"><div class="apc-typing"><i></i><i></i><i></i></div>'
-        + '<div class="apc-typing-label">Emran is typing…</div></div>';
+        + '<div class="apc-typing-label">Pulse is typing…</div></div>';
     } else if (!admin && state.phase === 'streaming' && state.stream) {
       var shown = state.stream.text.slice(0, state.stream.shown);
-      live = '<div class="apc-row"><div class="apc-bubble apc-support"><div class="apc-who">Emran · Assetpulse support</div>'
+      live = '<div class="apc-row"><div class="apc-bubble apc-support"><div class="apc-who">Pulse · Assetpulse support</div>'
         + '<div class="apc-text">' + md(shown) + '<span class="apc-caret"></span></div></div></div>';
     } else if (!admin && state.typing) {
       live = '<div class="apc-row"><div class="apc-typing"><i></i><i></i><i></i></div>'
-        + '<div class="apc-typing-label">Support assistant is typing now — please wait a moment</div></div>';
+        + '<div class="apc-typing-label">Pulse is typing…</div></div>';
     }
     var follow = (!admin && !state.phase && !state.sending && rows && !live)
       ? '<div class="apc-follow"><button type="button" class="apc-mini" data-apc-q="Check my withdrawal status">Check withdrawal status</button>' +
         '<button type="button" class="apc-mini" data-apc-q="I want to talk to a human">Talk to a human</button></div>'
       : '';
-    el.body.innerHTML = head + (rows || '<p style="font-size:11.5px;color:#94a3b8;padding:8px 4px">Send a message and the support worker will answer here — with screenshots and circled buttons when you need them.</p>') + live + follow;
+    var opening = (!admin && !state.sending && !state.messages.some(function (m) { return m.role === 'user'; }))
+      ? '<div class="apc-follow" data-apc-opening>' +
+        '<button type="button" class="apc-mini" data-apc-q="How does AssetPulse make profit?">How does AssetPulse make profit?</button>' +
+        '<button type="button" class="apc-mini" data-apc-q="How is my daily profit calculated?">How is my daily profit calculated?</button>' +
+        '<button type="button" class="apc-mini" data-apc-q="What is the 70/20/10 split?">What is the 70/20/10 split?</button></div>'
+      : '';
+    el.body.innerHTML = head + opening + (rows || '<p style="font-size:11.5px;color:#94a3b8;padding:8px 4px">Ask anything about AssetPulse — Pulse answers here, and a human can take over when you need one.</p>') + live + follow;
     el.body.scrollTop = el.body.scrollHeight;
     var busy = state.sending || !!state.phase;
     el.send.disabled = busy;
@@ -1456,6 +1468,78 @@
     paint();
   }
 
+  /* SSE pass-through: the Worker streams the model's tokens; anything that is
+     not a general AI answer returns stream:false and the normal JSON route is
+     used unchanged (guides, money flows, deterministic fallbacks). */
+  function sseTurn(payload) {
+    if (typeof fetch !== 'function' || !window.ReadableStream) return Promise.resolve({ fallback: true });
+    return fetch('/api/chat/stream', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(function (res) {
+      var ct = (res.headers && res.headers.get('content-type')) || '';
+      if (!res.ok || ct.indexOf('text/event-stream') < 0) return { fallback: true };
+      if (!res.body || !res.body.getReader) return { fallback: true };
+      var reader = res.body.getReader();
+      var dec = new TextDecoder();
+      var buf = '';
+      var acc = '';
+      var final = null;
+      var failed = false;
+      state.phase = 'streaming';
+      state.stream = { text: '', shown: 0 };
+      paint();
+      function handle(line) {
+        if (!line || line.indexOf('data:') !== 0) return;
+        var data = line.slice(5).trim();
+        if (!data) return;
+        var j;
+        try { j = JSON.parse(data); } catch (e) { return; }
+        if (j.delta) {
+          acc += j.delta;
+          if (!state.stopped) { state.stream = { text: acc, shown: acc.length + 1 }; paint(); }
+        } else if (j.done) {
+          final = j;
+        } else if (j.error) {
+          failed = true;
+        }
+      }
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) return null;
+          buf += dec.decode(r.value, { stream: true });
+          var idx;
+          while ((idx = buf.indexOf('\n\n')) >= 0) {
+            var chunk = buf.slice(0, idx);
+            buf = buf.slice(idx + 2);
+            chunk.split('\n').forEach(handle);
+          }
+          return pump();
+        });
+      }
+      return pump().then(function () {
+        state.stream = null;
+        state.phase = null;
+        if (failed || !final || !acc) { paint(); return { fallback: true }; }
+        state.stopped = false;
+        state.sending = false;
+        state.messages = state.messages.concat([{
+          id: 'stream-' + Date.now(), role: 'support', body: acc, kind: 'auto',
+          created_at: new Date().toISOString(), local: true, replyId: final.replyId || null,
+        }]);
+        paint();
+        setTimeout(function () { load(); }, 500);
+        return { streamed: true };
+      });
+    }).catch(function () {
+      state.stream = null;
+      state.phase = null;
+      return { fallback: true };
+    });
+  }
+
   /** 1. thinking → 2. typing dots → 3. the answer streams in word by word. */
   function investorTurn(text, payload) {
     var msg = String(text || '').toLowerCase();
@@ -1468,8 +1552,7 @@
       : 'Reading your message…';
     paint();
 
-    var request = api('/api/chat/message', { method: 'POST', body: payload });
-    var thinkMs = difficult ? 1500 + Math.random() * 1200 : 800 + Math.random() * 500;
+    var thinkMs = difficult ? 1200 + Math.random() * 900 : 700 + Math.random() * 400;
 
     return wait(thinkMs)
       .then(function () {
@@ -1478,17 +1561,27 @@
           paint();
         }
         if (state.stopped) return null;
-        return wait(1400 + Math.random() * 1000);
+        return wait(650 + Math.random() * 550);
       })
-      .then(function () { return request; })
-      .then(function (r) {
-        if (r && r.guide) state.lastGuide = r.guide;
-        var reply = r && r.reply ? String(r.reply) : '';
-        if (!reply) { state.sending = false; state.phase = null; paint(); return load(); }
-        /* a walkthrough message carries a screenshot and circled button: it is
-           rendered by the guide renderer, not streamed as plain words */
-        if (r.guide && r.guide.flow) { state.sending = false; state.phase = null; paint(); return load(); }
-        return streamReply(reply, r.replyId);
+      .then(function () {
+        if (state.stopped) {
+          state.sending = false;
+          state.phase = null;
+          paint();
+          return null;
+        }
+        return sseTurn(payload).then(function (sr) {
+          if (sr && sr.streamed) return null;
+          return api('/api/chat/message', { method: 'POST', body: payload }).then(function (r) {
+            if (r && r.guide) state.lastGuide = r.guide;
+            var reply = r && r.reply ? String(r.reply) : '';
+            if (!reply) { state.sending = false; state.phase = null; paint(); return load(); }
+            /* a walkthrough message carries a screenshot and circled button: it is
+               rendered by the guide renderer, not streamed as plain words */
+            if (r.guide && r.guide.flow) { state.sending = false; state.phase = null; paint(); return load(); }
+            return streamReply(reply, r.replyId);
+          });
+        });
       })
       .catch(function (err) {
         state.sending = false;

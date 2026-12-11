@@ -23,11 +23,14 @@ CREATE TABLE IF NOT EXISTS emran_instructions (
 CREATE INDEX IF NOT EXISTS ix_emran_instructions_priority ON emran_instructions (active, priority, id);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
--- Grok / xAI is the pre-configured provider. The key is NOT seeded here: the
--- admin pastes it in Admin -> Worker training -> Emran AI engine.
-INSERT INTO settings (key, value) VALUES ('AI_BASE_URL', 'https://api.x.ai/v1')
+-- OpenAI is the pre-configured provider (gpt-4o, fallback gpt-4o-mini). The key
+-- is NOT seeded here: it lives as the Worker secret AI_API_KEY, or the admin
+-- pastes one in Admin -> Worker training -> Emran AI engine.
+INSERT INTO settings (key, value) VALUES ('AI_BASE_URL', 'https://api.openai.com/v1')
   ON CONFLICT(key) DO NOTHING;
-INSERT INTO settings (key, value) VALUES ('AI_MODEL', 'grok-4')
+INSERT INTO settings (key, value) VALUES ('AI_MODEL', 'gpt-4o')
+  ON CONFLICT(key) DO NOTHING;
+INSERT INTO settings (key, value) VALUES ('AI_FALLBACK_MODEL', 'gpt-4o-mini')
   ON CONFLICT(key) DO NOTHING;
 
 INSERT INTO emran_instructions (title, body, match, active, priority, updated_by, updated_at)

@@ -53,7 +53,7 @@ await ok('provider error → deterministic fallback + server warning', async () 
   globalThis.fetch = async () => { calls.fetch += 1; throw new Error('boom sk-abcdefghijklmnop'); };
   const r = await supportAnswer(testEnv, 'Explain how the split balances work on my dashboard', 'case-DJ7', { name: 'Ada' });
   assert.equal(r.body, 'DETERMINISTIC_ANSWER');
-  assert.equal(calls.fetch, 1);
+  assert.ok(calls.fetch >= 1, 'provider was attempted');
   assert.ok(calls.warned.length >= 1, 'a warning was logged');
   assert.ok(!JSON.stringify(calls.warned).includes('sk-abcdefghijklmnop'), 'key never logged');
 });
@@ -64,9 +64,12 @@ await ok('working provider → AI answer first', async () => {
   testState.settings = { AI_API_KEY: 'test-key-1234567890', AI_BASE_URL: 'https://llm.example/v1', AI_MODEL: 'gpt-4o-mini' };
   globalThis.fetch = async (url, init) => {
     calls.fetch += 1;
+    if (String(url).includes('version.json')) return { ok: true, status: 200, json: async () => ({ version: '2026.12.10-0000', published_at: '2026-12-10T00:00:00Z' }) };
     assert.equal(url, 'https://llm.example/v1/chat/completions');
     const body = JSON.parse(init.body);
     assert.equal(body.model, 'gpt-4o-mini');
+    assert.equal(body.temperature, 0.3);
+    assert.equal(body.max_tokens, 800);
     assert.ok(body.messages[0].content.includes('You are Emran'));
     return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'AI_ANSWER' } }] }) };
   };
@@ -113,14 +116,15 @@ await ok('prompt builder includes instructions, knowledge and account facts', as
   assert.ok(first < second, 'instructions follow priority order');
 });
 
-/* 6 — config: settings beat env, Grok/xAI defaults, key never leaves the config */
+/* 6 — config: settings beat env, OpenAI defaults, key never leaves the config */
 await ok('config resolution: settings > env > none, defaults', async () => {
   reset();
   let cfg = await emranAIConfig(testEnv, true);
   assert.equal(cfg.apiKey, '');
   assert.equal(cfg.keySource, 'none');
-  assert.equal(cfg.baseUrl, 'https://api.x.ai/v1');
-  assert.equal(cfg.model, 'grok-4');
+  assert.equal(cfg.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(cfg.model, 'gpt-4o');
+  assert.equal(cfg.fallbackModel, 'gpt-4o-mini');
 
   testState.envKeys = { OPENAI_API_KEY: 'env-key' };
   cfg = await emranAIConfig(testEnv, true);

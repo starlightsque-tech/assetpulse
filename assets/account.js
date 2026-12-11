@@ -1,15 +1,15 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=60';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=36';
-import { renderPortal } from './portal-admin.js?v=30';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=61';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=61';
+import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=37';
+import { renderPortal } from './portal-admin.js?v=31';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=62';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
-import { renderBook } from './book.js?v=29';
+import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
-import { renderTrainEmran } from './train-emran.js?v=3';
+import { renderTrainEmran } from './train-emran.js?v=4';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {

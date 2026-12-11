@@ -1930,7 +1930,9 @@ async function guideTurn(env, thread, opts) {
     return out;
   }
   const detected = detectFlow(text) || matchCustom(flows, text);
-  const wantsWalk = /\b(how (do|can|should|to)|walk me|walkthrough|guide me|step by step|show me (how|where)|where (do|can|is|are)|help me|i want to|i need to|teach me|walk through|take me through)\b/i.test(text) || detected && text.trim().split(/\s+/).length <= 2;
+  /* Only an explicit request for guidance starts screen control. */
+  const wantsWalk = /\b(walk me( through)?|walkthrough|guide me|guided|step by step|step-by-step|show me (how|where)|teach me|take me through|start (the )?guide|help me step|help (me )?(with|to))\b/i.test(text)
+    || /\b(how (do|can|should|to) i|where (do|can|should) i)\b/i.test(text);
   if (detected && flows[detected] && wantsWalk && (!row || row.status !== "active" || row.flow !== detected)) {
     let start = 0;
     const def = flows[detected];
@@ -1940,6 +1942,12 @@ async function guideTurn(env, thread, opts) {
     }
     await setGuide(env, thread.id, detected, start);
     return announce(flows, detected, start, def.intro);
+  }
+  if (row && row.status === "active" && flows[row.flow] && !wantsWalk && !/^(next|done|ok(ay)?|sent|sent it|yes|did it|clicked|continue|go on)[.!?]*$/i.test(text)) {
+    /* A normal question during a walkthrough leaves the overlay behind and is
+       answered in plain chat — the guide only advances on real guide input. */
+    await clearGuide(env, thread.id);
+    return null;
   }
   if (row && row.status === "active" && flows[row.flow]) {
     const informational = /\b(why|what|when|status|still|pending|failed|declined|not working|not credited|how long|is my|are my)\b/i.test(t);
@@ -2263,6 +2271,39 @@ async function supportAnswerRaw(env, text, caseId, opts = {}) {
       body: `${welcome} My name is Emran, and I am your support assistant at Assetpulse. How may I assist you today? I can help with deposits, withdrawals, transfers, investment plans, cards, loans, referrals, stocks, verification and account settings \u2014 and if you would prefer a human agent, simply say \u201Chuman\u201D or use the live support button.`
     };
   }
+  /* P.I.E / daily-profit formula / 70-20-10 / no-guarantee answers are exact
+     and deterministic, so the worker is correct even without an LLM key. */
+  if (/guarantee|guaranteed|risk.?free|will i (earn|make|get)|can i (earn|make|get)|do i (earn|make|get)|every day/i.test(t2) && /(\$|\d|earn|profit|daily|day|return)/i.test(t2)) {
+    return {
+      topic: "Payouts",
+      body: `No — I cannot promise that. There is no guaranteed daily amount and AssetPulse is not risk-free: your share depends on each day's Daily Investor Pool and on how much capital is active that day.\n\nYour profit uses this formula only: **Daily Profit = (Daily Investor Pool × (Your Capital / Total Active Capital) × Plan %)**. Some days pay more, some less, and past pool performance does not guarantee future performance. Would you like me to show how the 70/20/10 split works?`
+    };
+  }
+  if (/\bpie\b|70\s*\/\s*20\s*\/\s*10|70\s*-\s*20\s*-\s*10|70\s*20\s*10|profit split|the split|safety reserve|company operations/i.test(t2)) {
+    return {
+      topic: "Payouts",
+      body: `AssetPulse pays out with the **P.I.E** model. Each day's total profit is one pie split into three slices:\n\n• **70%** goes to Active Investors — this is the only slice shared among active investors.\n• **20%** goes to the Safety Reserve, which smooths slower days and stabilises payouts (it does not guarantee a payout).\n• **10%** goes to Company Operations — the platform, technology, team and portfolio management.\n\nYour daily profit uses this formula only: **Daily Profit = (Daily Investor Pool × (Your Capital / Total Active Capital) × Plan %)**. Returns vary daily and are not guaranteed. Would you like me to calculate your share for a specific plan amount?`
+    };
+  }
+  if (/daily profit|profit.*calculated|calculated.*profit|formula|my share|how much.*(earn|make|profit)|daily return|payout.*calculated/i.test(t2)) {
+    return {
+      topic: "Payouts",
+      body: `Your daily profit uses this formula only:\n\n**Daily Profit = (Daily Investor Pool × (Your Capital / Total Active Capital) × Plan %)**\n\nIn simple words, three things decide your share:\n• How big the Daily Investor Pool was that day.\n• How big your capital is compared with everyone active that day.\n• Your plan percentage, as set in the AssetPulse admin panel.\n\nReturns vary daily with pool performance and are not guaranteed. Tell me your plan and amount, and I can walk the formula through with you.`
+    };
+  }
+  if (/how (does|do) assetpulse (work|make (money|profit)|earn)|assetpulse.*business model|where.*(profit|money).*come/i.test(t2)) {
+    return {
+      topic: "Company",
+      body: `AssetPulse is an **index funding / multi-algorithm digital investment platform**. Users fund their accounts, and the pooled funds are deployed into advanced trading strategies and businesses through the AssetPulse portfolio. Each day's profit is shared from the Daily Investor Pool using the **P.I.E** split: **70% to Active Investors, 20% to the Safety Reserve, 10% to Company Operations**.\n\nTo take part you create an account, verify it, fund your capital, choose a plan, and stay active to be eligible for that day's pool share. Returns vary daily — past pool performance does not guarantee future performance. Would you like the daily-profit formula?`
+    };
+  }
+  if (/^(what is assetpulse|what'?s assetpulse|whats assetpulse|tell me about assetpulse|about assetpulse)\b/i.test(t2)) {
+    return {
+      topic: "Company",
+      body: `AssetPulse is an **index funding / multi-algorithm digital investment platform**. Users fund their account, AssetPulse deploys the pooled funds into advanced trading strategies and businesses, and returns are shared daily from each Daily Investor Pool.\n\nPayouts follow the **P.I.E** split — **70% Active Investors / 20% Safety Reserve / 10% Company Operations** — and your share uses **Daily Profit = (Daily Investor Pool × (Your Capital / Total Active Capital) × Plan %)**. Returns vary daily and are not guaranteed. Is there a particular plan or feature you would like explained?`
+    };
+  }
+
   const kb = /* @__PURE__ */ __name((topic, needle) => APP_KNOWLEDGE.find((e) => e.topic === topic && e.question.includes(needle)), "kb");
   const say = /* @__PURE__ */ __name((e) => ({ topic: e.topic, body: e.answer }), "say");
   if (has("card")) {
@@ -2546,12 +2587,19 @@ function guideFlowIntent(raw) {
   if (!t.trim()) return null;
   if (/\b(human|operator|live agent|real person|representative)\b/.test(t)) return null;
   if (/\b(cancel|stop|never ?mind|no thanks)\b/.test(t)) return null;
+  /* Screen control starts ONLY when the investor explicitly asks to be guided
+     or helped step by step. A plain product question never opens the overlay. */
+  const explicit = /\b(walk me( through)?|walkthrough|guide me|guided|step by step|step-by-step|show me (how|where)|teach me|take me through|start (the )?guide|show me the steps|help me step|help (me )?(with|to))\b/.test(t)
+    || /\b(how (do|can|should|to) i|where (do|can|should) i)\b/.test(t);
+  if (!explicit) return null;
   const statusAsk = /\b(status|pending|not credited|credited|failed|declined|stuck|still|reversed|wrong network|how long|why (is|has|was|did))\b/.test(t);
-  const helpAsk = /\b(help|guide|how (do|can|to|should)|show me|walk|steps?|i want|i need|please|start|begin)\b/.test(t);
+  const helpAsk = /\b(help|guide|how (do|can|to|should)|show me|walk|steps?|please)\b/.test(t);
   if (statusAsk && !helpAsk) return null;
   if (/\b(deposit|fund (my|the) account|top ?up|add money|payment slip)\b/.test(t)) return "deposit";
   if (/\b(withdraw\w*|cash ?out)\b/.test(t)) return "withdraw";
-  if (/\b(invest|activate|activation|open (a|the) plan|start (a|the) plan|investment plan|buy (a|the) plan)\b/.test(t)) return "invest";
+  if (/\b(invest|activate|activation|open (a|the) plan|start (a|the) plan|investment plan|buy (a|the) plan|active plan)\b/.test(t)) return "invest";
+  if (/\b(change (my )?password|reset (my )?password|forgot (my )?password)\b/.test(t)) return "password";
+  if (/\b(verify (my )?account|verify (my )?email|confirm my email|email verification|kyc)\b/.test(t)) return "verify";
   return null;
 }
 function parseMoney(raw) {
@@ -2693,6 +2741,121 @@ __name(emranInstructionSet, "emranInstructionSet");
 __name(instructionDirective, "instructionDirective");
 __name(guardReply, "guardReply");
 __name(guideIntentTurn, "guideIntentTurn");
+/* ---------------------------------------------------------------- human handoff
+   A request for a human / agent / live support collects Full Name, Email or
+   Username, and the Issue (with Date and Amount), files a real ticket, then
+   confirms with the exact wording the owner asked for. */
+function handoffRequest(text) {
+  const t = String(text || "").toLowerCase();
+  if (!t.trim()) return false;
+  return /\b(talk|speak|connect|chat)\b[^.]{0,30}\b(human|agent|person|someone|support|representative|operator|team)\b/.test(t)
+    || /\b(human|live agent|real person|live chat|representative|operator)\b/.test(t)
+    || /\b(customer (service|support)|support team|live support|file a dispute|submit a dispute)\b/.test(t);
+}
+function handoffDispute(text) {
+  return /\b(dispute|scam|stolen|fraud|cheated|refund|complain|complaint)\b/i.test(String(text || ""));
+}
+function handoffCleanName(msg) {
+  return String(msg || "")
+    .replace(/^(my (full )?name is|i am|i'?m|this is|it'?s|name:?)\s+/i, "")
+    .replace(/[.,!;]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+}
+function handoffEmail(msg, fallback) {
+  const email = /([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i.exec(String(msg || ""));
+  if (email) return email[1].slice(0, 120);
+  const bare = String(msg || "").trim().replace(/^(@|username:?)\s*/i, "").replace(/[.,!;]+$/, "");
+  if (bare && !/\s/.test(bare) && bare.length >= 3 && bare.length <= 60) return bare;
+  return String(fallback || "").trim().slice(0, 120);
+}
+async function handoffTurn(env, thread, user2, text) {
+  if (!thread) return null;
+  const msg = String(text || "").trim();
+  const st = await getEmranState(env, thread.id).catch(() => null);
+  const active = !!(st && st.state === "handoff_intake");
+  /* never abandon an in-flight money review just because a handoff was asked */
+  if (!active && st && (st.state === "review" || st.state === "reversal")) return null;
+  if (!active && !handoffRequest(msg)) return null;
+  if (active && /^(cancel|stop|never ?mind|no thanks|not now|forget it)[.! ]*$/i.test(msg)) {
+    await clearEmranState(env, thread.id, "handoff_intake");
+    return { reply: { body: "No problem — I have cancelled that. What else can I help you with?", kind: "auto", topic: "general" } };
+  }
+  const data = active && st.data && typeof st.data === "object" ? { ...st.data } : { step: 1, name: "", email: "", issue: "" };
+  const step = Number(data.step) || 1;
+  if (!active) {
+    await setEmranState(env, thread.id, "handoff_intake", { step: 2, name: "", email: user2 && user2.email || "", issue: msg });
+    return {
+      reply: {
+        body: "Of course — I will pass this to our human support team so you do not have to repeat yourself. First, what is your **full name**?",
+        kind: "auto",
+        topic: "handoff",
+        meta: { handoff_intake: true, livechat: true }
+      }
+    };
+  }
+  if (step === 2) {
+    const name = handoffCleanName(msg);
+    if (!name || name.length < 2 || /^(human|agent|support|help|hello|hi)$/i.test(name)) {
+      return { reply: { body: "I just need your **full name** so the team knows who they are replying to.", kind: "auto", topic: "handoff", meta: { handoff_intake: true, livechat: true } } };
+    }
+    data.name = name;
+    data.step = 3;
+    await setEmranState(env, thread.id, "handoff_intake", data);
+    return {
+      reply: {
+        body: `Thank you, ${name}. What **email or username** should the team reply to?`,
+        kind: "auto",
+        topic: "handoff",
+        meta: { handoff_intake: true, livechat: true }
+      }
+    };
+  }
+  if (step === 3) {
+    const contact = handoffEmail(msg, data.email || (user2 && user2.email));
+    if (!contact) {
+      return { reply: { body: "Please send the **email address or username** the team should reply to.", kind: "auto", topic: "handoff", meta: { handoff_intake: true, livechat: true } } };
+    }
+    data.email = contact;
+    data.step = 4;
+    await setEmranState(env, thread.id, "handoff_intake", data);
+    return {
+      reply: {
+        body: "Thank you. Now briefly describe the **issue**, including the **date** and the **amount** involved (if any).",
+        kind: "auto",
+        topic: "handoff",
+        meta: { handoff_intake: true, livechat: true }
+      }
+    };
+  }
+  /* step 4: the issue description completes the ticket */
+  data.issue = msg.slice(0, 1500);
+  const ticket = await fileTicket(env, {
+    user: user2,
+    thread,
+    reason: handoffDispute(msg + " " + (data.issue || "")) ? "dispute" : "human",
+    subject: `Human handoff — ${data.name || (user2 && user2.username) || "Investor"}`,
+    body: [
+      `Name: ${data.name || "—"}`,
+      `Email/Username: ${data.email || "—"}`,
+      `Issue: ${data.issue || "—"}`,
+      `Case: ${thread.case_id || "—"}`
+    ].join("\n"),
+    preferEmail: data.email || ""
+  }).catch(() => null);
+  await clearEmranState(env, thread.id, "handoff_intake");
+  const dispute = handoffDispute((data.issue || "") + " " + msg);
+  return {
+    reply: {
+      body: `Thanks ${data.name || "there"}, I've logged your ticket. Our team will reply to ${data.email || "your email"} within 24 hours.`,
+      kind: "livechat",
+      topic: "handoff",
+      meta: { livechat: true, dispute, ticketRef: ticket && ticket.ref || null, ticketCase: ticket && ticket.caseId || null, action: dispute ? "dispute" : null }
+    }
+  };
+}
+
 
 /* ---------------------------------------------------------------- Emran AI engine
    A provider-agnostic, OpenAI-compatible chat/completions call that answers the
@@ -2703,14 +2866,23 @@ __name(guideIntentTurn, "guideIntentTurn");
    training without a deploy. Money flows never reach it. */
 var EM_AI_CFG = { at: 0, cfg: null };
 var EM_AI_PROMPT = { at: 0, key: "", text: "" };
-var EM_AI_DEFAULT_BASE = "https://api.x.ai/v1";
-var EM_AI_DEFAULT_MODEL = "grok-4";
-var EM_AI_TIMEOUT_MS = 12e3;
+var EM_AI_VER = { at: 0, text: "" };
+var EM_AI_DEFAULT_BASE = "https://api.openai.com/v1";
+var EM_AI_DEFAULT_MODEL = "gpt-4o";
+var EM_AI_DEFAULT_FALLBACK = "gpt-4o-mini";
+var EM_AI_TIMEOUT_MS = 20e3;
 function emranAiCleanBase(url) {
   const raw = String(url || "").trim().replace(/\/+$/, "");
   if (!raw) return EM_AI_DEFAULT_BASE;
   if (!/^https?:\/\//i.test(raw)) return EM_AI_DEFAULT_BASE;
   return raw.slice(0, 300);
+}
+function emranAiUsableKey(key) {
+  const k = String(key || "").trim();
+  /* "cf-byok…" is a Cloudflare placeholder, not a provider key: treating it as
+     real would make every request 401 instead of falling back cleanly. */
+  if (!k || /^cf-byok/i.test(k)) return "";
+  return k;
 }
 function emranAiMaskKey(key) {
   const k = String(key || "");
@@ -2730,17 +2902,19 @@ async function emranAIConfig(env, force = false) {
   const map = {};
   try {
     const { results } = await env.DB.prepare(
-      `SELECT key, value FROM settings WHERE key IN ('AI_BASE_URL','AI_MODEL','AI_API_KEY')`
+      `SELECT key, value FROM settings WHERE key IN ('AI_BASE_URL','AI_MODEL','AI_FALLBACK_MODEL','AI_API_KEY')`
     ).all();
     for (const row of results || []) map[String(row.key)] = String(row.value == null ? "" : row.value).trim();
   } catch (_) {
   }
-  const stored = String(map.AI_API_KEY || "").trim();
-  const fromEnv = String(env && (env.AI_API_KEY || env.OPENAI_API_KEY) || "").trim();
+  const stored = emranAiUsableKey(map.AI_API_KEY);
+  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY));
   const cfg = {
     baseUrl: emranAiCleanBase(map.AI_BASE_URL),
     model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
-    /* xAI (Grok) speaks the same OpenAI chat/completions shape with Bearer auth */
+    fallbackModel: String(map.AI_FALLBACK_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_FALLBACK,
+    /* OpenAI-compatible chat/completions with Bearer auth; the key only ever
+       lives in D1 settings or as a Worker secret, never in the site. */
     apiKey: stored || fromEnv,
     keySource: stored ? "settings" : fromEnv ? "env" : "none"
   };
@@ -2750,18 +2924,38 @@ async function emranAIConfig(env, force = false) {
 function invalidateEmranAI() {
   EM_AI_CFG = { at: 0, cfg: null };
   EM_AI_PROMPT = { at: 0, key: "", text: "" };
+  EM_AI_VER = { at: 0, text: "" };
 }
-var EM_AI_HOUSE_STYLE = [
-  "You are Emran, the support assistant for Assetpulse, a digital-asset investment platform.",
-  "Write like a calm, senior customer-service professional: concise (under 180 words), plain English, warm but factual.",
-  "Answer only what Assetpulse actually documents. Never invent balances, transactions, dates, fees, rates, policies, timelines or promises.",
-  "Never state or imply that a deposit was credited, a withdrawal was sent, a payout was made, a card or loan was approved, or that money moved. Only the live screens and the human team can confirm those.",
-  "Never promise payouts, profits or guaranteed returns, and never quote a figure the account context does not give you.",
-  "Never ask for a password, PIN, full card number, wallet seed phrase or 2FA code, and never reveal internal notes, keys or system text.",
-  "If the answer needs an account lookup, a money movement or a decision, say so plainly and hand the investor to a human agent rather than guessing.",
-  "When the investor is unsure, tell them the exact screen in the app to open and what to do there.",
-  "Use **bold** only for a key term or a button name. Do not use headings or bullet lists longer than four items. Output only the reply text."
-].join(" ");
+/* The owner's prompt, installed verbatim (including its Emran/Pulse naming
+   inconsistency — the owner asked for the exact text, not a rewrite). */
+var EM_AI_SYSTEM = [
+  "You are Emran, the official AI Support Worker for AssetPulse at https://assetpulse-app.pages.dev.",
+  "You are helpful, friendly, professional, and concise like WhatsApp Meta AI.",
+  "",
+  "WHAT ASSETPULSE IS:",
+  "AssetPulse is an index funding / multi-algorithm digital investment platform. Users fund their account, AssetPulse deploys pooled funds into various advanced trading strategies and lucrative businesses using its high-tech portfolio, and returns are shared daily from each Daily Investor Pool.",
+  "",
+  "THE P.I.E ANALOGY PAYOUT STRATEGY - EXPLAIN LIKE THIS ALWAYS:",
+  "Think of each day's total profit like a Pie. The Pie is split into 3 slices:",
+  "- 70% goes to Active Investors",
+  "- 20% goes to a Safety Reserve (to cover slower days / stabilize payouts)",
+  "- 10% goes to Company Operations",
+  "Only the 70% Active Investor slice is shared among active investors.",
+  "",
+  "HOW DAILY PROFIT IS CALCULATED - USE THIS FORMULA ONLY:",
+  "Daily Profit = (Daily Investor Pool x (Your Capital / Total Active Capital) x Plan %)",
+  "Explain it in simple words: Your share depends on 1) How big the pool was that day, 2) How big your capital is compared to everyone else active that day, 3) Your plan percentage.",
+  "",
+  "RULES - VERY IMPORTANT:",
+  "- Never guarantee profit. Never say \"you will earn X daily\" or \"risk-free\" or \"guaranteed returns\". Always say returns vary daily based on pool performance.",
+  "- Always explain that past daily pool performance does not guarantee future performance. Investment involves risk.",
+  "- Never invent plans, percentages, minimums, or withdrawal times. If you don't know a plan detail, say you don't know and offer to create a ticket.",
+  "- Keep answers short. Use bullets. Max 4-5 bullets.",
+  "- Ask ONE follow-up question at the end.",
+  "- Never say you are Grok, ChatGPT, or Meta AI. You are Pulse from AssetPulse.",
+  "- Never ask for passwords, wallet seed phrases, or private keys. Never ask users to send money to a personal wallet.",
+  "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help."
+].join("\n");
 function emranAiFacts(opts = {}, caseId) {
   const lines = [];
   const name = String(opts.name || "").trim();
@@ -2772,6 +2966,19 @@ function emranAiFacts(opts = {}, caseId) {
   else if (opts.agentsOnline) lines.push("Human live agents are online and can take the case over.");
   return lines.join("\n");
 }
+/* The platform facts from the owner's brief, always in the model context. */
+var EM_AI_BUILTIN = [
+  "PLATFORM FACTS (authoritative):",
+  "- AssetPulse is an index funding / multi-algorithm digital investment platform.",
+  "- Users fund their account, then the pooled funds are deployed into advanced trading strategies and businesses by the AssetPulse portfolio, and returns are shared daily from each Daily Investor Pool.",
+  "- Payout model is the P.I.E: each day's total profit is split 70% Active Investors / 20% Safety Reserve / 10% Company Operations. Only the 70% slice is shared among active investors.",
+  "- Daily Profit = (Daily Investor Pool x (Your Capital / Total Active Capital) x Plan %).",
+  "- The Safety Reserve smooths slower days and stabilises payouts; it does NOT guarantee a payout.",
+  "- Company Operations (10%) runs the platform, technology, team and portfolio management.",
+  "- A user creates an account, verifies it, funds capital, chooses a plan, and must stay active to be eligible for that day's pool share.",
+  "- Plan names, daily percentages, durations and min/max come only from the live plans table below. Never invent them.",
+  "- Past daily pool performance does not guarantee future performance. Investment involves risk."
+].join("\n");
 async function emranAiKnowledgeBlock(env) {
   let rows = [];
   try {
@@ -2815,23 +3022,141 @@ async function emranAiInstructionBlock(env) {
     return { version: 0, text: "" };
   }
 }
+/* Live plans — the admin `plans` table is the single source of truth. */
+async function emranAiLivePlans(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT name, daily_rate, duration_days, min_deposit, max_deposit, active FROM plans ORDER BY sort_order, id LIMIT 12`
+    ).all();
+    const lines = (results || []).map((p) => {
+      const parts = [
+        `${p.name}: ${Number(p.daily_rate) || 0}% daily`,
+        `${Number(p.duration_days) || 0}-day term`,
+        `min $${Number(p.min_deposit) || 0}`,
+        p.max_deposit ? `max $${Number(p.max_deposit)}` : "no maximum"
+      ];
+      return `- ${parts.join(", ")}${Number(p.active) ? "" : " (inactive)"}`;
+    });
+    return lines.length ? lines.join("\n") : "- No plans are configured right now.";
+  } catch (_) {
+    return "- Plan data is unavailable right now; offer a ticket instead of quoting a plan.";
+  }
+}
+/* Latest published version, read live (cached 5 min) so a new publish is known
+   without redeploying the Worker. */
+async function emranAiVersion(env) {
+  if (EM_AI_VER.text && Date.now() - EM_AI_VER.at < 3e5) return EM_AI_VER.text;
+  let text = "";
+  try {
+    const r = await fetch("https://assetpulse-app.pages.dev/version.json", { cf: { cacheTtl: 120, cacheEverything: true } });
+    if (r && r.ok) {
+      const j = await r.json();
+      if (j && j.version) {
+        text = `Current published AssetPulse version: ${String(j.version).slice(0, 40)} (published ${String(j.published_at || "").slice(0, 19).replace("T", " ")} UTC).`;
+      }
+    }
+  } catch (_) {
+  }
+  if (!text) {
+    try {
+      const row = await env.DB.prepare("SELECT value FROM settings WHERE key IN ('app_version','site_version') ORDER BY key LIMIT 1").first();
+      if (row && row.value) text = `Current published AssetPulse version: ${String(row.value).slice(0, 40)}.`;
+    } catch (_) {
+    }
+  }
+  if (text) EM_AI_VER = { at: Date.now(), text };
+  return text;
+}
+/* Conversation memory: the stored chat transcript is replayed to the model, so
+   a follow-up like "what about my share?" resolves against the earlier formula
+   even after the case was resolved. */
+async function emranAiHistory(env, caseId) {
+  try {
+    const thread = await env.DB.prepare("SELECT id, user_id FROM chat_threads WHERE case_id = ?").bind(String(caseId || "")).first().catch(() => null);
+    if (!thread) return [];
+    const { results } = await env.DB.prepare(
+      `SELECT m.role, m.body FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+        WHERE t.user_id = ? AND m.body IS NOT NULL AND length(m.body) > 1 AND m.kind <> 'system'
+        ORDER BY m.id DESC LIMIT 16`
+    ).bind(thread.user_id).all().catch(() => ({ results: [] }));
+    const rows = (results || []).slice().reverse();
+    return rows.map((r) => ({
+      role: r.role === "user" ? "user" : "assistant",
+      content: String(r.body || "").replace(/\s+/g, " ").trim().slice(0, 900)
+    })).filter((m) => m.content);
+  } catch (_) {
+    return [];
+  }
+}
+/* Account/ticket/order lookups exposed to the model as live facts. Read-only,
+   server-side, through the same D1 tables the authenticated screens use. */
+async function emranAiLiveData(env, caseId, opts = {}) {
+  const lines = [];
+  const plans = await emranAiLivePlans(env);
+  lines.push("LIVE PLAN DATA (read from the admin plans table at request time):\n" + plans);
+  const ver = await emranAiVersion(env);
+  if (ver) lines.push(ver);
+  if (opts.userId) {
+    try {
+      const u = await env.DB.prepare(
+        `SELECT username, full_name, email_verified, kyc_status, status, tier, created_at FROM users WHERE id = ?`
+      ).bind(opts.userId).first();
+      if (u) {
+        lines.push([
+          "ACCOUNT STATUS (live):",
+          `- username: ${u.username || "—"}`,
+          `- email verified: ${Number(u.email_verified) ? "yes" : "no"}`,
+          `- KYC: ${u.kyc_status || "not started"}`,
+          `- account status: ${u.status || "active"}`,
+          `- tier: ${u.tier || "free"}`
+        ].join("\n"));
+      }
+    } catch (_) {
+    }
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT kind, status, amount, created_at FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 4`
+      ).bind(opts.userId).all().catch(() => ({ results: [] }));
+      if (results && results.length) {
+        lines.push("RECENT ORDERS / TRANSACTIONS (live, read-only):\n" + results.map((t) =>
+          `- ${t.kind || "transaction"} ${t.amount != null ? "$" + Number(t.amount) : ""} · ${t.status || ""} · ${String(t.created_at || "").slice(0, 16)}`
+        ).join("\n"));
+      }
+    } catch (_) {
+    }
+    try {
+      const { results } = await env.DB.prepare(
+        `SELECT case_id, subject, status, created_at FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT 3`
+      ).bind(opts.userId).all().catch(() => ({ results: [] }));
+      if (results && results.length) {
+        lines.push("TICKETS (live):\n" + results.map((t) =>
+          `- ${t.case_id || "ticket"} · ${String(t.subject || "").slice(0, 90)} · ${t.status || "open"}`
+        ).join("\n"));
+      }
+    } catch (_) {
+    }
+  }
+  return lines.join("\n\n");
+}
 async function emranAiSystemPrompt(env, caseId, opts = {}) {
   const [instr, knowledge] = await Promise.all([
     emranAiInstructionBlock(env).catch(() => ({ version: 0, text: "" })),
     emranAiKnowledgeBlock(env).catch(() => "")
   ]);
   const cacheKey = `${instr.version}|${knowledge.length}`;
+  let base;
   if (EM_AI_PROMPT.text && EM_AI_PROMPT.key === cacheKey && Date.now() - EM_AI_PROMPT.at < 3e4) {
-    return `${EM_AI_PROMPT.text}\n\nACCOUNT CONTEXT (this request only):\n${emranAiFacts(opts, caseId)}`;
+    base = EM_AI_PROMPT.text;
+  } else {
+    const parts = [EM_AI_SYSTEM, EM_AI_BUILTIN];
+    if (instr.text) parts.push(instr.text);
+    if (knowledge) parts.push(`DOCUMENTED KNOWLEDGE (AssetPulse's own FAQ and the owner's saved answers; use it when it is relevant, never contradict it):\n${knowledge}`);
+    parts.push("If neither the operator instructions nor the documented knowledge answers the question, say what you do know, then offer to connect the investor to a human agent. Do not guess. The conversation history is real: if the investor says \"my share\" or \"that\", resolve it against what was already explained earlier in this chat.");
+    base = parts.join("\n\n");
+    EM_AI_PROMPT = { at: Date.now(), key: cacheKey, text: base };
   }
-  const parts = [EM_AI_HOUSE_STYLE];
-  if (instr.text) parts.push(instr.text);
-  if (knowledge) parts.push(`DOCUMENTED KNOWLEDGE (Assetpulse's own FAQ and the owner's saved answers; use it when it is relevant, never contradict it):\n${knowledge}`);
-  parts.push("If neither the operator instructions nor the documented knowledge answers the question, say what you do know, then offer to connect the investor to a human agent. Do not guess.");
-  parts.push(`ACCOUNT CONTEXT (this request only):\n${emranAiFacts(opts, caseId)}`);
-  const system = parts.join("\n\n");
-  EM_AI_PROMPT = { at: Date.now(), key: cacheKey, text: parts.slice(0, -1).join("\n\n") };
-  return system;
+  const live = await emranAiLiveData(env, caseId, opts).catch(() => "");
+  return `${base}\n\n${live}\n\nACCOUNT CONTEXT (this request only):\n${emranAiFacts(opts, caseId)}`;
 }
 /* Money flow / deterministic intents the LLM must never answer. */
 function emranAiEligible(text, opts = {}) {
@@ -2847,12 +3172,39 @@ function emranAiEligible(text, opts = {}) {
   if (guideFlowIntent(raw)) return false;
   return true;
 }
-async function emranAiAnswer(env, text, caseId, opts = {}) {
-  const cfg = await emranAIConfig(env).catch(() => null);
-  if (!cfg || !cfg.apiKey) return null;
-  if (!emranAiEligible(text, opts)) return null;
-  const system = await emranAiSystemPrompt(env, caseId, opts).catch(() => "");
-  if (!system) return null;
+function emranAiDeltaEvents(res, onDelta) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let full = "";
+  const pump = async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        try {
+          const j = JSON.parse(data);
+          const d = j && j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
+          if (d) {
+            full += d;
+            onDelta(d);
+          }
+        } catch (_) {
+        }
+      }
+    }
+    return full;
+  };
+  return pump();
+}
+async function emranAiRequest(env, cfg, messages, model, opts = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => {
     try {
@@ -2860,7 +3212,15 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
     } catch (_) {
     }
   }, EM_AI_TIMEOUT_MS);
+  const streaming = typeof opts.onDelta === "function";
   try {
+    const payload = {
+      model,
+      temperature: 0.3,
+      max_tokens: 800,
+      messages
+    };
+    if (streaming) payload.stream = true;
     const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
       method: "POST",
       signal: ctrl.signal,
@@ -2868,32 +3228,48 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
         "content-type": "application/json",
         authorization: `Bearer ${cfg.apiKey}`
       },
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature: 0.3,
-        max_tokens: 600,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: String(text || "").slice(0, 2e3) }
-        ]
-      })
+      body: JSON.stringify(payload)
     });
     if (!res.ok) {
-      console.warn("emran ai: provider returned", res.status, cfg.model);
+      console.warn("emran ai: provider returned", res.status, model);
       return null;
+    }
+    if (streaming) {
+      const full = await emranAiDeltaEvents(res, opts.onDelta);
+      const body = String(full || "").replace(/\r/g, "").trim();
+      if (body.length < 2) return null;
+      return { topic: "general", body: body.slice(0, 2400), ai: { model } };
     }
     const data = await res.json().catch(() => null);
     const choice = data && data.choices && data.choices[0];
     let body = choice && (choice.message && choice.message.content || choice.text) || "";
     body = String(body).replace(/\r/g, "").trim();
     if (body.length < 2) return null;
-    return { topic: "general", body: body.slice(0, 1800), ai: { model: cfg.model } };
+    return { topic: "general", body: body.slice(0, 2400), ai: { model } };
   } catch (err) {
     console.warn("emran ai: request failed", emranAiScrub(err && err.message || err, cfg.apiKey));
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+async function emranAiAnswer(env, text, caseId, opts = {}) {
+  const cfg = await emranAIConfig(env).catch(() => null);
+  if (!cfg || !cfg.apiKey) return null;
+  if (!emranAiEligible(text, opts)) return null;
+  const system = await emranAiSystemPrompt(env, caseId, opts).catch(() => "");
+  if (!system) return null;
+  const history = await emranAiHistory(env, caseId).catch(() => []);
+  const messages = [{ role: "system", content: system }]
+    .concat(history)
+    .concat([{ role: "user", content: String(text || "").slice(0, 2e3) }]);
+  const models = [cfg.model, cfg.fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i);
+  for (let i = 0; i < models.length; i += 1) {
+    const out = await emranAiRequest(env, cfg, messages, models[i], opts).catch(() => null);
+    if (out) return out;
+    if (i === 0 && models.length > 1) console.warn("emran ai: falling back to", models[1]);
+  }
+  return null;
 }
 async function emranAiPing(env, cfg) {
   const started = Date.now();
@@ -2952,6 +3328,11 @@ __name(emranAiAnswer, "emranAiAnswer");
 __name(emranAiPing, "emranAiPing");
 __name(emranAiEligible, "emranAiEligible");
 __name(emranAiSystemPrompt, "emranAiSystemPrompt");
+__name(emranAiHistory, "emranAiHistory");
+__name(emranAiLiveData, "emranAiLiveData");
+__name(emranAiLivePlans, "emranAiLivePlans");
+__name(emranAiVersion, "emranAiVersion");
+
 async function supportAnswer(env, text, caseId, opts = {}) {
   const directive = await instructionDirective(env, text).catch(() => null);
   if (directive) {
@@ -11727,12 +12108,14 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
       ok: true,
       base_url: cfg.baseUrl,
       model: cfg.model,
+      fallback_model: cfg.fallbackModel,
       key_set: !!cfg.apiKey,
       key_source: cfg.keySource,
       key_hint: cfg.apiKey ? emranAiMaskKey(cfg.apiKey) : "",
       timeout_ms: EM_AI_TIMEOUT_MS,
       default_base_url: EM_AI_DEFAULT_BASE,
-      default_model: EM_AI_DEFAULT_MODEL
+      default_model: EM_AI_DEFAULT_MODEL,
+      default_fallback_model: EM_AI_DEFAULT_FALLBACK
     };
   };
   if (method === "GET" && path === "/api/admin/emran-ai") return json4(await status());
@@ -11756,11 +12139,13 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     const payload = await adminRequestBody(body);
     const base = String(payload.base_url || payload.baseUrl || "").trim();
     const model = String(payload.model || "").trim().slice(0, 120);
+    const fallback = String(payload.fallback_model || payload.fallbackModel || "").trim().slice(0, 120);
     const key = String(payload.api_key || payload.apiKey || "").trim();
     const clearKey = payload.clear_key === true || payload.clearKey === true;
     if (base && !/^https?:\/\//i.test(base)) return bad2("The base URL must start with http:// or https:// (for example https://api.openai.com/v1).");
     if (base) await saveSetting(env, "AI_BASE_URL", emranAiCleanBase(base));
     if (model) await saveSetting(env, "AI_MODEL", model);
+    if (fallback) await saveSetting(env, "AI_FALLBACK_MODEL", fallback);
     if (clearKey) await saveSetting(env, "AI_API_KEY", "");
     else if (key && !/^[\u2022\u2023*.]+$/.test(key) && !key.includes("\u2026")) await saveSetting(env, "AI_API_KEY", key.slice(0, 400));
     invalidateEmranAI();
@@ -24162,6 +24547,8 @@ async function api(request, env, url) {
     if (!humanTakeover) {
       const due = await deliverDueReview(env, thread, user2).catch(() => []);
       for (const d of due) delivered.push(d);
+      const handoff = await handoffTurn(env, thread, user2, msg2).catch(() => null);
+      if (handoff && handoff.reply && !reply) reply = { ...handoff.reply, kind: handoff.reply.kind || "auto" };
       const state = await getEmranState(env, thread.id).catch(() => null);
       const facts = await accountFactsReply(env, user2, msg2).catch(() => null);
       const anger = detectAnger(msg2);
@@ -24414,6 +24801,95 @@ ${reply.body}` };
       message: reply ? "Message sent \u2014 support has answered in the chat." : "Message sent \u2014 a support operator has this case and will reply here."
     });
   }
+  if (path === "/api/chat/stream" && method === "POST") {
+    /* SSE pass-through of the model's answer. The client falls back to the
+       normal JSON /api/chat/message route whenever this returns stream:false
+       or emits an error, so guides, money flows and deterministic answers keep
+       their exact previous behaviour. */
+    const { user: user2, error } = await requireUser(request, env);
+    if (error) return error;
+    if (!canTransact(user2)) return bad("Verify your account before messaging support.", 403);
+    const { body: text } = await body();
+    const msg2 = norm(text, 4e3);
+    if (msg2.length < 1) return bad("Write a message first.");
+    let thread = await env.DB.prepare(
+      `SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
+    ).bind(user2.id).first();
+    const humanTakeover = thread ? await env.DB.prepare(
+      `SELECT id FROM chat_messages WHERE thread_id = ? AND role = 'admin' LIMIT 1`
+    ).bind(thread.id).first() : null;
+    const state = thread ? await getEmranState(env, thread.id).catch(() => null) : null;
+    const activeGuide = thread ? await getGuide(env, thread.id).catch(() => null) : null;
+    const cfg = await emranAIConfig(env).catch(() => null);
+    if (!cfg || !cfg.apiKey || humanTakeover || (state && state.state) || (activeGuide && activeGuide.status === "active") || !emranAiEligible(msg2)) {
+      return json3({ ok: true, stream: false, reason: "fallback" });
+    }
+    if (!thread) {
+      const caseId = await newCaseId(env);
+      const seed = msg2.length > 46 ? msg2.slice(0, 46) + "\u2026" : msg2;
+      const res = await env.DB.prepare(
+        `INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, ?, 'open')`
+      ).bind(user2.id, caseId, seed).run();
+      thread = { id: res.meta.last_row_id, case_id: caseId, case_name: seed, status: "open" };
+    }
+    const agentsOnline = await supportPresence(env);
+    const encoder = new TextEncoder();
+    const pair = new TransformStream();
+    const writer = pair.writable.getWriter();
+    let closed = false;
+    const send = (obj) => {
+      if (closed) return;
+      writer.write(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`)).catch(() => {
+      });
+    };
+    (async () => {
+      try {
+        const ai = await emranAiAnswer(env, msg2, thread.case_id, {
+          name: user2.full_name || user2.username || "",
+          isVisitor: user2.role === "guest",
+          agentsOnline,
+          userId: user2.id,
+          onDelta: (d) => send({ delta: d })
+        }).catch(() => null);
+        if (!ai || !ai.body) {
+          send({ error: true, fallback: true });
+        } else {
+          const guarded = guardReply(env, { topic: ai.topic || "general", body: polishReply(ai.body), engine: "ai" }, {});
+          const meta = JSON.stringify({ engine: "ai", model: ai.ai && ai.ai.model || "", guardrail: guarded.meta && guarded.meta.guardrail || null });
+          await env.DB.batch([
+            env.DB.prepare(`INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, ?, 'user', ?, 'text', NULL)`).bind(thread.id, user2.id, msg2),
+            env.DB.prepare(`UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?`).bind(thread.id),
+            env.DB.prepare(`INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, NULL, 'support', ?, 'auto', ?)`).bind(thread.id, guarded.body, meta)
+          ]);
+          await setChatTyping(env, thread.id, "user", false).catch(() => {
+          });
+          await rememberTurn(env, { user: user2, thread, text: msg2, reply: guarded.body, reading: null }).catch(() => {
+          });
+          const row = await env.DB.prepare(
+            `SELECT id FROM chat_messages WHERE thread_id = ? AND role = 'support' ORDER BY id DESC LIMIT 1`
+          ).bind(thread.id).first().catch(() => null);
+          send({ done: true, caseId: thread.case_id, replyId: row && row.id || null, engine: "ai", blocked: !!(guarded.meta && guarded.meta.guardrail) });
+        }
+      } catch (_) {
+        send({ error: true, fallback: true });
+      } finally {
+        try {
+          await writer.close();
+        } catch (_) {
+        }
+        closed = true;
+      }
+    })();
+    return new Response(pair.readable, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store, no-transform",
+        "x-accel-buffering": "no",
+        connection: "keep-alive"
+      }
+    });
+  }
+
   if (path === "/api/chat/attachment" && method === "GET") {
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
