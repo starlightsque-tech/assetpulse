@@ -51,12 +51,13 @@ export function poolHistoryHtml(history, today) {
         return `<div class="ap-pool-row${isToday ? ' is-today' : ''}">
           <span class="ap-pool-day">${fmtDay(r.day)}${live ? ' · live' : isToday ? ' · today' : ''}</span>
           <span class="ap-pool-amt numeric">${money(r.investor_pool)}</span>
+          <span class="ap-pool-active numeric">${money(r.active_capital)}</span>
           <span class="ap-pool-pnl numeric ${pnlClass(r.net_pnl)}">${pnlText(r.net_pnl)}</span>
           <span class="ap-pool-rate numeric">${pct((r.pool_rate || 0) * 100, 3)}</span>
         </div>`;
       }).join('')}
     </div>
-    <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>daily P&amp;L</span><span>rate</span></div>
+    <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>active cap.</span><span>daily P&amp;L</span><span>rate</span></div>
     ${hasToday ? '' : `<div class="ap-pool-open">Today ${fmtDay(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
 }
 
@@ -439,15 +440,16 @@ export function injectStyles() {
   .ap-pool-head{display:flex;align-items:center;justify-content:space-between;font-size:9.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280}
   .ap-pool-today{color:#1a6def;letter-spacing:0;text-transform:none;font-size:9.5px}
   .ap-pool-list{margin-top:5px}
-  .ap-pool-row{display:grid;grid-template-columns:1.1fr 1fr .9fr .7fr;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #f2f4f8;font-size:11px}
+  .ap-pool-row{display:grid;grid-template-columns:1.05fr 1fr 1fr 1fr .64fr;gap:3px;align-items:center;padding:4px 0;border-bottom:1px solid #f2f4f8;font-size:9px}
   .ap-pool-row:last-child{border-bottom:0}
-  .ap-pool-row.is-today{background:#f5f9ff;border-radius:6px;padding-left:4px;padding-right:4px}
+  .ap-pool-row.is-today{background:#f5f9ff;border-radius:6px;padding-left:3px;padding-right:3px}
   .ap-pool-day{color:#475569;font-weight:600}
   .ap-pool-amt{text-align:right;font-weight:700;color:#0f172a}
+  .ap-pool-active{text-align:right;font-weight:600;color:#334155}
   .ap-pool-pnl{text-align:right;font-weight:700}
   .ap-pool-rate{text-align:right;color:#6b7280}
   .ap-pool-open{margin-top:6px;font-size:9.5px;line-height:1.45;color:#6b7280;background:#f7faff;border:1px dashed #cfe0ff;border-radius:7px;padding:5px 7px}
-  .ap-pool-legend{display:grid;grid-template-columns:1.1fr 1fr .9fr .7fr;gap:6px;padding-top:4px;font-size:8.5px;letter-spacing:.05em;text-transform:uppercase;color:#9aa1ad}
+  .ap-pool-legend{display:grid;grid-template-columns:1.05fr 1fr 1fr 1fr .64fr;gap:3px;padding-top:4px;font-size:7px;letter-spacing:.01em;text-transform:uppercase;color:#9aa1ad}
   .ap-pool-legend span:nth-child(n+2){text-align:right}
   .ap-pool-empty{border:1px dashed #dbe1ea;border-radius:10px;padding:10px 12px;font-size:11px;color:#6b7280;background:#fbfcfe}
   `;
