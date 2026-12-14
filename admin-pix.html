@@ -55,7 +55,7 @@
 <body>
 <header class="top">
   <img src="/assets/app-icon.png" alt="AssetPulse" />
-  <div><h1>PIX deposits</h1><p>Guardarian · BRL → BTC / USDT (TRC-20) · verified on-chain</p></div>
+  <div><h1>PIX deposits</h1><p>Guardarian · BRL/USD/EUR → BTC / USDT · 5 on-ramp providers · verified on-chain</p></div>
   <div class="sp">
     <a class="mi" href="/admin">← Admin console</a>
     <a class="mi" href="/pix-deposit">Deposit page</a>
@@ -124,7 +124,8 @@
 
   function assetPill(r) {
     const isBtc = String(r.asset || 'USDT').toUpperCase() === 'BTC';
-    return `<span class="badge">${isBtc ? 'BTC' : 'USDT'}</span><div class="dim">${isBtc ? 'Bitcoin on-chain' : 'TRC-20 · TRON'}</div>`;
+    const prov = String(r.provider || 'guardarian');
+    return `<span class="badge">${isBtc ? 'BTC' : 'USDT'}</span><div class="dim">${isBtc ? 'Bitcoin on-chain' : 'TRC-20 · TRON'}</div><div class="dim">${esc(prov)}</div>`;
   }
 
   function unitOf(r) {
@@ -145,7 +146,7 @@
         <td>#${esc(r.id)}<div class="dim">${esc(String(r.created_at || '').slice(0, 16))}</div></td>
         <td>${esc(r.email || '—')}<div class="dim">id ${esc(r.user_id)}${r.full_name ? ' · ' + esc(r.full_name) : ''}</div></td>
         <td>${assetPill(r)}</td>
-        <td><b>R$ ${money(r.fiat_amount_brl)}</b></td>
+        <td><b>${esc(r.fiat_currency || 'BRL')} ${money(r.fiat_amount_brl)}</b></td>
         <td><b>${money(r.usdt_received, unitOf(r) === 'BTC' ? 8 : 2)} ${unitOf(r)}</b>${Number(r.amount_warning) ? '<div class="warn">amount off — review</div>' : ''}${Number(r.reconciled) ? '<div class="badge">reconciled</div>' : ''}${r.verify_note ? `<div class="dim">${esc(r.verify_note)}</div>` : ''}</td>
         <td>${txLink(r.payout_hash, r.asset)}</td>
         <td>${Number(r.welcome_bonus_preview) ? `<span class="badge">+$10 first deposit</span>` : '<span class="dim">—</span>'}${r.referred_by ? '<div class="dim">referred · 8.5% to referrer</div>' : ''}</td>
@@ -158,7 +159,7 @@
         <td>#${esc(r.id)}<div class="dim">${esc(String(r.approved_at || r.created_at || '').slice(0, 16))}</div></td>
         <td>${esc(r.email || '—')}</td>
         <td>${assetPill(r)}</td>
-        <td>R$ ${money(r.fiat_amount_brl)}</td>
+        <td>${esc(r.fiat_currency || 'BRL')} ${money(r.fiat_amount_brl)}</td>
         <td>${money(r.usdt_received, unitOf(r) === 'BTC' ? 8 : 2)} ${unitOf(r)}</td>
         <td><span class="pill ${r.status === 'approved' ? 'ok' : 'bad'}">${esc(r.status)}</span></td>
         <td>${esc(r.approved_by || '—')}</td>
@@ -225,5 +226,5 @@
   load();
 })();
 </script>
-</body>
+<!-- Cloudflare Pages Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "3245d9e455a04920bd74f06c4a22e88f"}'></script><!-- Cloudflare Pages Analytics --></body>
 </html>

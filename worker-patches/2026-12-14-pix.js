@@ -730,13 +730,13 @@ async function apPixApprove(env, id, reviewer, json, bad) {
  * welcome bonus → referral bonus → idempotent re-approve against the live
  * store, then removes everything it created.
  *
- * Auth: header x-ap-diag = HMAC-SHA256(PRIVY_APP_SECRET, 'assetpulse-pix-diag').
+ * Auth: header x-ap-diag = HMAC-SHA256(PIX_DIAG_SECRET||SESSION_SECRET, 'assetpulse-pix-diag').
  * A real PIX payment is never made: TronGrid is stubbed for the duration of the
  * request and the stub is restored in a finally block.
  * ========================================================================== */
 
 async function apPixDiagToken(env) {
-  const secret = apPrivyEnv(env).secret;
+  const secret = String(env.PIX_DIAG_SECRET || env.SESSION_SECRET || '').trim();
   if (!secret) return null;
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('assetpulse-pix-diag'));

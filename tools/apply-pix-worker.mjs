@@ -13,20 +13,16 @@ if (src.includes('apPixRoutes')) {
   process.exit(0);
 }
 
-// 1. dispatch the PIX routes next to the existing Privy dispatch
-const dispatchAnchor = `  {
-    const privyRes = await apPrivyRoutes({ request, env, url, path, method, body, json: json3, bad });
-    if (privyRes) return privyRes;
-  }`;
+// 1. dispatch the PIX/on-ramp routes before the legacy API routes
+const dispatchAnchor = `  if (path === "/api/health") {`;
 if (!src.includes(dispatchAnchor)) throw new Error('dispatch anchor not found');
 src = src.replace(
   dispatchAnchor,
-  dispatchAnchor +
-    `
-  {
+  `  {
     const pixRes = await apPixRoutes({ request, env, path, method, body, json: json3, bad });
     if (pixRes) return pixRes;
-  }`
+  }
+` + dispatchAnchor
 );
 
 // 2. module body, before the worker definition so the function declarations hoist
@@ -35,12 +31,9 @@ if (!src.includes(workerAnchor)) throw new Error('worker anchor not found');
 src = src.replace(workerAnchor, `${patch}\n\n${workerAnchor}`);
 
 // 3. pretty page routes
-const pagesAnchor = `  "/admin/privy": "admin/privy.html",`;
-if (src.includes(pagesAnchor)) {
-  src = src.replace(pagesAnchor, `  "/pix-deposit": "pix-deposit.html",\n  "/admin/pix": "admin-pix.html",`);
-} else {
-  const p2 = `var PAGES = {\n  "/": "index.html",`;
-  src = src.replace(p2, `var PAGES = {\n  "/": "index.html",\n  "/pix-deposit": "pix-deposit.html",\n  "/admin/pix": "admin-pix.html",`);
+const p2 = `var PAGES = {\n  "/": "index.html",`;
+if (src.includes(p2) && !src.includes('"/pix-deposit": "pix-deposit.html"')) {
+  src = src.replace(p2, `var PAGES = {\n  "/": "index.html",\n  "/pix-deposit": "pix-deposit.html",\n  "/admin/pix": "admin-pix.html",\n  "/buy-crypto": "buy-crypto.html",`);
 }
 
 fs.writeFileSync(workerPath, src);

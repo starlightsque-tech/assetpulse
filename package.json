@@ -2,14 +2,6 @@
   "name": "assetpulse-site",
   "private": true,
   "version": "2026.12.14",
-  "description": "AssetPulse static site — the only build step is the committed Privy React island.",
-  "scripts": {
-    "build:privy": "node tools/build-privy.mjs"
-  },
-  "devDependencies": {
-    "@privy-io/react-auth": "^3.53.1",
-    "esbuild": "^0.28.2",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
-  }
+  "description": "AssetPulse static site — no build step. Plain HTML + committed CSS/JS; the on-ramp pages talk to the API Worker.",
+  "scripts": {}
 }
