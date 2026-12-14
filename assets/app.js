@@ -957,7 +957,7 @@ PAGES.performance = async () => {
      No live earnings counter or plan rows here — this page is read logged out. */
   const revHost = document.getElementById('ap-revenue');
   if (revHost) {
-    import('./ledger-card.js?v=37')
+    import('./ledger-card.js?v=38')
       .then(({ renderLedgerCard, injectLedgerStyles }) => {
         injectLedgerStyles();
         return renderLedgerCard(revHost, { days: 30, showPlans: false, publicView: true, height: 216 });

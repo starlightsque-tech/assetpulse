@@ -16,7 +16,7 @@
    that the user is reading without flicker.
    ========================================================================= */
 
-import { api, esc, fmtUSD, compact } from './app.js?v=61';
+import { api, esc, fmtUSD, compact } from './app.js?v=62';
 
 const NUM = (v) => Number(v) || 0;
 
@@ -214,28 +214,73 @@ export function milestoneSteps(plan, now = Date.now()) {
   return { steps, start, end, days, stepMs, matured: now >= end };
 }
 
-export function milestonePanelHtml(plan) {
-  const { steps, days } = milestoneSteps(plan, 0);
+/** The recorded result for the cycle day a milestone closes, if any.
+    Day N of a plan is the pool day the cycle started on + (N-1), so a row is
+    matched by date — never by array position, which silently mislabels a day
+    whenever an earlier cycle day has no row. */
+export function creditedForStep(plan, step, stepMs, start) {
   const credited = Array.isArray(plan.daily_returns) ? plan.daily_returns : [];
+  if (!(step > 0)) return null;
+  const at = new Date(start + (step - 1) * stepMs).toISOString().slice(0, 10);
+  return credited.find((r) => dayKey(r.day) === at) || null;
+}
+
+/** State of one milestone: completed only when its 24 h window has elapsed AND
+    a result is recorded. A future step is pending and never carries a figure. */
+export function milestoneState(plan, step, now = Date.now()) {
+  const { steps, days, stepMs, start, end, matured } = milestoneSteps(plan, now);
+  const st = steps[Math.max(0, Math.min(days, Number(step) || 0))];
+  const final = step === days;
+  const elapsed = now >= st.at;
+  const row = creditedForStep(plan, step, stepMs, start);
+  const settled = final && (plan.net_profit !== null && plan.net_profit !== void 0 || plan.status === 'completed');
+  let status;
+  if (final) status = matured ? (settled ? 'matured' : 'payout_pending') : 'pending';
+  else if (step === 0) status = 'completed';
+  else if (elapsed && row) status = 'completed';
+  else if (elapsed) status = 'in_progress';
+  else status = 'pending';
+  let desc;
+  if (step === 0) desc = 'Plan activated — counter starts at 0.00 profit';
+  else if (final) {
+    desc = status === 'matured' ? 'Plan matured — capital + net profit paid'
+      : status === 'payout_pending' ? 'Plan matured — payout being prepared'
+        : 'Plan matures — capital + profit ready for payout';
+  } else desc = `Day ${step} ${status === 'completed' ? 'completed' : status === 'in_progress' ? 'in progress' : 'pending'}`;
+  return {
+    step, days, at: st.at, end, status, desc, final, matured,
+    amount: status === 'completed' && row ? Number(row.amount) || 0 : null,
+    day: row ? dayKey(row.day) : null,
+    net: final && settled ? Number(plan.net_profit) || 0 : null,
+    gross: final && settled && plan.gross_profit != null ? Number(plan.gross_profit) || 0 : null,
+    fee: final && settled && plan.fee_amount != null ? Number(plan.fee_amount) || 0 : null,
+    feePct: plan.fee_pct != null ? Number(plan.fee_pct) : null
+  };
+}
+
+function roiCellHtml(s) {
+  if (s.status === 'completed' && s.amount !== null) {
+    return `<span class="apms-step-roi${s.amount < 0 ? ' is-neg' : ''}" title="Credited for ${esc(fmtDay(s.day))}">${s.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(s.amount))}</span>`;
+  }
+  if (s.status === 'matured' && s.net !== null) {
+    const fee = s.fee ? ` · fee ${fmtUSD(s.fee, 2)}${s.feePct != null ? ` (${s.feePct}%)` : ''}` : '';
+    return `<span class="apms-step-roi" title="Gross ${s.gross !== null ? fmtUSD(s.gross, 2) : '—'}${fee}">net +${fmtUSD(s.net)}</span>`;
+  }
+  return '';
+}
+
+export function milestonePanelHtml(plan, now = Date.now()) {
+  const { steps, days } = milestoneSteps(plan, now);
   const rows = steps.map((st) => {
+    const state = milestoneState(plan, st.step, now);
     const final = st.step === days;
-    const desc = st.step === 0
-      ? 'Plan activated — counter starts at 0.00 profit'
-      : final
-        ? 'Plan matured — capital + profit ready for payout'
-        : `Day ${st.step} completed`;
-    /* the payout this plan actually earned on that day of its cycle */
-    const earn = st.step > 0 ? credited[st.step - 1] : null;
-    const earnHtml = earn
-      ? `<span class="apms-step-roi${earn.amount < 0 ? ' is-neg' : ''}" title="Credited for ${esc(fmtDay(earn.day))}">${earn.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(earn.amount))}</span>`
-      : '';
-    return `<li class="apms-step${final ? ' apms-final' : ''}" data-step="${st.step}">
+    return `<li class="apms-step${final ? ' apms-final' : ''}${state.status === 'in_progress' ? ' current' : ''}" data-step="${st.step}" data-state="${state.status}">
       <span class="apms-dot"></span>
       <div class="apms-step-main">
-        <div class="apms-step-h"><b>${st.step}/${days}</b><span>${desc}</span></div>
+        <div class="apms-step-h"><b>${st.step}/${days}</b><span data-desc>${esc(state.desc)}</span></div>
         <div class="apms-step-meta">${st.seconds.toLocaleString('en-US')} s counted${st.step ? ` · ${Math.round(st.seconds / 3600)} h` : ''}</div>
       </div>
-      ${earnHtml}
+      <span data-roi-cell>${roiCellHtml(state)}</span>
       <time class="apms-step-t" datetime="${new Date(st.at).toISOString()}">${fmtStamp(st.at)}</time>
     </li>`;
   }).join('');
@@ -252,7 +297,9 @@ export function milestonePanelHtml(plan) {
     <ol class="apms-list">${rows}</ol>`;
 }
 
-/** Mount a live milestone panel. Toggles steps as each 86,400 s block elapses. */
+/** Mount a live milestone panel. A step becomes "completed" only when its
+    ‎86,400 s block has elapsed AND a result is recorded; future steps stay
+    pending with no figure, and an elapsed-but-unclosed day reads "in progress". */
 export function renderMilestonePanel(host, plan) {
   if (!host) return null;
   const bounds = milestoneSteps(plan, Date.now());
@@ -261,28 +308,36 @@ export function renderMilestonePanel(host, plan) {
     return null;
   }
   host.classList.add('apms');
-  host.innerHTML = milestonePanelHtml(plan);
+  host.innerHTML = milestonePanelHtml(plan, Date.now());
 
   const sub = host.querySelector('[data-ms-sub]');
   const badge = host.querySelector('[data-ms-badge]');
   const bar = host.querySelector('[data-ms-bar]');
   const next = host.querySelector('[data-ms-next]');
   const rows = [...host.querySelectorAll('[data-step]')];
-  let painted = -1;
 
+  const paintRow = (row, step, now) => {
+    const s = milestoneState(plan, step, now);
+    row.dataset.state = s.status;
+    row.classList.toggle('done', s.status === 'completed' || s.status === 'matured');
+    row.classList.toggle('current', s.status === 'in_progress' || s.status === 'payout_pending');
+    row.classList.toggle('final-done', s.status === 'matured');
+    const desc = row.querySelector('[data-desc]');
+    if (desc) desc.textContent = s.desc;
+    const cell = row.querySelector('[data-roi-cell]');
+    if (!cell) return;
+    cell.innerHTML = roiCellHtml(s);
+  };
+
+  let painted = -1;
   const tick = () => {
     if (!document.body.contains(host)) { clearInterval(timer); return; }
     const now = Date.now();
     const { steps, days, matured } = milestoneSteps(plan, now);
-    const doneIndex = steps.filter((s) => s.done).length - 1; // index of the last reached step
+    const doneIndex = steps.filter((s) => s.done).length - 1;
 
     if (doneIndex !== painted) {
       painted = doneIndex;
-      rows.forEach((row, i) => {
-        row.classList.toggle('done', i <= doneIndex);
-        row.classList.toggle('current', i === doneIndex && !matured);
-        row.classList.toggle('final-done', matured && i === days);
-      });
       const pctDone = Math.min(100, (doneIndex / days) * 100);
       if (bar) bar.style.width = `${pctDone.toFixed(2)}%`;
       if (sub) {
@@ -291,10 +346,12 @@ export function renderMilestonePanel(host, plan) {
           : `Day ${Math.max(0, doneIndex)}/${days} · ${pctDone.toFixed(2)}% complete`;
       }
       if (badge) {
-        badge.textContent = matured ? 'Completed · ready for payout' : 'Running';
-        badge.className = `apms-badge${matured ? ' apms-badge-done' : ''}`;
+        const settled = plan.net_profit !== null && plan.net_profit !== void 0 || plan.status === 'completed';
+        badge.textContent = matured ? (settled ? 'Completed · paid' : 'Matured · payout pending') : 'Running';
+        badge.className = `apms-badge${matured && settled ? ' apms-badge-done' : ''}`;
       }
     }
+    rows.forEach((row, i) => paintRow(row, i, now));
 
     if (next) {
       if (matured) next.textContent = 'Cycle complete — 100% reached, profit locked and queued for payout.';

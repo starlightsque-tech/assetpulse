@@ -25,6 +25,7 @@ const pct = (v, d = 2) => `${(Number(v) || 0).toFixed(d)}%`;
 const areaChart = () => '<svg></svg>';
 const ICONS = { chevron: 'v', bolt: '*' };
 const dateShort = (s) => String(s || '').slice(0, 10);
+const compact = (v) => `$${Math.round(Number(v) || 0)}`;
 const toast = () => {};
 const calls = [];
 let apiImpl = async () => ({});
@@ -36,10 +37,10 @@ function loadModule(file, exportNames) {
   src = src.replace(/^export\s+(?=(async\s+)?(function|const|let|var|class)\b)/gm, '');
   const names = exportNames.join(', ');
   const factory = new Function(
-    'api', 'toast', 'esc', 'fmtUSD', 'pct', 'areaChart', 'ICONS', 'dateShort', 'document', 'setInterval', 'clearInterval',
+    'api', 'toast', 'esc', 'fmtUSD', 'pct', 'areaChart', 'ICONS', 'dateShort', 'compact', 'document', 'setInterval', 'clearInterval',
     `${src}\nreturn { ${names} };`
   );
-  return factory(api, toast, esc, fmtUSD, pct, areaChart, ICONS, dateShort, document, setInterval, clearInterval);
+  return factory(api, toast, esc, fmtUSD, pct, areaChart, ICONS, dateShort, compact, document, setInterval, clearInterval);
 }
 
 const invest = loadModule('assets/invest-card.js', [
@@ -47,6 +48,9 @@ const invest = loadModule('assets/invest-card.js', [
 ]);
 const admin = loadModule('assets/portal-admin.js', [
   'renderCapitalSourcesCard', 'renderIndexFeeCard', 'renderTradeResultsCard'
+]);
+const ledger = loadModule('assets/ledger-card.js', [
+  'milestoneState', 'milestonePanelHtml', 'milestoneSteps', 'creditedForStep'
 ]);
 
 let pass = 0, fail = 0;
@@ -180,6 +184,61 @@ await check('trade-results card: win/loss/flat pills, red loss, missing fields',
   assert(/text-red-600[^>]*>−\$220\.00/.test(html), 'loss not rendered red and signed');
   assert(html.includes('Copper lot #412'), 'deal label missing');
   noNaN(html, 'trade results');
+});
+
+/* ------------------------------------------------------- plan milestones */
+const iso = (ms) => new Date(ms).toISOString();
+function planFor(startMs, days, extra = {}) {
+  return {
+    id: 1, plan: 'Growth', principal: 1000, daily_rate: 3, duration_days: days,
+    started_at: iso(startMs).replace('T', ' ').slice(0, 19),
+    ends_at: iso(startMs + days * 864e5).replace('T', ' ').slice(0, 19),
+    accrued_amount: 18, daily_returns: [], ...extra
+  };
+}
+
+await check('a future milestone never renders as completed and carries no figure', () => {
+  const start = Date.now() - 1 * 864e5;
+  const plan = planFor(start, 7, { daily_returns: [{ day: iso(start).slice(0, 10), amount: 18 }] });
+  const six = ledger.milestoneState(plan, 6, Date.now());
+  assert(six.status === 'pending', `future state ${six.status}`);
+  assert(six.amount === null, 'future step has an amount');
+  assert(six.desc === 'Day 6 pending', six.desc);
+  const html = ledger.milestonePanelHtml(plan, Date.now());
+  assert(!/Day 6 completed/.test(html), 'future day labelled completed');
+  assert(!/Day 7 completed/.test(html), 'future final labelled completed');
+});
+
+await check('an elapsed day with a recorded result is completed with its amount', () => {
+  const start = Date.now() - 1.2 * 864e5;
+  const plan = planFor(start, 7, { daily_returns: [{ day: iso(start).slice(0, 10), amount: 18 }] });
+  const one = ledger.milestoneState(plan, 1, Date.now());
+  assert(one.status === 'completed', `state ${one.status}`);
+  assert(one.amount === 18, `amount ${one.amount}`);
+  assert(one.desc === 'Day 1 completed', one.desc);
+});
+
+await check('an elapsed day whose cycle has not closed reads in progress (no figure)', () => {
+  const start = Date.now() - 2.2 * 864e5;
+  const plan = planFor(start, 7, { daily_returns: [{ day: iso(start).slice(0, 10), amount: 18 }] });
+  const two = ledger.milestoneState(plan, 2, Date.now());
+  assert(two.status === 'in_progress', `state ${two.status}`);
+  assert(two.amount === null, 'in-progress step has an amount');
+  assert(two.desc === 'Day 2 in progress', two.desc);
+});
+
+await check('a matured row shows net after a 15% index funding fee', () => {
+  const start = Date.now() - 8 * 864e5;
+  const plan = planFor(start, 7, {
+    status: 'completed', gross_profit: 120, fee_amount: 18, fee_pct: 15, net_profit: 102, fee_net: 102
+  });
+  const last = ledger.milestoneState(plan, 7, Date.now());
+  assert(last.status === 'matured', `state ${last.status}`);
+  assert(last.gross === 120 && last.fee === 18 && last.net === 102, 'fee breakdown lost');
+  const html = ledger.milestonePanelHtml(plan, Date.now());
+  assert(html.includes('net +$102.00'), 'net figure missing from matured row');
+  assert(html.includes('fee $18.00') && html.includes('15%'), 'fee not disclosed on matured row');
+  assert(!/Day 7 completed/.test(html), 'matured row still labelled a completed day');
 });
 
 console.log(`\n${fail ? 'FAILED' : 'ALL PASS'} — ${pass} passed, ${fail} failed`);

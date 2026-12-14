@@ -1,7 +1,7 @@
 import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
-import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=61';
+import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=32';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=63';
@@ -1048,7 +1048,7 @@ VIEWS['active-plans'] = async () => {
           <span class="numeric text-[11px] text-muted">Day ${dayIndex} of ${duration}</span>
         </div>
         <div class="mt-2 grid grid-cols-2 gap-2 text-[11px] text-muted sm:grid-cols-4">
-          <div><span class="label-xs block">Earned so far</span><b class="text-[12px] text-blue">${fmtUSD(i.accrued_amount || 0)}</b></div>
+          <div><span class="label-xs block">Earned so far (gross)</span><b class="text-[12px] text-blue">${fmtUSD(i.accrued_amount || 0)}</b></div>
           <div><span class="label-xs block">Started</span>${dateShort(i.started_at)}</div>
           <div><span class="label-xs block">Today</span>${dateShort(new Date().toISOString().slice(0, 10))}</div>
           <div><span class="label-xs block">Matures</span>${dateShort(i.ends_at)}</div>
@@ -1056,12 +1056,24 @@ VIEWS['active-plans'] = async () => {
         <div class="mt-1 flex flex-wrap gap-3 text-[10px] text-muted">
           <span>Plan percentage ${Number((Number(i.daily_rate) || 0).toFixed(2))}% daily</span>
           <span>${poolDays} pool day${poolDays === 1 ? '' : 's'} credited</span>
+          <span>Index funding fee ${Number(i.index_funding_fee != null ? i.index_funding_fee : 15)}% on profit at maturity</span>
         </div>
         <p class="mt-2 text-[10px] text-muted">Daily profit = trade multiplier % × (investor pool for the day × your capital ÷ total active capital). Profit + capital are credited when the plan matures.</p>
         <div class="apms" data-milestones="${i.id}"></div>
       </div>`;
     }).join('') : `<div class="card card-pad text-center"><p class="text-[12.5px] text-muted">No active plans right now.</p><a class="btn btn-dark btn-sm mt-3 inline-block" href="/invest">Open a plan</a></div>`}
-    ${done.length ? `<div class="card p-4"><h2 class="display text-[13px] font-bold">Completed</h2>${done.map((i) => `<div class="flex items-center justify-between border-b border-line/70 py-2 text-[12px] last:border-0"><span>${esc(i.plan)}</span><span class="text-muted">${fmtUSD(i.principal)} · profit ${fmtUSD(i.settled_profit || i.total_payout || 0)} · ${dateShort(i.ends_at)}${i.reinvested ? ' · reinvested' : ''}</span></div>`).join('')}</div>` : ''}
+    ${done.length ? `<div class="card p-4"><h2 class="display text-[13px] font-bold">Completed</h2>${done.map((i) => {
+      /* matured numbers are shown NET of the index funding fee, with the fee
+         itself visible — never a gross figure labelled as profit */
+      const net = i.net_profit != null ? Number(i.net_profit) : (i.settled_profit != null ? Number(i.settled_profit) : Number(i.total_payout) || 0);
+      const gross = i.gross_profit != null ? Number(i.gross_profit) : null;
+      const fee = i.fee_amount != null ? Number(i.fee_amount) : null;
+      const feePct = i.fee_pct != null ? Number(i.fee_pct) : null;
+      const detail = gross != null && fee != null
+        ? `gross ${fmtUSD(gross)} · index funding fee ${fmtUSD(fee)}${feePct != null ? ` (${feePct}%)` : ''} · net ${fmtUSD(net)}`
+        : `profit ${fmtUSD(net)}${i.status === 'completed' ? ' · no index funding fee recorded' : ''}`;
+      return `<div class="flex flex-wrap items-start justify-between gap-2 border-b border-line/70 py-2 text-[12px] last:border-0"><span>${esc(i.plan)}</span><span class="text-right text-muted">${fmtUSD(i.principal)} · ${detail} · ${dateShort(i.ends_at)}${i.reinvested ? ' · reinvested' : ''}</span></div>`;
+    }).join('')}</div>` : ''}
   </div>`);
 
   injectLedgerStyles();

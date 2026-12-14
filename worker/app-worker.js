@@ -276,7 +276,14 @@ async function ensureEngine(env) {
       created_at TEXT DEFAULT (datetime('now')))`,
     `CREATE UNIQUE INDEX IF NOT EXISTS ux_index_funding_fees_investment ON index_funding_fees(investment_id)`,
     `CREATE INDEX IF NOT EXISTS ix_index_funding_fees_day ON index_funding_fees(day)`,
-    `INSERT OR IGNORE INTO settings (key, value) VALUES ('index_funding_fee_default', '15')`
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('index_funding_fee_default', '15')`,
+    /* 2026-12-14 — a single day's credit may never exceed the plan's own
+       theoretical maximum (principal × daily_rate/100) by more than this
+       tolerance. Guards a pool rate inflated by a tiny capital denominator. */
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('plan_daily_cap_tolerance', '1.05')`,
+    /* No day before this date is auto-distributed. Set by an operator only
+       after approving a historical reconciliation; empty means no floor. */
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('distribution_resume_from', '')`
   ];
   for (const sql of stmts) {
     try {
@@ -304,7 +311,14 @@ async function ensureEngine(env) {
     `ALTER TABLE investor_pool_daily ADD COLUMN capital_users REAL DEFAULT 0`,
     `ALTER TABLE investor_pool_daily ADD COLUMN capital_company REAL DEFAULT 0`,
     `ALTER TABLE investor_pool_daily ADD COLUMN capital_note TEXT`,
-    `ALTER TABLE plans ADD COLUMN index_funding_fee REAL`
+    `ALTER TABLE plans ADD COLUMN index_funding_fee REAL`,
+    /* 2026-12-14 — accrual audit: cap audit trail + fee breakdown on payouts */
+    `ALTER TABLE plan_daily_returns ADD COLUMN capped INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE plan_daily_returns ADD COLUMN cap_note TEXT`,
+    `ALTER TABLE payout_settlements ADD COLUMN gross_profit REAL`,
+    `ALTER TABLE payout_settlements ADD COLUMN fee_pct REAL`,
+    `ALTER TABLE payout_settlements ADD COLUMN fee_amount REAL`,
+    `ALTER TABLE payout_settlements ADD COLUMN net_profit REAL`
   ]) {
     try {
       await env.DB.prepare(alter).run();
@@ -578,15 +592,27 @@ async function resolveCapitalSource(env, day) {
     capital_note: desk.note
   };
 }
-async function distributeDay(env, day) {
+async function distributeDay(env, day, opts = {}) {
   await ensureEngine(env);
   await syncActivePlanRates(env);
   day = String(day || "").slice(0, 10);
   const pool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(day).first();
   if (!pool) return { ok: false, error: "pool_day_missing", day };
+  /* A live (still open) day has not earned its full pool yet. Only an explicit
+     admin/backfill call may credit it; the automatic sweep never does. */
+  if (!opts.force) {
+    const todayKey = new Date().toISOString().slice(0, 10);
+    if (day >= todayKey) {
+      return { ok: false, error: "day_not_closed", day, note: "The cycle for this day has not closed (23:00 UTC)." };
+    }
+    const floor = String(await numSetting(env, "distribution_resume_from", "") || "").slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(floor) && day < floor) {
+      return { ok: false, error: "before_resume_floor", day, resume_from: floor };
+    }
+  }
   if (Number(pool.distributed) === 1) return { ok: true, already: true, day, paid: 0 };
   const { results: plans } = await env.DB.prepare(
-    `SELECT i.id, i.user_id, i.principal, i.accrued_amount,
+    `SELECT i.id, i.user_id, i.principal, i.accrued_amount, i.accrued_pool_days, i.duration_days,
             COALESCE(p.daily_rate, i.daily_rate, 0) AS multiplier_pct,
             p.name AS plan_name
        FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
@@ -595,21 +621,65 @@ async function distributeDay(env, day) {
   const rawRate = Number(pool.pool_rate) || 0;
   const cap = await numSetting(env, "pool_max_daily_rate", 0);
   const effRate = cap > 0 ? Math.min(rawRate, cap) : rawRate;
+  /* Per-plan sanity guard. The published formula cannot pay a plan more than
+     its own daily multiplier in one day: pool × share × plan % ≤ plan % when
+     the pool is at most the active capital. A pool rate above 1.0 (a pool
+     larger than all investor capital) is a denominator accident, so the day is
+     capped at the plan's theoretical maximum × a small tolerance and the cap
+     is recorded on the row. */
+  const tol = Math.max(1, Number(await numSetting(env, "plan_daily_cap_tolerance", 1.05)) || 1.05);
   let paid = 0;
   let rows = 0;
+  let capped = 0;
+  const capNotes = [];
   for (const inv of plans || []) {
     const multPct = Number(inv.multiplier_pct) || 0;
     if (!(multPct > 0)) continue;
-    const amount = cents(Number(inv.principal) * effRate * (multPct / 100));
+    const duration = Math.max(1, Number(inv.duration_days) || 1);
+    /* never credit a plan for more cycles than it has actually lived */
+    if (Number(inv.accrued_pool_days) >= duration) continue;
+    const principal = Number(inv.principal) || 0;
+    const rawAmount = cents(principal * effRate * (multPct / 100));
+    const maxAmount = cents(principal * (multPct / 100) * tol);
+    let amount = rawAmount;
+    let wasCapped = 0;
+    let note = null;
+    if (maxAmount > 0 && amount > maxAmount) {
+      amount = maxAmount;
+      wasCapped = 1;
+      capped++;
+      note = `capped at plan daily maximum $${maxAmount.toFixed(2)} (pool rate ${(effRate * 100).toFixed(4)}% would have paid $${rawAmount.toFixed(2)} on $${principal.toFixed(2)} at ${multPct}%)`;
+      capNotes.push({ investment_id: inv.id, ...{ note } });
+    }
     if (!(amount > 0)) continue;
+    const existing = await env.DB.prepare(
+      "SELECT id, amount, capped FROM plan_daily_returns WHERE investment_id = ? AND day = ?"
+    ).bind(inv.id, day).first();
+    if (existing) {
+      /* Idempotent re-run: update the same row and adjust the accumulator by
+         the delta. It never inserts a second row and never double-pays. */
+      const delta = money(amount - (Number(existing.amount) || 0));
+      await env.DB.prepare(
+        "UPDATE plan_daily_returns SET principal = ?, pool_rate = ?, amount = ?, capped = ?, cap_note = ? WHERE id = ?"
+      ).bind(principal, effRate, amount, wasCapped, note, existing.id).run();
+      if (delta !== 0) {
+        await env.DB.prepare(
+          "UPDATE investments SET accrued_amount = MAX(0, COALESCE(accrued_amount, 0) + ?) WHERE id = ?"
+        ).bind(delta, inv.id).run();
+      }
+      paid = money(paid + amount);
+      rows++;
+      continue;
+    }
     const ins = await env.DB.prepare(
-      `INSERT INTO plan_daily_returns (investment_id, user_id, day, principal, pool_rate, amount)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO plan_daily_returns (investment_id, user_id, day, principal, pool_rate, amount, capped, cap_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(investment_id, day) DO NOTHING`
-    ).bind(inv.id, inv.user_id, day, inv.principal, effRate, amount).run();
+    ).bind(inv.id, inv.user_id, day, principal, effRate, amount, wasCapped, note).run();
     if (!ins.meta?.changes) continue;
     await env.DB.prepare(
-      `UPDATE investments SET accrued_amount = COALESCE(accrued_amount, 0) + ?, accrued_pool_days = COALESCE(accrued_pool_days, 0) + 1 WHERE id = ?`
+      `UPDATE investments SET accrued_amount = COALESCE(accrued_amount, 0) + ?,
+              accrued_pool_days = COALESCE(accrued_pool_days, 0) + 1 WHERE id = ?`
     ).bind(amount, inv.id).run();
     paid = money(paid + amount);
     rows++;
@@ -626,15 +696,23 @@ async function distributeDay(env, day) {
     pool: Number(pool.investor_pool),
     rate: effRate,
     raw_rate: rawRate,
-    capped: effRate < rawRate,
+    capped: effRate < rawRate || capped > 0,
+    capped_plans: capped,
+    cap_notes: capNotes.slice(0, 20),
     remainder
   };
 }
 async function distributePending(env, limit = 60) {
   await ensureEngine(env);
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const floor = String(await numSetting(env, "distribution_resume_from", "") || "").slice(0, 10);
+  const hasFloor = /^\d{4}-\d{2}-\d{2}$/.test(floor);
+  /* Only closed days: today's pool is still live until the 23:00 UTC close. */
   const { results } = await env.DB.prepare(
-    `SELECT day FROM investor_pool_daily WHERE distributed = 0 ORDER BY day ASC LIMIT ?`
-  ).bind(limit).all();
+    `SELECT day FROM investor_pool_daily
+      WHERE distributed = 0 AND day < ? ${hasFloor ? "AND day >= ?" : ""}
+      ORDER BY day ASC LIMIT ?`
+  ).bind(...(hasFloor ? [todayKey, floor, limit] : [todayKey, limit])).all();
   const out = [];
   for (const r of results || []) out.push(await distributeDay(env, r.day));
   return out;
@@ -686,9 +764,11 @@ async function settleMatured(env, userId = null) {
     const profit = netProfit;
     const planName = inv.pname || inv.plan_name || `Plan #${inv.plan_id}`;
     const ins = await env.DB.prepare(
-      `INSERT INTO payout_settlements (investment_id, user_id, plan_name, principal, returns_sum, multiplier_bp, profit, total_payout, reinvested)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0) ON CONFLICT(investment_id) DO NOTHING`
-    ).bind(inv.id, inv.user_id, planName, inv.principal, returnsSum, mult, profit, totalPayout).run();
+      `INSERT INTO payout_settlements (investment_id, user_id, plan_name, principal, returns_sum, multiplier_bp, profit, total_payout, reinvested,
+                                       gross_profit, fee_pct, fee_amount, net_profit)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?) ON CONFLICT(investment_id) DO NOTHING`
+    ).bind(inv.id, inv.user_id, planName, inv.principal, returnsSum, mult, profit, totalPayout,
+           grossProfit, feePct, feeAmount, netProfit).run();
     if (!ins.meta?.changes) continue;
     const claim = await env.DB.prepare(
       `UPDATE investments SET status = 'completed', settled_at = datetime('now'), total_payout = ?, settled_profit = ?, plan_name = ?
@@ -1014,8 +1094,11 @@ async function engineState(env, userId, opts = {}) {
     `SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
             i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
             i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
+            iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct,
+            iff.net_credited AS fee_net,
             CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
        FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
+       LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
       WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id`
   ).bind(userId).all().catch(() => ({ results: [] }));
   const defaultFee = await numSetting(env, "index_funding_fee_default", 15);
@@ -1035,6 +1118,10 @@ async function engineState(env, userId, opts = {}) {
       daily_rate: Number(r.plan_rate || r.daily_rate) || 0,
       index_funding_fee: r.plan_fee === null || r.plan_fee === void 0 || r.plan_fee === "" ? Number(defaultFee) : Number(r.plan_fee),
       index_funding_fee_source: r.plan_fee === null || r.plan_fee === void 0 || r.plan_fee === "" ? "default" : "plan",
+      gross_profit: r.fee_gross === null || r.fee_gross === void 0 ? null : Number(r.fee_gross) || 0,
+      fee_amount: r.fee_amount === null || r.fee_amount === void 0 ? null : Number(r.fee_amount) || 0,
+      fee_pct: r.fee_pct === null || r.fee_pct === void 0 ? null : Number(r.fee_pct) || 0,
+      net_profit: r.fee_net === null || r.fee_net === void 0 ? null : Number(r.fee_net) || 0,
       today: nowIso.slice(0, 10),
       started_at: r.started_at,
       ends_at: r.ends_at
@@ -24223,8 +24310,12 @@ async function api(request, env, url) {
     const { results: investments } = await env.DB.prepare(
       `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
               i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
-              p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate
+              p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate,
+              ps.gross_profit AS st_gross, ps.fee_pct AS st_fee_pct, ps.fee_amount AS st_fee_amount, ps.net_profit AS st_net,
+              iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct, iff.net_credited AS fee_net
          FROM investments i JOIN plans p ON p.id = i.plan_id
+         LEFT JOIN payout_settlements ps ON ps.investment_id = i.id
+         LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
         WHERE i.user_id = ? ORDER BY i.id DESC`
     ).bind(user2.id).all();
     /* each active plan's own credited day-by-day payout, so the day milestones
@@ -24238,13 +24329,25 @@ async function api(request, env, url) {
       const k = pd.investment_id;
       (daysByPlan[k] || (daysByPlan[k] = [])).push({ day: String(pd.day || "").slice(0, 10), amount: Number(pd.amount) || 0 });
     }
-    const investmentsOut = (investments || []).map((iv) => ({
-      ...iv,
-      daily_rate: iv.status === "active"
-        ? (Number(iv.plan_daily_rate) || Number(iv.daily_rate) || 0)
-        : (Number(iv.daily_rate) || 0),
-      daily_returns: daysByPlan[iv.id] || []
-    }));
+    const investmentsOut = (investments || []).map((iv) => {
+      const gross = iv.st_gross ?? iv.fee_gross ?? null;
+      const fee = iv.st_fee_amount ?? iv.fee_amount ?? null;
+      const net = iv.st_net ?? iv.fee_net ?? null;
+      return {
+        ...iv,
+        daily_rate: iv.status === "active"
+          ? (Number(iv.plan_daily_rate) || Number(iv.daily_rate) || 0)
+          : (Number(iv.daily_rate) || 0),
+        /* maturity figures: gross profit, index funding fee, net credited.
+           `profit` is the NET number so the ledger headline is never gross. */
+        gross_profit: gross === null ? null : Number(gross) || 0,
+        fee_pct: (iv.st_fee_pct ?? iv.fee_pct) === null || (iv.st_fee_pct ?? iv.fee_pct) === void 0 ? null : Number(iv.st_fee_pct ?? iv.fee_pct),
+        fee_amount: fee === null ? null : Number(fee) || 0,
+        net_profit: net === null ? null : Number(net) || 0,
+        profit: net === null ? null : Number(net) || 0,
+        daily_returns: daysByPlan[iv.id] || []
+      };
+    });
     const { results: ledger } = await env.DB.prepare(
       `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
         ORDER BY id DESC LIMIT 60`

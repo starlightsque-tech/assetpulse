@@ -67,6 +67,9 @@ jobs:
           node cloudflare/migrations/run-migration.mjs \
             --db assetpulse_book \
             --file cloudflare/migrations/2026-12-14-book-deal-labels.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-14-accrual-audit.sql
 
       - name: Deploy to Cloudflare Pages
         if: env.CF_TOKEN != ''
