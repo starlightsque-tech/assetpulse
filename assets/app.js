@@ -1746,7 +1746,11 @@ export async function passkeySignIn(btn) {
 }
 
 PAGES.login = async () => {
+  /* The login screen is now the Privy island (assets/privy-app.js). When the
+     legacy password form is not on the page this module must not assume it:
+     it used to dereference `.onsubmit` on null and throw during boot. */
   const f = document.querySelector('[data-login-form]');
+  if (!f) return;
   document.querySelector('[data-passkey-login]')?.addEventListener('click', (e) => passkeySignIn(e.currentTarget));
   f.onsubmit = async (e) => {
     e.preventDefault();
