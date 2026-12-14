@@ -7,19 +7,19 @@
 | Field | Value |
 |---|---|
 | Version | `2026.12.14-1643` |
-| Published at | `2026-12-14 16:44 UTC` |
+| Published at | `2026-12-14 16:43 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `317e8fa` (PIX v2: BTC + USDT only, BTC on-chain verification, pending reconciler, Postgres append-only ledger guard) |
+| Build commit | `799d2d0` (PIX v2: BTC + USDT only, BTC on-chain verification, pending reconciler, Postgres append-only ledger guard) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1634`, deployment `ba202a73` created 2026-12-14 16:34:30 UTC |
-| Worker (API) | `app` — content-only re-PUT, etag `a7c5e43f37f4095f3d92dd066867f49448a6ce108e2d3914680cf24ec4062fe1`; **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
+| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1643`, deployment `040247ff` created 2026-12-14 16:44:50 UTC |
+| Worker (API) | `app` — content-only re-PUT, etag `e694dc83a5fe7198c4c2405bc55f14a379ce7419017e75a3ff19a29c140cc8a4`; **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
 | Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); fiat rails unrestricted on Guardarian |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
-| Ledger guard | Postgres trigger `ledger_no_update_delete` via `ensureLedgerGuard()` / `POST /api/admin/pix/ledger-guard`; D1 triggers in `schema.sql` |
+| Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
 ## Rules for every future build
 
