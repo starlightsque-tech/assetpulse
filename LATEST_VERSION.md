@@ -10,13 +10,13 @@
 | Published at | `2026-12-14 11:25 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `4b23228` (Investor pool results by day: new "Active capital" column between investor pool and daily P&L; invest-card.js v=38, account.js v=113) |
+| Build commit | `c3d96ed` (Index funding fee on profit, real-user capital pool with company fallback, trade-centre genuine losses; pool card on dashboard + active plans, three admin cards; invest-card.js v=39, account.js v=114, portal-admin.js v=32) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | `93f76a86.assetpulse-app.pages.dev` (2026-12-13 18:41 UTC, production alias assetpulse-app.pages.dev) |
-| Worker (API) | `app` — content-only re-PUT 2026-12-13 18:41 UTC (bundle unchanged, 33 bindings / 4 crons preserved); patch notes in `worker-patches/2026-12-11-emran-openai-streaming.md` |
+| Pages deployment | `0d52048c` / `82a7ab6c` (2026-12-14 11:25 UTC, production alias assetpulse-app.pages.dev; live `/version.json` stamp `2026.12.14-1124`) |
+| Worker (API) | `app` — content-only re-PUT 2026-12-14 11:25 UTC with the new engine (deployed bundle byte-identical to `worker/app-worker.js`, md5 `a9ad5d34ff0b5846f19952011978219d`; 35 bindings / crons preserved); migration `cloudflare/migrations/2026-12-14-index-fee-and-capital-source.sql` (assetpulse_database) and `2026-12-14-book-deal-labels.sql` (assetpulse_book) — **applied** 2026-12-14 11:1x UTC, worker self-heals the same columns on boot; patch notes in `worker-patches/2026-12-14-index-fee-capital-source.md` |
 
 ## Rules for every future build
 
