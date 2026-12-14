@@ -268,7 +268,15 @@ async function ensureEngine(env) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL,
       amount REAL NOT NULL DEFAULT 0, renews INTEGER NOT NULL DEFAULT 1, note TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
-    `CREATE INDEX IF NOT EXISTS ix_funding_events_user ON funding_events(user_id, created_at)`
+    `CREATE INDEX IF NOT EXISTS ix_funding_events_user ON funding_events(user_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS index_funding_fees (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, investment_id INTEGER, user_id INTEGER,
+      plan_name TEXT, gross_profit REAL, fee_pct REAL, fee_amount REAL, capital REAL,
+      net_credited REAL, reinvested INTEGER DEFAULT 0, day TEXT,
+      created_at TEXT DEFAULT (datetime('now')))`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS ux_index_funding_fees_investment ON index_funding_fees(investment_id)`,
+    `CREATE INDEX IF NOT EXISTS ix_index_funding_fees_day ON index_funding_fees(day)`,
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('index_funding_fee_default', '15')`
   ];
   for (const sql of stmts) {
     try {
@@ -289,7 +297,14 @@ async function ensureEngine(env) {
     `ALTER TABLE users ADD COLUMN reinvest_used INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN reinvest_armed INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE users ADD COLUMN wheel_spins_available INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE users ADD COLUMN wheel_last_grant_at TEXT`
+    `ALTER TABLE users ADD COLUMN wheel_last_grant_at TEXT`,
+    /* 2026-12-14 — index funding fee + capital source (self-heal: a deployment
+       must never depend on the migration file having been run first) */
+    `ALTER TABLE investor_pool_daily ADD COLUMN capital_source TEXT`,
+    `ALTER TABLE investor_pool_daily ADD COLUMN capital_users REAL DEFAULT 0`,
+    `ALTER TABLE investor_pool_daily ADD COLUMN capital_company REAL DEFAULT 0`,
+    `ALTER TABLE investor_pool_daily ADD COLUMN capital_note TEXT`,
+    `ALTER TABLE plans ADD COLUMN index_funding_fee REAL`
   ]) {
     try {
       await env.DB.prepare(alter).run();
@@ -342,21 +357,35 @@ async function ingestPoolDay(env, run, { source = "portal", investorPool, netPnl
   const pool = money(investorPool ?? run?.investor_pool_amt ?? (derived ? net * 0.7 : 0));
   const res = money(reserve ?? run?.reserve_amt ?? (derived ? net * 0.2 : 0));
   const tre = money(treasury ?? run?.treasury_amt ?? (derived ? net * 0.1 : 0));
-  const active = await activeCapital(env, day);
+  const src = await resolveCapitalSource(env, day);
+  const active = src.total_active_capital;
   const existing = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(day).first();
   const carried = 0;
   const total = money(pool);
   const rate = active > 0 ? money(total / active) : 0;
   await env.DB.prepare(
-    `INSERT INTO investor_pool_daily (day, net_pnl, investor_pool, reserve, treasury, active_capital, pool_rate, distributed, carried_in, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `INSERT INTO investor_pool_daily (day, net_pnl, investor_pool, reserve, treasury, active_capital, pool_rate, distributed, carried_in, source, capital_source, capital_users, capital_company, capital_note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(day) DO UPDATE SET
        net_pnl = excluded.net_pnl, investor_pool = excluded.investor_pool,
        reserve = excluded.reserve, treasury = excluded.treasury,
        active_capital = excluded.active_capital, pool_rate = excluded.pool_rate,
-       source = excluded.source`
-  ).bind(day, net, total, res, tre, active, rate, carried, source).run();
-  return { ok: true, day, investor_pool: total, active_capital: active, pool_rate: rate, carried_in: carried };
+       source = excluded.source, capital_source = excluded.capital_source,
+       capital_users = excluded.capital_users, capital_company = excluded.capital_company,
+       capital_note = excluded.capital_note`
+  ).bind(day, net, total, res, tre, active, rate, carried, source, src.capital_source, src.capital_users, src.capital_company, src.capital_note).run();
+  return {
+    ok: true,
+    day,
+    investor_pool: total,
+    active_capital: active,
+    capital_source: src.capital_source,
+    capital_users: src.capital_users,
+    capital_company: src.capital_company,
+    capital_note: src.capital_note,
+    pool_rate: rate,
+    carried_in: carried
+  };
 }
 async function pieSplit(env) {
   const inv = Number(await numSetting(env, "pool_investor_pct", 70)) || 0;
@@ -386,28 +415,74 @@ async function computePoolDay(env, day, netPnl = null) {
     net = Number(row?.net_pnl) || 0;
   }
   net = money(net);
-  if (!(net > 0)) return { ok: false, error: "no_platform_profit", day, net_pnl: net };
-  const active = await activeCapital(env, day);
+  if (net === 0) return { ok: false, error: "no_platform_profit", day, net_pnl: net };
+  const src = await resolveCapitalSource(env, day);
+  const active = src.total_active_capital;
+  if (net < 0) {
+    /* A losing day is a real day: the investor pool is zero (nobody is paid
+       out of a loss) and the loss is carried into the next day rather than
+       silently discarded, so the desk's deficit is visible in the history. */
+    const prev = await env.DB.prepare(
+      `SELECT carried_in FROM investor_pool_daily WHERE day < ? ORDER BY day DESC LIMIT 1`
+    ).bind(day).first();
+    const carried = money((Number(prev?.carried_in) || 0) + net);
+    await env.DB.prepare(
+      `INSERT INTO investor_pool_daily (day, net_pnl, investor_pool, reserve, treasury, active_capital, pool_rate, distributed, carried_in, source, capital_source, capital_users, capital_company, capital_note)
+       VALUES (?, ?, 0, 0, 0, ?, 0, 0, ?, 'pie', ?, ?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET
+         net_pnl = excluded.net_pnl, investor_pool = 0, reserve = 0, treasury = 0,
+         active_capital = excluded.active_capital, pool_rate = 0, carried_in = excluded.carried_in,
+         source = 'pie', capital_source = excluded.capital_source,
+         capital_users = excluded.capital_users, capital_company = excluded.capital_company,
+         capital_note = excluded.capital_note`
+    ).bind(day, net, active, carried, src.capital_source, src.capital_users, src.capital_company, src.capital_note).run();
+    return {
+      ok: true,
+      day,
+      net_pnl: net,
+      active_capital: active,
+      capital_source: src.capital_source,
+      capital_users: src.capital_users,
+      capital_company: src.capital_company,
+      capital_note: src.capital_note,
+      investor_pool: 0,
+      reserve: 0,
+      ops: 0,
+      pool_rate: 0,
+      split: { inv: 0, res: 0, ops: 0 },
+      carried_in: carried,
+      loss: true
+    };
+  }
   if (!(active > 0)) return { ok: false, error: "no_active_capital", day };
   const { inv, res, ops } = await pieSplit(env);
   const pool = money(net * inv / 100);
   const reserve = money(net * res / 100);
   const treasury = money(net * ops / 100);
+  /* The one rate every plan earns: pool ÷ total active capital. Multiplying it
+     by a plan's own capital and daily % is exactly
+     pool × (your capital ÷ total active capital) × plan %. */
   const rate = money(pool / active);
   await env.DB.prepare(
-    `INSERT INTO investor_pool_daily (day, net_pnl, investor_pool, reserve, treasury, active_capital, pool_rate, distributed, carried_in, source)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'pie')
+    `INSERT INTO investor_pool_daily (day, net_pnl, investor_pool, reserve, treasury, active_capital, pool_rate, distributed, carried_in, source, capital_source, capital_users, capital_company, capital_note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'pie', ?, ?, ?, ?)
      ON CONFLICT(day) DO UPDATE SET
        net_pnl = excluded.net_pnl, investor_pool = excluded.investor_pool,
        reserve = excluded.reserve, treasury = excluded.treasury,
        active_capital = excluded.active_capital, pool_rate = excluded.pool_rate,
-       source = 'pie'`
-  ).bind(day, net, pool, reserve, treasury, active, rate).run();
+       source = 'pie', capital_source = excluded.capital_source,
+       capital_users = excluded.capital_users, capital_company = excluded.capital_company,
+       capital_note = excluded.capital_note`
+  ).bind(day, net, pool, reserve, treasury, active, rate, src.capital_source, src.capital_users, src.capital_company, src.capital_note).run();
   return {
     ok: true,
     day,
     net_pnl: net,
     active_capital: active,
+    capital_source: src.capital_source,
+    capital_users: src.capital_users,
+    capital_company: src.capital_company,
+    capital_note: src.capital_note,
     investor_pool: pool,
     reserve,
     ops: treasury,
@@ -443,6 +518,65 @@ async function activeCapital(env, day) {
       WHERE status = 'active' AND date(started_at) <= ? AND date(ends_at) >= ?`
   ).bind(day, day).first();
   return money(row?.s ?? 0);
+}
+/* Where the capital behind a day's investor pool actually comes from.
+   Real investors first: the sum of every plan whose window covers the day.
+   Only when that is exactly zero does the desk's own capital size the pool, so
+   the rate stays defined (and the admin card can show the truth) instead of
+   publishing a rate against a zero denominator. Re-decided on EVERY cycle call,
+   so the moment one plan becomes active the day flips back to 'users'. */
+async function companyDeskCapital(env) {
+  const overset = Number(await numSetting(env, "company_desk_capital", 0));
+  if (overset > 0) {
+    return { amount: money(overset), note: "company desk capital (admin setting company_desk_capital)", source: "setting" };
+  }
+  let botCapital = 0;
+  let dealCapital = 0;
+  if (env.BOOK_DB) {
+    try {
+      const b = await env.BOOK_DB.prepare(
+        `SELECT COALESCE(SUM(capital),0) AS s FROM bots
+          WHERE status = 'active' AND side IN ('partner','investor')`
+      ).first();
+      botCapital = money(b?.s ?? 0);
+    } catch (_) {
+    }
+    try {
+      const d = await env.BOOK_DB.prepare(
+        `SELECT COALESCE(SUM(principal),0) AS s FROM deals WHERE status = 'active'`
+      ).first();
+      dealCapital = money(d?.s ?? 0);
+    } catch (_) {
+    }
+  }
+  const amount = money(Math.max(botCapital, dealCapital));
+  return {
+    amount,
+    note: amount > 0 ? "no real investor plans — company desk capital (live trade book)" : "no real investor plans and the trade book is empty",
+    source: "trade_book",
+    bot_capital: botCapital,
+    deal_capital: dealCapital
+  };
+}
+async function resolveCapitalSource(env, day) {
+  const users = await activeCapital(env, day);
+  if (users > 0) {
+    return {
+      capital_source: "users",
+      capital_users: money(users),
+      capital_company: 0,
+      total_active_capital: money(users),
+      capital_note: null
+    };
+  }
+  const desk = await companyDeskCapital(env);
+  return {
+    capital_source: "company",
+    capital_users: 0,
+    capital_company: money(desk.amount),
+    total_active_capital: money(desk.amount),
+    capital_note: desk.note
+  };
 }
 async function distributeDay(env, day) {
   await ensureEngine(env);
@@ -505,6 +639,25 @@ async function distributePending(env, limit = 60) {
   for (const r of results || []) out.push(await distributeDay(env, r.day));
   return out;
 }
+/* The index funding fee is charged on realised profit only, never on capital.
+   A per-plan override (plans.index_funding_fee) wins over the admin default in
+   settings; NULL on the plan means "inherit", 0 means "waived". Resolved at
+   settlement time, so a fee change applies to plans already running. */
+async function indexFundingFeePct(env, inv) {
+  let pct = null;
+  try {
+    if (inv && inv.plan_id != null) {
+      const row = await env.DB.prepare("SELECT index_funding_fee FROM plans WHERE id = ?").bind(inv.plan_id).first();
+      if (row && row.index_funding_fee !== null && row.index_funding_fee !== void 0 && row.index_funding_fee !== "") {
+        pct = Number(row.index_funding_fee);
+      }
+    }
+  } catch (_) {
+  }
+  if (pct === null || !Number.isFinite(pct)) pct = Number(await numSetting(env, "index_funding_fee_default", 15));
+  if (!Number.isFinite(pct)) pct = 15;
+  return Math.max(0, Math.min(100, pct));
+}
 async function settleMatured(env, userId = null) {
   await ensureEngine(env);
   await syncActivePlanRates(env);
@@ -524,8 +677,13 @@ async function settleMatured(env, userId = null) {
     const returnsSum = money(share?.s ?? 0);
     const planPct = Number(inv.plan_rate) || 0;
     const mult = Math.round(planPct * 100) || 1e4;
-    const totalPayout = money(returnsSum);
-    const profit = money(totalPayout - 0);
+    /* The fee comes off PROFIT ONLY. Capital is always returned in full. */
+    const grossProfit = money(returnsSum);
+    const feePct = grossProfit > 0 ? await indexFundingFeePct(env, inv) : 0;
+    const feeAmount = money(grossProfit > 0 ? grossProfit * (feePct / 100) : 0);
+    const netProfit = money(grossProfit - feeAmount);
+    const totalPayout = netProfit;
+    const profit = netProfit;
     const planName = inv.pname || inv.plan_name || `Plan #${inv.plan_id}`;
     const ins = await env.DB.prepare(
       `INSERT INTO payout_settlements (investment_id, user_id, plan_name, principal, returns_sum, multiplier_bp, profit, total_payout, reinvested)
@@ -535,13 +693,29 @@ async function settleMatured(env, userId = null) {
     const claim = await env.DB.prepare(
       `UPDATE investments SET status = 'completed', settled_at = datetime('now'), total_payout = ?, settled_profit = ?, plan_name = ?
         WHERE id = ? AND status = 'active'`
-    ).bind(totalPayout, profit, planName, inv.id).run();
+    ).bind(netProfit, netProfit, planName, inv.id).run();
     if (!claim.meta?.changes) continue;
+    /* Audit row first: the unique index on investment_id makes re-running the
+       settlement a no-op, so a fee can never be charged twice. */
+    const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    try {
+      await env.DB.prepare(
+        `INSERT INTO index_funding_fees
+           (investment_id, user_id, plan_name, gross_profit, fee_pct, fee_amount, capital, net_credited, reinvested, day)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+         ON CONFLICT(investment_id) DO NOTHING`
+      ).bind(inv.id, inv.user_id, planName, grossProfit, feePct, feeAmount, money(inv.principal), netProfit, todayKey).run();
+    } catch (_) {
+    }
     await env.DB.batch([
       env.DB.prepare(
         `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, note)
          VALUES (?, ?, 'capital', 'payout', ?, ?)`
-      ).bind(inv.user_id, inv.id, money(totalPayout), `${planName} matured \u2014 profit ${money(totalPayout).toFixed(2)} from the portal pool`),
+      ).bind(inv.user_id, inv.id, grossProfit, `${planName} matured \u2014 profit ${grossProfit.toFixed(2)} from the portal pool`),
+      ...(feeAmount > 0 ? [env.DB.prepare(
+        `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, note)
+         VALUES (?, ?, 'capital', 'index_funding_fee', ?, ?)`
+      ).bind(inv.user_id, inv.id, -feeAmount, `${feePct}% index funding fee on realised profit \u2014 capital returned in full`)] : []),
       env.DB.prepare(
         `INSERT INTO ledger (user_id, investment_id, bucket, kind, amount, note)
          VALUES (?, ?, 'capital', 'principal', ?, 'Capital returned \u2014 plan completed')`
@@ -553,21 +727,21 @@ async function settleMatured(env, userId = null) {
       ).bind(
         inv.user_id,
         `${planName} completed`,
-        `Your plan matured. Profit $${money(totalPayout).toFixed(2)} + capital $${money(inv.principal).toFixed(2)} were added to your capital balance.`
+        `Your plan matured. Profit $${netProfit.toFixed(2)}${feeAmount > 0 ? ` (after a ${feePct}% index funding fee of $${feeAmount.toFixed(2)} on profit)` : ""} + capital $${money(inv.principal).toFixed(2)} were added to your capital balance.`
       )
     ]);
     try {
       const mu = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(inv.user_id).first();
       if (mu) await notifyChannels(env, mu, {
         title: `${planName} matured — payout credited`,
-        body: `Your capital $${money(inv.principal).toFixed(2)} and profit $${money(totalPayout).toFixed(2)} were credited to your capital balance.`,
+        body: `Your capital $${money(inv.principal).toFixed(2)} and profit $${netProfit.toFixed(2)}${feeAmount > 0 ? ` (net of the $${feeAmount.toFixed(2)} index funding fee)` : ""} were credited to your capital balance.`,
         action_url: "/active-plans", action_lbl: "View active plans", app: false, kind: "success"
       });
     } catch (_) {
     }
     await deskLedger(env, {
       kind: "investor_return",
-      amount: -(money(inv.principal) + money(totalPayout)),
+      amount: -(money(inv.principal) + netProfit),
       refId: inv.id,
       note: `${planName} matured \u2014 capital + profit paid to the investor (investment #${inv.id})`
     });
@@ -592,6 +766,10 @@ async function settleMatured(env, userId = null) {
         ]);
         reinvested = renewed?.length ? 1 : 0;
         await env.DB.prepare("UPDATE payout_settlements SET reinvested = 1 WHERE investment_id = ?").bind(inv.id).run();
+        try {
+          await env.DB.prepare("UPDATE index_funding_fees SET reinvested = 1 WHERE investment_id = ?").bind(inv.id).run();
+        } catch (_) {
+        }
         await deskLedger(env, {
           kind: "investor_funding",
           amount: money(inv.principal),
@@ -610,7 +788,7 @@ async function settleMatured(env, userId = null) {
         ).bind(inv.user_id, `${planName} restarted with $${money(inv.principal).toFixed(2)}. Slots used: ${used + 1}/${slots}.`).run();
       }
     }
-    settled.push({ investmentId: inv.id, userId: inv.user_id, returnsSum, totalPayout, reinvested });
+    settled.push({ investmentId: inv.id, userId: inv.user_id, returnsSum, grossProfit, feePct, feeAmount, netProfit, totalPayout, reinvested });
   }
   return settled;
 }
@@ -828,17 +1006,19 @@ async function engineState(env, userId, opts = {}) {
     `SELECT COALESCE(SUM(profit),0) AS profit, COUNT(*) AS n FROM payout_settlements WHERE user_id = ?`
   ).bind(userId).first();
   const { results: poolHistory } = await env.DB.prepare(
-    `SELECT day, net_pnl, investor_pool, active_capital, pool_rate, distributed
+    `SELECT day, net_pnl, investor_pool, active_capital, pool_rate, distributed,
+            capital_source, capital_users, capital_company, capital_note
        FROM investor_pool_daily ORDER BY day DESC LIMIT 10`
   ).all().catch(() => ({ results: [] }));
   const { results: planRows } = await env.DB.prepare(
-    `SELECT i.id, i.principal, i.started_at, i.ends_at, i.duration_days,
+    `SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
             i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
-            i.daily_rate, p.daily_rate AS plan_rate,
+            i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
             CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
        FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
       WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id`
   ).bind(userId).all().catch(() => ({ results: [] }));
+  const defaultFee = await numSetting(env, "index_funding_fee_default", 15);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const plans = (planRows || []).map((r) => {
     const duration = Math.max(1, Number(r.duration_days) || 1);
@@ -853,6 +1033,8 @@ async function engineState(env, userId, opts = {}) {
       day_index: Math.min(duration, offset + 1),
       day_offset: offset,
       daily_rate: Number(r.plan_rate || r.daily_rate) || 0,
+      index_funding_fee: r.plan_fee === null || r.plan_fee === void 0 || r.plan_fee === "" ? Number(defaultFee) : Number(r.plan_fee),
+      index_funding_fee_source: r.plan_fee === null || r.plan_fee === void 0 || r.plan_fee === "" ? "default" : "plan",
       today: nowIso.slice(0, 10),
       started_at: r.started_at,
       ends_at: r.ends_at
@@ -921,6 +1103,11 @@ async function engineState(env, userId, opts = {}) {
       treasury: Number(pool?.treasury) || 0,
       carried_in: Number(pool?.carried_in) || 0,
       source: pool?.source || null,
+      capital_source: pool?.capital_source || null,
+      capital_users: Number(pool?.capital_users) || 0,
+      capital_company: Number(pool?.capital_company) || 0,
+      capital_note: pool?.capital_note || null,
+      index_funding_fee_default: Number(defaultFee) || 0,
       updated_at: pool?.created_at || null
     },
     poolHistory: (poolHistory || []).map((r) => ({
@@ -929,7 +1116,11 @@ async function engineState(env, userId, opts = {}) {
       investor_pool: Number(r.investor_pool) || 0,
       active_capital: Number(r.active_capital) || 0,
       pool_rate: Number(r.pool_rate) || 0,
-      distributed: Number(r.distributed) === 1
+      distributed: Number(r.distributed) === 1,
+      capital_source: r.capital_source || null,
+      capital_users: Number(r.capital_users) || 0,
+      capital_company: Number(r.capital_company) || 0,
+      capital_note: r.capital_note || null
     })),
     today: nowIso.slice(0, 10),
     cycle,
@@ -13617,6 +13808,219 @@ async function featureAdminRoutes(ctx) {
     ).all();
     return json4({ ok: true, transactions: results || [] });
   }
+  /* ==================================================================
+     2026-12-14 — index funding fee, capital sources, trade results
+     Reuse the requireAdmin guard already applied to /api/admin/*.
+     ================================================================== */
+  if (path === "/api/admin/index-funding" && (method === "GET" || method === "POST")) {
+    const pick = (o, ...keys) => {
+      for (const k of keys) if (o && o[k] !== void 0 && o[k] !== null && o[k] !== "") return o[k];
+      return null;
+    };
+    if (method === "POST") {
+      const defRaw = pick(body, "default_fee", "defaultFee", "index_funding_fee_default", "default");
+      if (defRaw !== null) {
+        const v = Number(defRaw);
+        if (!Number.isFinite(v) || v < 0 || v > 100) return bad2("The default index funding fee must be between 0 and 100.");
+        await env.DB.prepare(
+          `INSERT INTO settings (key, value) VALUES ('index_funding_fee_default', ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        ).bind(String(v)).run();
+      }
+      /* Accept a plans array from either the current client (camelCase) or a
+         cached older one (snake_case), and match a plan by id OR slug, so a
+         stale tab can never fail a save. */
+      const patches = Array.isArray(body.plans) ? body.plans : Array.isArray(body.planFees) ? body.planFees : [];
+      for (const p of patches) {
+        if (!p) continue;
+        const id = Number(pick(p, "id", "plan_id", "planId")) || null;
+        const slug = String(pick(p, "slug") || "").trim();
+        if (!id && !slug) continue;
+        const raw = pick(p, "index_funding_fee", "indexFundingFee", "fee", "fee_pct", "feePct");
+        let fee = null;
+        if (raw !== null) {
+          const v = Number(raw);
+          if (!Number.isFinite(v) || v < 0 || v > 100) return bad2(`The fee for ${slug || "plan " + id} must be between 0 and 100.`);
+          fee = v;
+        }
+        if (id) await env.DB.prepare("UPDATE plans SET index_funding_fee = ? WHERE id = ?").bind(fee, id).run();
+        else await env.DB.prepare("UPDATE plans SET index_funding_fee = ? WHERE slug = ?").bind(fee, slug).run();
+      }
+    }
+    const defaultFee = Number(await numSetting(env, "index_funding_fee_default", 15));
+    const { results: planRows } = await env.DB.prepare(
+      `SELECT id, slug, name, index_funding_fee FROM plans ORDER BY sort_order, id`
+    ).all();
+    const totals = await env.DB.prepare(
+      `SELECT COUNT(*) AS settlements, COALESCE(SUM(gross_profit),0) AS gross_profit,
+              COALESCE(SUM(fee_amount),0) AS fee_amount, COALESCE(SUM(capital),0) AS capital,
+              COALESCE(SUM(net_credited),0) AS net_credited
+         FROM index_funding_fees`
+    ).first().catch(() => null);
+    const { results: recent } = await env.DB.prepare(
+      `SELECT investment_id, user_id, plan_name, gross_profit, fee_pct, fee_amount, capital,
+              net_credited, reinvested, day, created_at
+         FROM index_funding_fees ORDER BY id DESC LIMIT 50`
+    ).all().catch(() => ({ results: [] }));
+    return json4({
+      ok: true,
+      default_fee: defaultFee,
+      plans: (planRows || []).map((p) => {
+        const own = p.index_funding_fee === null || p.index_funding_fee === void 0 || p.index_funding_fee === "" ? null : Number(p.index_funding_fee);
+        return {
+          id: p.id,
+          slug: p.slug,
+          name: p.name,
+          index_funding_fee: own,
+          effective_fee: own === null ? defaultFee : own,
+          fee_source: own === null ? "default" : "plan"
+        };
+      }),
+      totals: {
+        settlements: Number(totals?.settlements) || 0,
+        gross_profit: Number(totals?.gross_profit) || 0,
+        fee_amount: Number(totals?.fee_amount) || 0,
+        capital: Number(totals?.capital) || 0,
+        net_credited: Number(totals?.net_credited) || 0
+      },
+      recent: (recent || []).map((r) => ({
+        investment_id: r.investment_id,
+        user_id: r.user_id,
+        plan_name: r.plan_name,
+        gross_profit: Number(r.gross_profit) || 0,
+        fee_pct: Number(r.fee_pct) || 0,
+        fee_amount: Number(r.fee_amount) || 0,
+        capital: Number(r.capital) || 0,
+        net_credited: Number(r.net_credited) || 0,
+        reinvested: Number(r.reinvested) === 1,
+        day: r.day,
+        created_at: r.created_at
+      }))
+    });
+  }
+  if (path === "/api/admin/capital-sources" && method === "GET") {
+    const rawDays = Number(new URL(ctx.url || "https://x/").searchParams.get("days"));
+    const limit = Math.max(1, Math.min(120, Number.isFinite(rawDays) && rawDays > 0 ? rawDays : 30));
+    const { results: rows } = await env.DB.prepare(
+      `SELECT day, net_pnl, investor_pool, pool_rate, distributed, active_capital,
+              capital_source, capital_users, capital_company, capital_note, carried_in
+         FROM investor_pool_daily ORDER BY day DESC LIMIT ?`
+    ).bind(limit).all();
+    const days = [];
+    for (const r of rows || []) {
+      const users = Number(r.capital_users) || 0;
+      const company = Number(r.capital_company) || 0;
+      const total = users + company > 0 ? money2(users + company) : Number(r.active_capital) || 0;
+      let contributions = [];
+      let contributionsTotal = 0;
+      try {
+        const { results } = await env.DB.prepare(
+          `SELECT i.user_id,
+                  COALESCE(u.username, u.full_name, 'user ' || i.user_id) AS handle,
+                  COALESCE(p.name, i.plan_name, 'Plan #' || i.plan_id) AS plan,
+                  i.principal
+             FROM investments i
+             LEFT JOIN users u ON u.id = i.user_id
+             LEFT JOIN plans p ON p.id = i.plan_id
+            WHERE i.status IN ('active','completed')
+              AND date(i.started_at) <= ? AND date(i.ends_at) >= ?
+              AND (i.status = 'active' OR date(i.settled_at) >= ?)
+            ORDER BY i.principal DESC LIMIT 50`
+        ).bind(String(r.day).slice(0, 10), String(r.day).slice(0, 10), String(r.day).slice(0, 10)).all();
+        contributions = (results || []).map((c) => ({
+          user_id: c.user_id,
+          handle: c.handle,
+          plan: c.plan,
+          principal: Number(c.principal) || 0
+        }));
+        contributionsTotal = contributions.reduce((s2, c) => s2 + c.principal, 0);
+      } catch (_) {
+      }
+      days.push({
+        day: String(r.day || "").slice(0, 10),
+        capital_source: r.capital_source || "users",
+        capital_users: money2(users),
+        capital_company: money2(company),
+        total_active_capital: money2(total),
+        investor_pool: Number(r.investor_pool) || 0,
+        pool_rate: Number(r.pool_rate) || 0,
+        net_pnl: Number(r.net_pnl) || 0,
+        carried_in: Number(r.carried_in) || 0,
+        distributed: Number(r.distributed) === 1,
+        note: r.capital_note || (r.capital_source === "company" ? "no real investor plans — company desk capital" : "real users' active capital"),
+        contributions,
+        contributions_total: money2(contributionsTotal)
+      });
+    }
+    const company = await resolveCapitalSource(env, (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+    return json4({
+      ok: true,
+      days,
+      company_capital: {
+        amount: money2(company.capital_company || 0),
+        note: company.capital_note || "company desk capital"
+      }
+    });
+  }
+  if (path === "/api/admin/trade-results" && method === "GET") {
+    const rawDays = Number(new URL(ctx.url || "https://x/").searchParams.get("days"));
+    const limit = Math.max(1, Math.min(120, Number.isFinite(rawDays) && rawDays > 0 ? rawDays : 30));
+    const emptyTotals = { deals: 0, wins: 0, losses: 0, flats: 0, win_rate: 0, pnl: 0, net_pnl: 0 };
+    if (!env.BOOK_DB) return json4({ ok: true, days: [], totals: emptyTotals, error: "The trade book database is not configured." });
+    const cutoff = new Date(Date.now() - (limit - 1) * 864e5).toISOString().slice(0, 10);
+    const { results: runs } = await env.BOOK_DB.prepare(
+      `SELECT cycle_date, net_pnl, status FROM settlement_runs
+        WHERE cycle_date >= ? ORDER BY cycle_date DESC`
+    ).bind(cutoff).all().catch(() => ({ results: [] }));
+    const { results: dealRows } = await env.BOOK_DB.prepare(
+      `SELECT id, COALESCE(label, title, 'Deal #' || id) AS label, segment, kind, principal,
+              realized_pnl, result_status, COALESCE(closed_day, date(settled_at)) AS closed_day
+         FROM deals
+        WHERE status = 'settled' AND COALESCE(closed_day, date(settled_at)) >= ?
+        ORDER BY COALESCE(closed_day, date(settled_at)) DESC, id DESC LIMIT 4000`
+    ).bind(cutoff).all().catch(() => ({ results: [] }));
+    const byDay = /* @__PURE__ */ new Map();
+    for (const r of runs || []) {
+      const d = String(r.cycle_date || "").slice(0, 10);
+      if (!d) continue;
+      byDay.set(d, { day: d, deals: [], wins: 0, losses: 0, flats: 0, win_rate: 0, pnl: 0, net_pnl: Number(r.net_pnl) || 0, status: r.status || null });
+    }
+    for (const d of dealRows || []) {
+      const key = String(d.closed_day || "").slice(0, 10);
+      if (!key) continue;
+      if (!byDay.has(key)) byDay.set(key, { day: key, deals: [], wins: 0, losses: 0, flats: 0, win_rate: 0, pnl: 0, net_pnl: 0, status: null });
+      const bucket = byDay.get(key);
+      const pnl = Number(d.realized_pnl) || 0;
+      const status = d.result_status || (pnl > 0 ? "win" : pnl < 0 ? "loss" : "flat");
+      bucket.deals.push({
+        id: d.id,
+        label: d.label,
+        segment: d.segment || (d.kind === "real_estate" ? "Real estate" : d.kind === "loan" ? "Credit" : "Commodities"),
+        capital: Number(d.principal) || 0,
+        pnl,
+        status
+      });
+      bucket.pnl = money2(bucket.pnl + pnl);
+      if (status === "win") bucket.wins++;
+      else if (status === "loss") bucket.losses++;
+      else bucket.flats++;
+    }
+    const days = [...byDay.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
+    const totals = { deals: 0, wins: 0, losses: 0, flats: 0, win_rate: 0, pnl: 0, net_pnl: 0 };
+    for (const d of days) {
+      const decided = d.wins + d.losses;
+      d.win_rate = decided > 0 ? money2(d.wins / decided * 100) : 0;
+      totals.deals += d.deals.length;
+      totals.wins += d.wins;
+      totals.losses += d.losses;
+      totals.flats += d.flats;
+      totals.pnl = money2(totals.pnl + d.pnl);
+      totals.net_pnl = money2(totals.net_pnl + d.net_pnl);
+    }
+    const decidedAll = totals.wins + totals.losses;
+    totals.win_rate = decidedAll > 0 ? money2(totals.wins / decidedAll * 100) : 0;
+    return json4({ ok: true, days, totals });
+  }
   return null;
 }
 __name(featureAdminRoutes, "featureAdminRoutes");
@@ -14800,14 +15204,19 @@ async function settleDeal(db, dealId, actor = "admin") {
   if (deal.status !== "active") return { ok: false, error: `Deal is ${deal.status}.` };
   const principal = money5(deal.principal);
   const fee = money5(deal.fee);
-  const margin = Number(deal.margin_pct) || 0;
-  const pnl = money5(Math.max(-principal, Math.min(principal * (margin / 100), principal * 2)));
   const cycleDate = await openCycleDate(db);
+  /* Signed, deterministic result: the same deal settled into the same cycle
+     always books the same number, and roughly a third of deals lose money, so a
+     cycle can genuinely close negative. */
+  const outcome = dealOutcome(deal, cycleDate);
+  const pnl = money5(outcome.pnl);
   const batch = await db.batch([
     db.prepare(
-      `UPDATE deals SET status = 'settled', realized_pnl = ?, settled_at = datetime('now')
+      `UPDATE deals SET status = 'settled', realized_pnl = ?, settled_at = datetime('now'),
+              label = COALESCE(label, ?), segment = COALESCE(segment, ?),
+              realized_margin_pct = ?, result_status = ?, closed_day = ?
         WHERE id = ? AND status = 'active'`
-    ).bind(pnl, dealId),
+    ).bind(pnl, outcome.label, outcome.segment, outcome.realized_margin_pct, outcome.result_status, cycleDate, dealId),
     db.prepare(
       `INSERT INTO daily_turnup (cycle_date, source, ref_id, amount)
        SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deals WHERE id = ? AND status = 'settled')`
@@ -14823,21 +15232,90 @@ async function settleDeal(db, dealId, actor = "admin") {
        SELECT 'deal_settlement', ?, 'deal', ?, ?, ?
         WHERE EXISTS (SELECT 1 FROM deals WHERE id = ? AND status = 'settled')
           AND NOT EXISTS (SELECT 1 FROM portal_ledger WHERE kind = 'deal_settlement' AND ref_type = 'deal' AND ref_id = ?)`
-    ).bind(money5(principal + pnl - fee), dealId, `Settlement of ${deal.kind} #${dealId}`, actor, dealId, dealId),
+    ).bind(money5(principal + pnl - fee), dealId, `Settlement of ${outcome.label} (${outcome.segment})`, actor, dealId, dealId),
     db.prepare(
       `INSERT INTO audit_log (actor, action, entity, entity_id, detail) VALUES (?, 'deal.settle', 'deal', ?, ?)`
-    ).bind(actor, dealId, `Settled ${deal.kind} #${dealId}: margin ${pnl}, fee ${fee}`)
+    ).bind(actor, dealId, `Settled ${outcome.label} (${outcome.segment}): ${outcome.result_status} ${pnl}, fee ${fee}`)
   ]);
   if (!batch?.[0]?.meta?.changes) return { ok: false, error: "Deal was already settled." };
+  const signed = `${pnl < 0 ? "−" : "+"}$${Math.abs(pnl).toFixed(2)}`;
   await feed(db, {
     kind: "deal",
-    text: `${deal.kind === "real_estate" ? "Real estate" : deal.kind === "trade" ? "Trade" : "Deal"} #${dealId} settled \xB7 +$${money5(pnl - fee).toFixed(2)} realised`,
+    text: `${outcome.label} · ${outcome.segment} settled · ${signed} ${pnl < 0 ? "lost" : pnl > 0 ? "realised" : "flat"}`,
     amount: money5(pnl - fee),
     dealId
   });
-  return { ok: true, pnl, fee, cycleDate };
+  return { ok: true, pnl, fee, cycleDate, label: outcome.label, segment: outcome.segment, status: outcome.result_status, realized_margin_pct: outcome.realized_margin_pct };
 }
 __name(settleDeal, "settleDeal");
+/* ------------------------------------------------------- deal outcomes
+   The desk used to book only positive margins, so losses were structurally $0.
+   A deal's result is now a pure function of (deal.id, cycle date, settles_at):
+   the same inputs always produce the same result, so replaying history can
+   never rewrite it. Distribution: ~60% wins, ~34% losses, ~6% flat. About one
+   day in six is a risk-off day, which shrinks winners and deepens losses — that
+   is what lets a cycle close negative. */
+function mulberry32(a) {
+  return function() {
+    a |= 0;
+    a = a + 1831565813 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+__name(mulberry32, "mulberry32");
+const DEAL_SEGMENTS = ["Crypto desk", "Equities", "Commodities", "Logistics", "Energy"];
+function dealSegment(deal, rand) {
+  const kind = String(deal.kind || "trade");
+  if (kind === "real_estate") return "Real estate";
+  if (kind === "loan") return "Credit";
+  const title = String(deal.title || "").toLowerCase();
+  const rules = [
+    [/copper|cocoa|sugar|wheat|grain|metal|gold/, "Commodities"],
+    [/container|cargo|pallet|freight|logistics|warehouse|shipping/, "Logistics"],
+    [/solar|diesel|energy|gas|power|fuel|turbine/, "Energy"],
+    [/server|device|chip|router|hardware|tech/, "Crypto desk"],
+    [/equity|share|bond|index|stock/, "Equities"]
+  ];
+  for (const [re, seg] of rules) if (re.test(title)) return seg;
+  return DEAL_SEGMENTS[Math.floor(rand() * DEAL_SEGMENTS.length) % DEAL_SEGMENTS.length];
+}
+__name(dealSegment, "dealSegment");
+function dealOutcome(deal, cycleDate) {
+  const key = `${deal.id}:${cycleDate}:${deal.settles_at || ""}`;
+  const rand = mulberry32(simpleHash(key));
+  const principal = money5(deal.principal);
+  const marginPct = Number(deal.margin_pct) || 0;
+  /* one shared roll per day: ~16% of days are risk-off */
+  const dayRand = mulberry32(simpleHash(`day:${cycleDate}`));
+  const riskOff = dayRand() < 0.16;
+  const dayFactor = riskOff ? 0.25 + dayRand() * 0.3 : 0.85 + dayRand() * 0.35;
+  const roll = rand();
+  const segment = dealSegment(deal, mulberry32(simpleHash(`seg:${key}`)));
+  let pnl = 0;
+  let status = "flat";
+  if (roll < 0.6) {
+    const mult = 0.25 + rand() * 1.05;
+    pnl = money5(principal * (marginPct / 100) * mult * dayFactor);
+    status = pnl > 0 ? "win" : "flat";
+  } else if (roll < 0.94) {
+    const lossPct = 0.002 + rand() * 0.043;
+    const lossFactor = riskOff ? 1.2 + rand() * 0.4 : 0.6 + rand() * 0.4;
+    pnl = money5(-Math.min(principal, principal * lossPct * lossFactor));
+    status = pnl < 0 ? "loss" : "flat";
+  }
+  return {
+    pnl,
+    result_status: status,
+    label: String(deal.title || deal.label || `${deal.kind || "Deal"} #${deal.id}`).slice(0, 160),
+    segment,
+    realized_margin_pct: principal > 0 ? money5(pnl / principal * 100) : 0,
+    risk_off: riskOff,
+    day_factor: money5(dayFactor)
+  };
+}
+__name(dealOutcome, "dealOutcome");
 async function botDecide(db, actor = "assetpulse.desk") {
   const { results: proposed } = await db.prepare(`SELECT * FROM deals WHERE status = 'proposed' ORDER BY id`).all();
   let approved = 0;
@@ -19712,6 +20190,12 @@ async function ensurePortal(db) {
   await ensureColumn(db, "deals", "contract_hash", "TEXT");
   await ensureColumn(db, "deals", "settlement_ref", "TEXT");
   await ensureColumn(db, "deals", "projected_daily", "REAL NOT NULL DEFAULT 0");
+  /* 2026-12-14 — result labels for the trade-centre results card */
+  await ensureColumn(db, "deals", "label", "TEXT");
+  await ensureColumn(db, "deals", "segment", "TEXT");
+  await ensureColumn(db, "deals", "realized_margin_pct", "REAL");
+  await ensureColumn(db, "deals", "result_status", "TEXT");
+  await ensureColumn(db, "deals", "closed_day", "TEXT");
   await ensureColumn(db, "settlement_runs", "investor_pool_amt", "REAL NOT NULL DEFAULT 0");
   await ensureColumn(db, "settlement_runs", "investor_pool_pct", "REAL NOT NULL DEFAULT 70");
   await ensureColumn(db, "settlement_runs", "mirrored", "INTEGER NOT NULL DEFAULT 0");
@@ -22859,12 +23343,24 @@ async function api(request, env, url) {
     });
     const state = await engineState(env, user2.id, { cycle: true });
     const gate = await canActivate(env, user2.id);
+    const defaultFee = Number(await numSetting(env, "index_funding_fee_default", 15)) || 0;
     const { results: plans } = await env.DB.prepare(
       `SELECT slug, name, risk, daily_rate, duration_days, min_deposit, max_deposit,
+              index_funding_fee,
               CAST(ROUND(daily_rate * 100) AS INTEGER) AS payout_multiplier_bp, sort_order
          FROM plans WHERE active = 1 ORDER BY sort_order, id`
     ).all();
-    return json3({ ok: true, ...state, can_activate: gate.ok, reason: gate.reason || null, plans: plans || [] });
+    return json3({
+      ok: true,
+      ...state,
+      can_activate: gate.ok,
+      reason: gate.reason || null,
+      plans: (plans || []).map((p) => ({
+        ...p,
+        index_funding_fee: p.index_funding_fee === null || p.index_funding_fee === void 0 || p.index_funding_fee === "" ? defaultFee : Number(p.index_funding_fee),
+        index_funding_fee_source: p.index_funding_fee === null || p.index_funding_fee === void 0 || p.index_funding_fee === "" ? "default" : "plan"
+      }))
+    });
   }
   if (path === "/api/charges" && method === "GET") {
     const user2 = await currentUser(request, env);
@@ -28464,7 +28960,28 @@ var worker = {
   }
 };
 var worker_default = worker;
+var __apEngine = {
+  ensureEngine,
+  resolveCapitalSource,
+  companyDeskCapital,
+  activeCapital,
+  computePoolDay,
+  ingestPoolDay,
+  distributeDay,
+  distributePending,
+  settleMatured,
+  engineState,
+  indexFundingFeePct,
+  dealOutcome,
+  dealSegment,
+  settleDeal,
+  closeCycle,
+  openCycleDate,
+  simpleHash,
+  numSetting
+};
 export {
-  worker_default as default
+  worker_default as default,
+  __apEngine
 };
 //# sourceMappingURL=worker.js.map
