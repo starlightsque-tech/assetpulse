@@ -30554,7 +30554,7 @@ async function apLedgerGuardTest(env) {
   const owner = await env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first().catch(() => null);
   const uid = Number(owner && owner.id) || 0;
   const sql = `DO $$
-DECLARE uid bigint := ${uid}; ok_ins boolean := false; ok_upd boolean := false; ok_del boolean := false; new_id bigint;
+DECLARE uid bigint := ${uid}; ok_ins boolean := false; ok_upd boolean := false; ok_del boolean := false; new_id bigint; v_msg text := '';
 BEGIN
   INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, created_at)
   VALUES (uid, 'deposit', 'SELFTEST', 0, 'USDT', 'append-only self-test (rolled back)', 'SELFTEST_APPEND_ONLY', now())
@@ -30563,14 +30563,16 @@ BEGIN
   BEGIN
     UPDATE ledger SET amount = amount + 1 WHERE id = new_id;
   EXCEPTION WHEN others THEN
-    IF SQLERRM LIKE '%append-only%' THEN ok_upd := true; ELSE RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
+    ok_upd := (v_msg LIKE '%append-only%');
   END;
   BEGIN
     DELETE FROM ledger WHERE id = new_id;
   EXCEPTION WHEN others THEN
-    IF SQLERRM LIKE '%append-only%' THEN ok_del := true; ELSE RAISE; END IF;
+    GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT;
+    ok_del := (v_msg LIKE '%append-only%');
   END;
-  RAISE EXCEPTION 'ap_guard_test:%', json_build_object('insert_ok', ok_ins, 'update_blocked', ok_upd, 'delete_blocked', ok_del, 'trigger_error', SQLERRM);
+  RAISE EXCEPTION 'ap_guard_test:%', json_build_object('insert_ok', ok_ins, 'update_blocked', ok_upd, 'delete_blocked', ok_del, 'trigger_error', v_msg);
 END $$;`;
   try {
     await env.DB.prepare(sql).run();
