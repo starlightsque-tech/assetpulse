@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1124` |
-| Published at | `2026-12-14 11:25 UTC` |
+| Version | `2026.12.14-1147` |
+| Published at | `2026-12-14 11:48 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `c3d96ed` (Index funding fee on profit, real-user capital pool with company fallback, trade-centre genuine losses; pool card on dashboard + active plans, three admin cards; invest-card.js v=39, account.js v=114, portal-admin.js v=32) |
