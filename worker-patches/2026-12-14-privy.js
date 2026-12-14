@@ -486,6 +486,36 @@ async function apPrivyRoutes(ctx) {
       return json({ ok: true, deposits: results || [] });
     }
 
+    if (path === '/api/privy/admin/withdrawals/reject' && method === 'POST') {
+      const b = await body();
+      const id = Number(b.id);
+      const note = String(b.note || '').slice(0, 300) || null;
+      if (!id) return bad('Withdrawal id is required.', 400);
+      const wd = await env.DB.prepare('SELECT * FROM withdrawals WHERE id = ? AND privy_user_id IS NOT NULL').bind(id).first();
+      if (!wd) return bad('Privy withdrawal not found.', 404);
+      if (!['processing', 'pending', 'approved'].includes(wd.status)) return bad(`This withdrawal is already ${wd.status}.`, 409);
+      await env.DB.prepare(
+        `UPDATE withdrawals SET status = 'declined', review_note = ?, reviewed_by = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`
+      ).bind(note, admin.email || admin.username || 'admin', id).run();
+      await env.DB.prepare(
+        "UPDATE asset_balances SET amount = amount + ? WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+      ).bind(Number(wd.amount) || 0, wd.user_id).run().catch(() => {});
+      try {
+        await post2(env, wd.user_id, {
+          bucket: 'wab', kind: 'withdraw_refund', amount: Number(wd.amount) || 0,
+          asset: 'USDT', note: `Withdrawal declined — ${Number(wd.amount).toFixed(2)} USDT returned`,
+        }).run();
+      } catch (_) {}
+      try {
+        await notify2(env, wd.user_id, {
+          title: 'Withdrawal declined',
+          body: `${Number(wd.amount).toFixed(2)} USDT was returned to your balance.${note ? ' Note: ' + note : ''}`,
+          kind: 'error', action_url: '/withdraw', action_lbl: 'View withdrawal',
+        });
+      } catch (_) {}
+      return json({ ok: true, message: 'Withdrawal declined and the USDT returned to the user balance.' });
+    }
+
     if (path === '/api/privy/admin/chain-events' && method === 'GET') {
       const { results } = await env.DB.prepare(
         `SELECT * FROM privy_chain_events ORDER BY seen_at DESC LIMIT 100`

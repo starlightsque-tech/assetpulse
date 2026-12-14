@@ -47,7 +47,7 @@
         <td><b>${money(w.amount)} USDT</b></td>
         <td>${esc(w.network)}<div class="pa-dim pa-mono" title="${esc(w.address)}">${esc(short(w.address))}</div></td>
         <td><span class="pa-pill ${esc(w.status)}">${esc(w.status)}</span>${w.tx_hash ? `<div><a href="${w.network === 'TRON' ? 'https://tronscan.org/#/transaction/' : 'https://etherscan.io/tx/'}${encodeURIComponent(w.tx_hash)}" target="_blank" rel="noopener">${esc(short(w.tx_hash))} ↗</a></div>` : ''}</td>
-        <td class="pa-actions">${open ? `<input class="pa-input" data-tx="${esc(w.id)}" placeholder="tx hash after manual send" /><button class="pa-btn" data-sent="${esc(w.id)}">Mark sent</button>` : '<span class="pa-dim">done</span>'}</td>
+        <td class="pa-actions">${open ? `<input class="pa-input" data-tx="${esc(w.id)}" placeholder="tx hash after manual send" /><button class="pa-btn" data-sent="${esc(w.id)}">Mark sent</button><button class="pa-btn bad" data-wreject="${esc(w.id)}">Reject</button>` : '<span class="pa-dim">done</span>'}</td>
       </tr>`;
     }).join('');
     $('#pa-withdrawals').innerHTML = rows || `<tr><td colspan="6" class="pa-empty">No Privy withdrawals yet.</td></tr>`;
@@ -86,6 +86,7 @@
     const a = ev.target.closest('[data-approve]');
     const r = ev.target.closest('[data-reject]');
     const s = ev.target.closest('[data-sent]');
+    const wr = ev.target.closest('[data-wreject]');
     if (a || r) {
       const id = (a || r).dataset.approve || (a || r).dataset.reject;
       const action = a ? 'approve' : 'reject';
@@ -96,6 +97,17 @@
         toast(out.message || 'Updated.');
         await load();
       } catch (e) { toast(e.message, true); (a || r).disabled = false; }
+    }
+    if (wr) {
+      const id = wr.dataset.wreject;
+      if (!confirm(`Reject withdrawal #${id} and return the USDT to the user?`)) return;
+      wr.disabled = true;
+      try {
+        const out = await api('/api/privy/admin/withdrawals/reject', { method: 'POST', body: JSON.stringify({ id: Number(id) }) });
+        toast(out.message || 'Rejected.');
+        await load();
+      } catch (e) { toast(e.message, true); wr.disabled = false; }
+      return;
     }
     if (s) {
       const id = s.dataset.sent;
