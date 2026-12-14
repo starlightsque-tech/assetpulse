@@ -15,7 +15,7 @@
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1900` |
+| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1833`, build `b0abe71` |
 | Worker (API) | `app` — content-only re-PUT, etag `e694dc83a5fe7198c4c2405bc55f14a379ce7419017e75a3ff19a29c140cc8a4`; **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
 | Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); fiat rails unrestricted on Guardarian |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
