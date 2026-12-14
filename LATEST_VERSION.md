@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1634` |
-| Published at | `2026-12-14 16:36 UTC` |
+| Version | `2026.12.14-1643` |
+| Published at | `2026-12-14 16:44 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `317e8fa` (PIX v2: BTC + USDT only, BTC on-chain verification, pending reconciler, Postgres append-only ledger guard) |
