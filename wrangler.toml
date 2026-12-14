@@ -1,0 +1,40 @@
+# AssetPulse — PIX direct-deposit drop-in (Cloudflare Pages Functions)
+#
+# This file configures the *drop-in* deployment: Pages Functions under
+# ./functions plus a D1 database. It is NOT what the live site uses — the live
+# site is a static Pages upload with an advanced-mode `_worker.js` and one
+# Worker `app` backed by Postgres over Hyperdrive. See ARCHITECTURE.md.
+#
+# Local:      npx wrangler pages dev .
+# Remote DB:  npx wrangler d1 execute assetpulse_database --file=schema.sql --remote
+#
+# NOTE: this file is also read by the live Pages deploy. The D1 binding below
+# points at the account's existing `assetpulse_database` (the same database the
+# cloudflare/migrations scripts use) so a deploy never fails on a placeholder id.
+# The live API does NOT read this D1 — it uses Postgres over Hyperdrive. See
+# ARCHITECTURE.md.
+
+name = "assetpulse-pix"
+compatibility_date = "2026-12-14"
+pages_build_output_dir = "."
+
+[[d1_databases]]
+binding = "DB"
+database_name = "assetpulse_database"
+# Fill this in after `wrangler d1 create assetpulse_db`.
+database_id = "08a53751-ccd2-474f-ad81-e13ca059861c"  # existing assetpulse_database in account e9df2ba5…
+migrations_dir = "cloudflare/migrations"
+
+[vars]
+# Payout wallet for every PIX deposit. Public on purpose — it is printed on the
+# deposit page so the customer can copy it into Guardarian.
+ADMIN_TRON_WALLET = "TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk"
+# Optional: names only. Put the real values in .dev.vars (local) or
+# `wrangler secret put` (deployed). Never commit them.
+#   TRONGRID_API_KEY        raises the TronGrid rate limit; the flow works
+#                           without it (429 is surfaced to the user).
+#   GUARDARIAN_WIDGET_TOKEN "<partner_id>:<signature>" turns the hosted link into
+#                           Guardarian's partner widget; without it the public
+#                           zero-KYB buy page is used.
+#   ADMIN_EMAILS            comma-separated allowlist for /api/admin/*.
+#   SESSION_COOKIE          defaults to ap_session.

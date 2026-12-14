@@ -462,10 +462,6 @@ function appHeader(me, title) {
       <div class="flex h-14 items-center gap-2">
         <button class="grid h-9 w-9 place-items-center rounded-lg hover:bg-white/10" data-burger aria-label="Menu">${ICONS.menu}</button>
         <span class="display text-[15px] font-semibold">${esc(title)}</span>
-        ${me ? `<span class="ml-2 hidden min-w-0 items-center gap-1.5 rounded-lg bg-white/10 px-2 py-1 text-[10.5px] text-white/80 md:flex" title="${esc(me.email || '')} · ${esc(me.walletTron || me.walletEvm || '')}">
-          <span class="max-w-[160px] truncate">${esc(me.email || '')}</span>
-          ${me.walletTron || me.walletEvm ? `<span class="text-white/30">·</span><code class="text-[#f0cf6a]">${esc((me.walletTron || me.walletEvm).slice(0, 6))}…${esc((me.walletTron || me.walletEvm).slice(-4))}</code>` : ''}
-        </span>` : ''}
         <div class="ml-auto flex items-center gap-1">
           ${me ? `<button class="hidden h-8 items-center rounded-lg px-2 text-[10.5px] text-white/70 hover:bg-white/10 hover:text-white sm:inline-flex" data-logout>Log out</button>` : ''}
           ${langSelect(true)}
@@ -1746,9 +1742,9 @@ export async function passkeySignIn(btn) {
 }
 
 PAGES.login = async () => {
-  /* The login screen is now the Privy island (assets/privy-app.js). When the
-     legacy password form is not on the page this module must not assume it:
-     it used to dereference `.onsubmit` on null and throw during boot. */
+  /* Some pages are served without the password form (for example a future
+     hosted sign-in). Never dereference it unconditionally: a missing form used
+     to throw during boot and take the whole page down. */
   const f = document.querySelector('[data-login-form]');
   if (!f) return;
   document.querySelector('[data-passkey-login]')?.addEventListener('click', (e) => passkeySignIn(e.currentTarget));

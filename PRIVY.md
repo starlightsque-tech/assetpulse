@@ -1,3 +1,10 @@
+> **ARCHIVED 2026-12-14.** The Privy integration described below was removed from
+> the live site in the PIX-direct-deposit build (version 2026.12.14-1521). Login is
+> back to the AssetPulse email/password session; the Privy islands, `/admin/privy`
+> page and asset bundle are no longer loaded by any page. The `PRIVY_*` Worker
+> variables are left in place (unused, harmless). The Worker code is kept for
+> reference. This document is history only — see ARCHITECTURE.md and PIX-DEPOSIT.md.
+
 # Privy login, embedded wallets, deposits and withdrawals
 
 Status: built 2026-12-14. This document is the operator guide for the Privy

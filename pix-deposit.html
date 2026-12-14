@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Buy with PIX — AssetPulse</title>
+<meta name="theme-color" content="#0b1120" />
+<meta name="robots" content="noindex" />
+<link rel="icon" href="/assets/favicon.png" type="image/png" sizes="64x64" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --bg:#0b1120; --panel:#111a2c; --panel-2:#0e1626; --line:rgba(16,185,129,.22);
+    --emerald:#10b981; --emerald-soft:#6ee7b7; --text:#eef2f7; --muted:#94a3b8; --warn:#fbbf24; --bad:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:
+      radial-gradient(50rem 24rem at 100% -10%,rgba(16,185,129,.14),transparent 60%),
+      radial-gradient(34rem 20rem at -10% 110%,rgba(16,185,129,.07),transparent 60%),
+      var(--bg);
+    color:var(--text);font-family:Inter,system-ui,sans-serif;min-height:100vh}
+  a{color:var(--emerald-soft)}
+  .top{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,17,32,.88);backdrop-filter:blur(10px);z-index:5}
+  .top img{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--line);object-fit:contain;padding:2px}
+  .top b{font-family:Poppins,Inter,sans-serif;font-size:15px}
+  .top .sp{margin-left:auto;display:flex;gap:8px}
+  .top a.btn-mini{color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:7px 11px;font-size:12px}
+  .wrap{max-width:640px;margin:0 auto;padding:18px 14px 60px}
+  .card{background:linear-gradient(160deg,var(--panel),var(--panel-2));border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 24px 60px -40px #000;margin-bottom:14px}
+  h1{font-family:Poppins,Inter,sans-serif;font-size:19px;margin:0 0 4px}
+  h2{font-family:Poppins,Inter,sans-serif;font-size:14px;margin:0 0 10px}
+  p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.6}
+  .steps{display:flex;gap:6px;margin:14px 0 4px;flex-wrap:wrap}
+  .step{flex:1 1 0;min-width:120px;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:8px 9px;font-size:10.5px;color:var(--muted);background:#0a1220}
+  .step b{display:block;font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#64748b;margin-bottom:2px}
+  .step.on{border-color:var(--emerald);background:rgba(16,185,129,.08);color:var(--text)}
+  .step.on b{color:var(--emerald-soft)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  @media(max-width:560px){.grid{grid-template-columns:1fr}}
+  label{display:block;font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:#a9b4c4;margin-bottom:5px}
+  input{width:100%;background:#080f1c;border:1px solid rgba(255,255,255,.12);color:var(--text);border-radius:10px;padding:11px 12px;font-size:14px;outline:none}
+  input:focus{border-color:var(--emerald);box-shadow:0 0 0 3px rgba(16,185,129,.16)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;border-radius:10px;padding:12px 16px;font-family:Poppins,Inter,sans-serif;font-size:13.5px;font-weight:600;color:#04140d;cursor:pointer;
+    background:linear-gradient(135deg,#6ee7b7,#10b981 60%,#059669);box-shadow:0 10px 24px -16px rgba(16,185,129,.9)}
+  .btn:hover{filter:brightness(1.06)}
+  .btn:disabled{opacity:.55;cursor:not-allowed}
+  .btn.ghost{background:#0f1a2c;color:var(--text);border:1px solid var(--line)}
+  .btn.sm{width:auto;padding:9px 13px;font-size:12px}
+  .row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(255,255,255,.08);font-size:12.5px}
+  .row:last-child{border-bottom:0}
+  .row span{color:var(--muted)}
+  .row strong{text-align:right;color:#d9f7ea}
+  .addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(16,185,129,.07);border:1px dashed var(--line);border-radius:10px;padding:10px;margin:10px 0;font-size:11px;color:#b6c2d1}
+  .addr code{color:var(--emerald-soft);font-family:ui-monospace,Menlo,monospace;word-break:break-all}
+  .copy{margin-left:auto;background:#12203a;color:var(--emerald-soft);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-size:10.5px;cursor:pointer}
+  .note{background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.3);color:#f7d98a;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .err{background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.35);color:#fecaca;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .ok{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.35);color:#a7f3d0;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .trail{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px}
+  .pill{border:1px solid rgba(255,255,255,.1);border-radius:999px;padding:5px 10px;font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:#64748b;background:#0a1220}
+  .pill.on{color:#04140d;background:var(--emerald);border-color:var(--emerald);font-weight:700}
+  .pill.wait{color:var(--emerald-soft);border-color:var(--line);border-style:dashed}
+  .hide{display:none!important}
+  .fine{font-size:10.5px;color:#64748b;margin-top:10px;line-height:1.5}
+  .gate{max-width:520px;margin:8vh auto;text-align:center}
+</style>
+</head>
+<body>
+<header class="top">
+  <img src="/assets/app-icon.png" alt="AssetPulse" />
+  <b>Buy USDT with PIX</b>
+  <div class="sp">
+    <a class="btn-mini" href="/deposit">Deposit</a>
+    <a class="btn-mini" href="/dashboard">Dashboard</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="gate" class="card gate hide">
+    <h1>Sign in required</h1>
+    <p>PIX deposits need a signed-in AssetPulse account so the credit lands on the right balance.</p>
+    <p style="margin-top:12px"><a class="btn sm" href="/login?next=/pix-deposit">Sign in</a></p>
+  </div>
+
+  <div id="app" class="hide">
+    <section class="card">
+      <h1>Deposit with PIX</h1>
+      <p>Pay in Brazilian reais through Guardarian. The USDT is delivered on TRON (TRC-20) straight to the AssetPulse wallet and credited after our team approves it.</p>
+
+      <div class="steps" id="steps">
+        <div class="step on" data-step="1"><b>Step 1</b>Create deposit</div>
+        <div class="step" data-step="2"><b>Step 2</b>Pay in Guardarian</div>
+        <div class="step" data-step="3"><b>Step 3</b>Paste TXID</div>
+        <div class="step" data-step="4"><b>Step 4</b>Admin approval</div>
+      </div>
+
+      <div class="trail" id="trail">
+        <span class="pill on" data-pill="pending">Pending</span>
+        <span class="pill" data-pill="ready_to_approve">Ready to approve</span>
+        <span class="pill" data-pill="approved">Approved</span>
+      </div>
+    </section>
+
+    <section class="card" id="step1">
+      <h2>1 · Choose your amount</h2>
+      <div class="grid">
+        <div>
+          <label for="brl">Amount in BRL</label>
+          <input id="brl" inputmode="decimal" value="550" placeholder="550" />
+        </div>
+        <div>
+          <label>You receive (estimated)</label>
+          <input id="usd" readonly value="$ 100.00" />
+        </div>
+      </div>
+      <div style="margin-top:12px">
+        <div class="row"><span>Exchange rate (indicative)</span><strong id="rate">R$ 5.50 = 1 USDT</strong></div>
+        <div class="row"><span>AssetPulse fee</span><strong>R$ 0.00</strong></div>
+        <div class="row"><span>Network</span><strong>TRON · TRC-20 · USDT</strong></div>
+      </div>
+      <div class="addr">
+        <span>Payout wallet</span>
+        <code id="wallet">—</code>
+        <button class="copy" type="button" data-copy>Copy</button>
+      </div>
+      <p class="fine">Guardarian has no keyless way to prefill a payout address, so when its checkout opens, paste this exact wallet. Deposits sent to any other address cannot be credited.</p>
+      <button class="btn" id="create" style="margin-top:12px">Continue to Guardarian</button>
+      <div id="createMsg"></div>
+    </section>
+
+    <section class="card hide" id="step2">
+      <h2>2 · Pay in Guardarian</h2>
+      <p>Complete the payment in the Guardarian window. Choose <b>PIX</b> when it asks for the payment method, and check the payout wallet is exactly:</p>
+      <div class="addr"><span>AssetPulse wallet</span><code id="wallet2">—</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <button class="btn ghost" id="reopen" type="button">Reopen Guardarian checkout</button>
+      <p class="fine">Guardarian runs its own identity checks for the card/bank rails it provides. AssetPulse never sees your card or bank details.</p>
+    </section>
+
+    <section class="card hide" id="step3">
+      <h2>3 · Paste the TRON transaction ID</h2>
+      <p>After Guardarian sends the USDT, it shows a TRON transaction hash (TXID). Paste it here and we verify it on-chain.</p>
+      <label for="tx" style="margin-top:10px">TRON TXID</label>
+      <input id="tx" placeholder="64-character transaction hash" autocomplete="off" spellcheck="false" />
+      <button class="btn" id="verify" style="margin-top:12px">Verify payment</button>
+      <div id="verifyMsg"></div>
+      <p class="fine">We check the transfer is confirmed, is real USDT, went to the AssetPulse wallet, has not been used before, and that the amount matches. Nothing is credited until an admin approves it.</p>
+    </section>
+
+    <section class="card hide" id="done">
+      <h2 id="doneTitle">Deposit submitted</h2>
+      <div class="trail" id="doneTrail"></div>
+      <div id="doneBody"></div>
+    </section>
+
+    <section class="card">
+      <h2>Your recent PIX deposits</h2>
+      <div id="history"><p>Loading…</p></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  const $ = (s, r = document) => r.querySelector(s);
+  const money = (n, d = 2) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const BRL_PER_USD = 5.5;
+  const state = { depositId: null, checkoutUrl: null, status: null };
+
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  async function api(path, opts = {}) {
+    const r = await fetch(path, {
+      credentials: 'same-origin',
+      ...opts,
+      headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+    });
+    let j = null;
+    try { j = await r.json(); } catch (_) {}
+    return { status: r.status, body: j || {} };
+  }
+
+  function setStep(n) {
+    document.querySelectorAll('[data-step]').forEach((el) => {
+      el.classList.toggle('on', Number(el.dataset.step) <= n);
+    });
+  }
+  function setTrail(status) {
+    const order = ['pending', 'ready_to_approve', 'approved'];
+    const idx = Math.max(0, order.indexOf(status));
+    document.querySelectorAll('[data-pill]').forEach((el) => {
+      const i = order.indexOf(el.dataset.pill);
+      el.classList.toggle('on', i < idx || (status === 'approved' && i === 2));
+      el.classList.toggle('wait', i === idx && status !== 'approved');
+    });
+  }
+  function show(id) { $('#' + id).classList.remove('hide'); }
+  function hide(id) { $('#' + id).classList.add('hide'); }
+
+  function paintAmount() {
+    const brl = Math.max(0, Number($('#brl').value.replace(',', '.')) || 0);
+    $('#usd').value = '$ ' + money(brl / BRL_PER_USD, 2);
+  }
+
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-copy]')) {
+      const btn = e.target.closest('[data-copy]');
+      const code = btn.parentElement.querySelector('code');
+      try { await navigator.clipboard.writeText(code.textContent.trim()); btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = 'Copy'), 1400); } catch (_) {}
+    }
+  });
+
+  $('#brl').addEventListener('input', paintAmount);
+
+  async function loadConfig() {
+    const { body } = await api('/api/pix/config');
+    const w = body.admin_wallet || '';
+    $('#wallet').textContent = w || 'Not configured';
+    $('#wallet2').textContent = w || 'Not configured';
+  }
+
+  async function loadHistory() {
+    const { body } = await api('/api/deposits/pix/mine');
+    const rows = body.deposits || [];
+    if (!rows.length) { $('#history').innerHTML = '<p>No PIX deposits yet.</p>'; return; }
+    $('#history').innerHTML = rows.map((r) => {
+      const link = r.payout_hash ? `https://tronscan.org/#/transaction/${encodeURIComponent(r.payout_hash)}` : null;
+      const badge = r.status === 'approved' ? 'ok' : r.status === 'ready_to_approve' ? 'note' : 'fine';
+      return `<div class="row">
+        <span>#${esc(r.id)} · R$ ${money(r.fiat_amount_brl)}${r.usdt_received ? ' · ' + money(r.usdt_received) + ' USDT' : ''}<br><small style="color:#64748b">${esc(String(r.created_at || '').slice(0, 16))}</small></span>
+        <strong>${esc(String(r.status || '').replace(/_/g, ' '))}${link ? ` · <a href="${link}" target="_blank" rel="noopener noreferrer">Tx ↗</a>` : ''}</strong>
+      </div>`;
+    }).join('');
+  }
+
+  $('#create').addEventListener('click', async () => {
+    const brl = Number($('#brl').value.replace(',', '.'));
+    $('#createMsg').innerHTML = '';
+    if (!(brl >= 50)) { $('#createMsg').innerHTML = '<div class="err">Minimum deposit is R$ 50.</div>'; return; }
+    const btn = $('#create');
+    btn.disabled = true; btn.textContent = 'Creating…';
+    const { status, body } = await api('/api/deposits/pix/create', { method: 'POST', body: JSON.stringify({ fiat_amount_brl: brl }) });
+    btn.disabled = false; btn.textContent = 'Continue to Guardarian';
+    if (status !== 200 || !body.ok) {
+      $('#createMsg').innerHTML = `<div class="err">${esc(body.error || 'Could not create the deposit.')}</div>`;
+      return;
+    }
+    state.depositId = body.deposit_id;
+    state.checkoutUrl = body.checkout_url;
+    state.status = 'pending';
+    $('#wallet2').textContent = body.admin_wallet || $('#wallet').textContent;
+    setStep(2); setTrail('pending');
+    show('step2'); show('step3');
+    $('#step3').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (body.checkout_url) {
+      const w = window.open(body.checkout_url, '_blank', 'noopener');
+      if (!w) $('#createMsg').innerHTML = '<div class="note">Your browser blocked the Guardarian window. Use “Reopen Guardarian checkout” below.</div>';
+    }
+    loadHistory();
+  });
+
+  $('#reopen').addEventListener('click', () => {
+    if (state.checkoutUrl) window.open(state.checkoutUrl, '_blank', 'noopener');
+  });
+
+  $('#verify').addEventListener('click', async () => {
+    const tx = $('#tx').value.trim();
+    $('#verifyMsg').innerHTML = '';
+    if (!/^[0-9a-fA-F]{64}$/.test(tx)) {
+      $('#verifyMsg').innerHTML = '<div class="err">A TRON transaction ID is 64 hexadecimal characters.</div>';
+      return;
+    }
+    if (!state.depositId) {
+      $('#verifyMsg').innerHTML = '<div class="err">Create the deposit first (step 1).</div>';
+      return;
+    }
+    const btn = $('#verify');
+    btn.disabled = true; btn.textContent = 'Verifying on-chain…';
+    const { status, body } = await api('/api/deposits/pix/verify-tx', {
+      method: 'POST',
+      body: JSON.stringify({ deposit_id: state.depositId, tx_hash: tx }),
+    });
+    btn.disabled = false; btn.textContent = 'Verify payment';
+    if (status !== 200 || !body.ok) {
+      const map = {
+        replay: 'That transaction ID was already used for another deposit.',
+        recipient: 'That payment went to a different wallet, not the AssetPulse wallet.',
+        confirmed: 'That transaction is not confirmed yet. Wait a minute and retry.',
+        token: 'That transaction is not a USDT (TRC-20) transfer.',
+        amount: 'That transfer carries no USDT.',
+        trongrid: 'TronGrid is rate limited right now. Retry in a minute.',
+      };
+      const hint = map[body.check] ? map[body.check] + ' ' : '';
+      $('#verifyMsg').innerHTML = `<div class="err">${esc(hint + (body.error || 'Verification failed.'))}</div>`;
+      return;
+    }
+    state.status = body.status;
+    setStep(3); setTrail(body.status);
+    hide('step1'); hide('step2'); hide('step3');
+    $('#doneTitle').textContent = 'Payment verified';
+    $('#doneBody').innerHTML = `
+      <div class="row"><span>Deposit</span><strong>#${esc(body.deposit_id)}</strong></div>
+      <div class="row"><span>USDT received</span><strong>${money(body.usdt_received)} USDT</strong></div>
+      <div class="row"><span>Paid to</span><strong style="word-break:break-all">${esc(body.to)}</strong></div>
+      <div class="row"><span>Transaction</span><strong><a href="https://tronscan.org/#/transaction/${encodeURIComponent(body.tx_hash)}" target="_blank" rel="noopener noreferrer">View on Tronscan ↗</a></strong></div>
+      ${body.amount_warning ? '<div class="note">The USDT amount differs from the declared BRL. An admin will confirm the final credit.</div>' : ''}
+      <div class="ok">Payment verified on-chain. An AssetPulse admin will approve it and credit your balance, usually within a few minutes.</div>`;
+    setTrail('ready_to_approve');
+    document.querySelectorAll('#doneTrail').forEach(() => {});
+    show('done');
+    $('#done').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    loadHistory();
+  });
+
+  (async function boot() {
+    const me = await api('/api/me');
+    if (!me.body || !me.body.user) {
+      $('#gate').classList.remove('hide');
+      return;
+    }
+    $('#app').classList.remove('hide');
+    paintAmount();
+    loadConfig();
+    loadHistory();
+    setTrail('pending');
+  })();
+})();
+</script>
+</body>
+</html>

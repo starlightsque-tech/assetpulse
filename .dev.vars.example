@@ -1,0 +1,22 @@
+# AssetPulse — local secrets for the PIX drop-in (Cloudflare Pages Functions).
+# Copy to `.dev.vars` and fill in. `.dev.vars` is gitignored; this example file
+# never contains a real value.
+
+# Payout wallet for every PIX deposit (public, printed on the deposit page).
+ADMIN_TRON_WALLET=TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk
+
+# Optional. Raises the TronGrid rate limit. Leave empty to run unauthenticated
+# at the public limit — verification then returns a clearly-labelled 429.
+TRONGRID_API_KEY=
+
+# Optional. "<partner_id>:<signature>" for Guardarian's partner widget, which is
+# the only Guardarian checkout Guardarian allows to be fully prefilled.
+# Empty = public zero-KYB https://guardarian.com/buy-usdt flow.
+GUARDARIAN_WIDGET_TOKEN=
+
+# Optional. Comma-separated admin allowlist for /api/admin/*; empty = any user
+# whose users.role is 'admin'.
+ADMIN_EMAILS=
+
+# Optional. Session cookie name; defaults to ap_session.
+SESSION_COOKIE=ap_session
