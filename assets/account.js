@@ -253,6 +253,17 @@ VIEWS.dashboard = async () => {
   <div class="mx-auto max-w-[900px] space-y-3">
     ${banners.join('')}
 
+    <!-- fund account: one button, straight to the on-ramp -->
+    <div class="card p-4" id="ap-fund-card">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="display text-[13.5px] font-bold">Fund account</h2>
+          <p class="mt-0.5 text-[11.5px] leading-relaxed text-muted">Buy and send crypto to the AssetPulse admin address to fund your account.</p>
+        </div>
+        <a class="btn btn-dark btn-sm shrink-0" href="/buy-crypto">Fund account</a>
+      </div>
+    </div>
+
     <!-- profile -->
     <div class="card p-4 tier-profile-card">
       <div class="flex items-center gap-3">
@@ -625,6 +636,12 @@ VIEWS.deposit = async () => {
     state.step = 1;
     view(shellHtml(`
       ${limitLine}
+      <a class="card flex items-center gap-3 p-3" href="/buy-crypto" style="text-decoration:none">
+        <span class="grid h-10 w-10 place-items-center rounded-full" style="background:rgba(16,185,129,.12);color:#10b981;font-weight:700">↗</span>
+        <span class="flex-1"><span class="display block text-[13px] font-bold">Buy crypto with card, PIX or bank</span>
+        <span class="block text-[10.5px] text-muted">Guardarian, Switchere, Ramp, MoonPay, Mercuryo — opens inside AssetPulse.</span></span>
+        <span class="text-muted">→</span>
+      </a>
       <div class="card p-4" data-deposit-methods>
         <h2 class="display text-[13.5px] font-bold">Choose how you want to deposit</h2>
         <p class="mt-1 text-[11px] text-muted">Select any payment method you want to use. Every method below is live right now.</p>
@@ -4091,11 +4108,43 @@ document.addEventListener('DOMContentLoaded', async () => {
   const name = document.body.dataset.view || 'dashboard';
   const fn = VIEWS[name];
   if (!fn) return gate('Unknown page.');
-  try {
-    await fn();
-  } catch (err) {
-    console.error(err);
-    view(`<div class="mx-auto max-w-md"><div class="card p-4"><div class="text-[13px] font-semibold text-red-600">Could not load this page</div><p class="mt-1 text-[12px] text-muted">${esc(err.message)}</p><a class="btn btn-ghost btn-sm mt-3 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+  /* An edge 503 (D1 quota, a cold Worker) used to paint a red “Could not load
+     this page” card on the overview — and a stale PWA kept showing it long
+     after the API recovered. Retry briefly, and on the dashboard degrade to a
+     quiet reconnect strip that keeps the Fund account path visible. */
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await fn();
+      return;
+    } catch (err) {
+      console.error(err);
+      const msg = String((err && err.message) || err || '');
+      const retryable = /\b50[234]\b|fetch|network|load failed|request failed|timeout/i.test(msg);
+      if (retryable && attempt < 2) {
+        $('#view').innerHTML = '<div class="mx-auto max-w-md space-y-3"><div class="h-24 skeleton"></div><div class="h-40 skeleton"></div></div>';
+        await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        continue;
+      }
+      if (name === 'dashboard') {
+        view(`<div class="mx-auto max-w-[900px] space-y-3">
+          <div class="card p-4" id="ap-fund-card">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <h2 class="display text-[13.5px] font-bold">Fund account</h2>
+                <p class="mt-0.5 text-[11.5px] leading-relaxed text-muted">Buy and send crypto to the AssetPulse admin address to fund your account.</p>
+              </div>
+              <a class="btn btn-dark btn-sm shrink-0" href="/buy-crypto">Fund account</a>
+            </div>
+          </div>
+          <div class="card p-3 text-[11.5px] text-muted">Reconnecting to your account… <button class="btn btn-ghost btn-sm ml-2" type="button" data-ap-retry>Retry now</button></div>
+        </div>`);
+        const btn = document.querySelector('[data-ap-retry]');
+        if (btn) btn.onclick = () => location.reload();
+        return;
+      }
+      view(`<div class="mx-auto max-w-md"><div class="card p-4"><div class="text-[13px] font-semibold text-red-600">Could not load this page</div><p class="mt-1 text-[12px] text-muted">${esc(msg)}</p><a class="btn btn-ghost btn-sm mt-3 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
+      return;
+    }
   }
 });
 

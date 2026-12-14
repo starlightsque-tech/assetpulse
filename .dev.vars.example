@@ -3,16 +3,23 @@
 # never contains a real value.
 
 # Payout wallet for every PIX deposit (public, printed on the deposit page).
-ADMIN_TRON_WALLET=TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk
+ADMIN_TRON_WALLET=TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs
 
 # Optional. Raises the TronGrid rate limit. Leave empty to run unauthenticated
 # at the public limit — verification then returns a clearly-labelled 429.
 TRONGRID_API_KEY=
 
-# Optional. "<partner_id>:<signature>" for Guardarian's partner widget, which is
-# the only Guardarian checkout Guardarian allows to be fully prefilled.
-# Empty = public zero-KYB https://guardarian.com/buy-usdt flow.
+# In-app on-ramp widgets. Empty = the provider's public hosted checkout is used
+# and the page shows the in-app fallback panel when framing is refused.
+# Guardarian partner widget: "<partner_id>:<signature>" (the only Guardarian
+# checkout that can be framed and fully prefilled).
 GUARDARIAN_WIDGET_TOKEN=
+# MoonPay buy widget (https://buy.moonpay.com/?apiKey=…) — public widget key.
+MOONPAY_API_KEY=
+# Mercuryo widget id (https://exchange.mercuryo.io/?widget_id=…).
+MERCURYO_WIDGET_ID=
+# Ramp embed host API key (https://buy.ramp.network/?hostApiKey=…).
+RAMP_HOST_KEY=
 
 # Optional. Comma-separated admin allowlist for /api/admin/*; empty = any user
 # whose users.role is 'admin'.

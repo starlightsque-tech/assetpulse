@@ -149,7 +149,7 @@ and append-only triggers.
 
 ## Diagnostics
 
-`POST /api/pix/diag` (header `x-ap-diag: HMAC-SHA256(PRIVY_APP_SECRET,"assetpulse-pix-diag")`)
+`POST /api/pix/diag` (header `x-ap-diag: HMAC-SHA256(WEBHOOK_SECRET,"assetpulse-pix-diag")`)
 runs assertions against the live store with a stubbed TronGrid and deletes what
 it creates. `POST /api/pix/diag/sql` runs the approve CTE against fixtures.
 

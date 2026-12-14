@@ -23,6 +23,142 @@ const UPSTREAM = 'https://app.assetpulse.workers.dev';
 const CYCLE_KEEPER = 'https://ap-cycle.assetpulse.workers.dev/run';
 let lastCyclePing = 0;
 
+/* ------------------------------------------------------------------------
+ * On-ramp provider framing.
+ *
+ * The app Worker returns each provider's hosted checkout URL plus a live
+ * X-Frame-Options / CSP probe. This layer adds `frame_url` (the URL we put in
+ * the in-app iframe) and `prefill` (an echo of what was passed). Where a
+ * merchant key is configured we switch to the provider's documented *widget*
+ * endpoint, which is built for embedding; with no key we keep the public
+ * checkout URL and the page shows the in-app fallback panel when the provider
+ * refuses to be framed.
+ * ---------------------------------------------------------------------- */
+const ONRAMP_ASSETS = {
+  USDT: { ticker: 'USDT', network: 'TRON', ramp: 'TRON_USDT', moonpay: 'usdt_trx' },
+  BTC: { ticker: 'BTC', network: 'BTC', ramp: 'BTC', moonpay: 'btc' },
+};
+
+function onrampFrame(providerId, baseUrl, assetKey, amount, currency, wallet, env) {
+  const a = ONRAMP_ASSETS[assetKey] || ONRAMP_ASSETS.USDT;
+  const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
+  const cur = String(currency || 'USD').toUpperCase();
+  const e = env || {};
+  const q = (u, k, v) => { if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v)); return u; };
+  const key = (name) => String((e && e[name]) || '').trim();
+
+  if (providerId === 'guardarian') {
+    const token = key('GUARDARIAN_WIDGET_TOKEN');
+    let u;
+    if (token) {
+      u = new URL('https://guardarian.com/calculator/v2');
+      if (token.includes(':')) {
+        const i = token.indexOf(':');
+        q(u, 'partner_id', token.slice(0, i));
+        q(u, 'signature', token.slice(i + 1));
+      } else {
+        q(u, 'partner_id', token);
+      }
+      q(u, 'theme', 'dark');
+    } else {
+      u = new URL(baseUrl || `https://guardarian.com/${a.ticker === 'BTC' ? 'buy-btc' : 'buy-usdt'}`);
+    }
+    q(u, 'default_fiat_currency', cur);
+    q(u, 'default_from_amount', amt);
+    q(u, 'from_amount', amt);
+    q(u, 'default_crypto_currency', a.ticker);
+    q(u, 'default_crypto_network', a.network);
+    q(u, 'payout_address', wallet);
+    return { url: u.toString(), mode: token ? 'widget' : 'hosted' };
+  }
+
+  if (providerId === 'moonpay') {
+    const apiKey = key('MOONPAY_API_KEY');
+    const u = apiKey
+      ? new URL('https://buy.moonpay.com/')
+      : new URL(a.ticker === 'BTC' ? 'https://www.moonpay.com/buy/btc' : 'https://www.moonpay.com/buy/usdt');
+    if (apiKey) q(u, 'apiKey', apiKey);
+    q(u, 'currencyCode', a.moonpay);
+    q(u, 'baseCurrencyCode', cur.toLowerCase());
+    q(u, 'baseCurrencyAmount', amt);
+    q(u, 'walletAddress', wallet);
+    return { url: u.toString(), mode: apiKey ? 'widget' : 'hosted' };
+  }
+
+  if (providerId === 'mercuryo') {
+    const widgetId = key('MERCURYO_WIDGET_ID');
+    const u = new URL('https://exchange.mercuryo.io/');
+    if (widgetId) q(u, 'widget_id', widgetId);
+    q(u, 'type', 'buy');
+    q(u, 'fiat_currency', cur);
+    q(u, 'fiat_amount', amt);
+    q(u, 'currency', a.ticker);
+    q(u, 'network', a.ticker === 'BTC' ? 'BITCOIN' : 'TRON');
+    q(u, 'address', wallet);
+    return { url: u.toString(), mode: widgetId ? 'widget' : 'hosted' };
+  }
+
+  if (providerId === 'ramp') {
+    const hostKey = key('RAMP_HOST_KEY');
+    const u = hostKey ? new URL('https://buy.ramp.network/') : new URL('https://app.rampnetwork.com/');
+    if (hostKey) q(u, 'hostApiKey', hostKey);
+    q(u, 'fiatCurrency', cur);
+    q(u, 'fiatValue', amt);
+    q(u, 'swapAsset', a.ramp);
+    q(u, 'userAddress', wallet);
+    return { url: u.toString(), mode: hostKey ? 'widget' : 'hosted' };
+  }
+
+  if (providerId === 'switchere') {
+    const u = new URL(cur === 'BRL' ? 'https://switchere.com/pix' : 'https://switchere.com/');
+    q(u, 'from', cur);
+    q(u, 'to', a.ticker);
+    q(u, 'amount', amt);
+    q(u, 'address', wallet);
+    return { url: u.toString(), mode: 'hosted' };
+  }
+  return { url: baseUrl || '', mode: 'hosted' };
+}
+
+async function withOnrampFrames(request, env) {
+  const upstream = await proxy(request, new URL(request.url), env);
+  if (!upstream || upstream.status !== 200) return upstream;
+  let data;
+  try { data = await upstream.clone().json(); } catch (_) { return upstream; }
+  if (!data || !Array.isArray(data.providers)) return upstream;
+  const url = new URL(request.url);
+  const currency = String(url.searchParams.get('currency') || data.currency || 'USD').toUpperCase();
+  const amount = Number(url.searchParams.get('amount') || data.amount) || 100;
+  const asset = String(url.searchParams.get('asset') || data.asset || 'USDT').toUpperCase();
+  const a = ONRAMP_ASSETS[asset] || ONRAMP_ASSETS.USDT;
+  const wallet = String((env && env.ADMIN_TRON_WALLET) || 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs').trim();
+  data.providers = data.providers.map((p) => {
+    const f = onrampFrame(p.id, p.url, asset, amount, currency, wallet, env);
+    const keyed = f.mode === 'widget';
+    return Object.assign({}, p, {
+      frame_url: f.url,
+      embed_mode: f.mode,
+      needs_key: !keyed && p.embeddable !== true,
+      embeddable: keyed ? true : p.embeddable,
+      prefill: {
+        fiat_currency: currency,
+        fiat_amount: amount,
+        asset: a.ticker,
+        network: a.network,
+        payout_address: wallet,
+        applied_by: f.mode === 'widget' ? 'widget-parameters' : 'hosted-parameters',
+      },
+    });
+  });
+  data.embedding_note = 'Guardarian, Ramp and Switchere send X-Frame-Options / frame-ancestors and need a merchant widget key (GUARDARIAN_WIDGET_TOKEN, RAMP_HOST_KEY) to embed. MoonPay and Mercuryo public checkouts answered the frame probe. Keys are never sent to the browser except as the provider\'s own public widget id/key.';
+  const headers = new Headers(upstream.headers);
+  headers.delete('content-length');
+  headers.delete('content-encoding');
+  headers.set('content-type', 'application/json; charset=utf-8');
+  headers.set('cache-control', 'no-store');
+  return new Response(JSON.stringify(data), { status: 200, headers });
+}
+
 /* Crypto wire — newsdata.io, read at the edge with a ten-minute memory cache so
    the free tier (200 credits/day) is never touched by page refreshes. This sits
    behind the Worker's own cached wire: if the Worker's key is exhausted or its
@@ -1062,6 +1198,9 @@ export default {
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
     }
+    if (url.pathname === '/api/deposits/pix/providers' && request.method === 'GET') {
+      return withOnrampFrames(request, env);
+    }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     /* tawk.to was removed in favour of the Zoho SalesIQ widget. Keep the old
        bootstrap path from silently returning the SPA shell as JavaScript. */
@@ -1087,19 +1226,7 @@ export default {
         return new Response(page.body, { status: 200, headers: h });
       }
     }
-    /* Privy pages: /admin/privy has no extension and /signup is the same
-       Privy login (accounts are created on first login). */
-    if (url.pathname === '/admin/privy') {
-      /* Ask for the clean path: Pages 308s /x.html to /x, which would loop here. */
-      const page = await env.ASSETS.fetch(new Request(new URL('/admin/privy', url.origin).toString(), {
-        method: 'GET',
-        headers: { accept: 'text/html' },
-      }));
-      const h = new Headers(page.headers);
-      h.set('content-type', 'text/html; charset=utf-8');
-      h.set('cache-control', 'no-store');
-      return new Response(page.body, { status: page.status, headers: h });
-    }
+    /* The removed embedded-wallet console has no route any more. */
     if (url.pathname === '/signup') {
       const page = await env.ASSETS.fetch(new Request(new URL('/login.html', url.origin).toString(), request));
       const h = new Headers(page.headers);

@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Buy crypto — AssetPulse</title>
+<meta name="theme-color" content="#0b1120" />
+<meta name="robots" content="noindex" />
+<link rel="icon" href="/assets/favicon.png" type="image/png" sizes="64x64" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --bg:#0b1120; --panel:#111a2c; --panel-2:#0e1626; --line:rgba(16,185,129,.22);
+    --emerald:#10b981; --emerald-soft:#6ee7b7; --text:#eef2f7; --muted:#94a3b8; --warn:#fbbf24; --bad:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:
+      radial-gradient(50rem 24rem at 100% -10%,rgba(16,185,129,.14),transparent 60%),
+      radial-gradient(34rem 20rem at -10% 110%,rgba(16,185,129,.07),transparent 60%),
+      var(--bg);
+    color:var(--text);font-family:Inter,system-ui,sans-serif;min-height:100vh}
+  a{color:var(--emerald-soft)}
+  .top{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,17,32,.88);backdrop-filter:blur(10px);z-index:5}
+  .top img{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--line);object-fit:contain;padding:2px}
+  .top b{font-family:Poppins,Inter,sans-serif;font-size:15px}
+  .top .sp{margin-left:auto;display:flex;gap:8px}
+  .top a.btn-mini{color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:7px 11px;font-size:12px}
+  .wrap{max-width:700px;margin:0 auto;padding:18px 14px 60px}
+  .card{background:linear-gradient(160deg,var(--panel),var(--panel-2));border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 24px 60px -40px #000;margin-bottom:14px}
+  h1{font-family:Poppins,Inter,sans-serif;font-size:19px;margin:0 0 4px}
+  h2{font-family:Poppins,Inter,sans-serif;font-size:13.5px;margin:0 0 10px}
+  p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.6}
+  .bals{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:14px}
+  @media(max-width:620px){.bals{grid-template-columns:1fr 1fr}}
+  .bal{background:linear-gradient(160deg,var(--panel-2),var(--panel));border:1px solid var(--line);border-radius:12px;padding:11px 13px}
+  .bal span{display:block;font-size:9.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+  .bal b{display:block;font-family:Poppins,Inter,sans-serif;font-size:17px;margin-top:2px;color:var(--emerald-soft)}
+  .assets{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .asset{display:block;text-align:left;background:#0a1220;border:1px solid rgba(255,255,255,.12);border-radius:11px;padding:11px 12px;cursor:pointer;color:var(--text);font-family:inherit}
+  .asset b{display:block;font-family:Poppins,Inter,sans-serif;font-size:14px}
+  .asset span{display:block;font-size:10.5px;color:var(--muted);margin-top:2px}
+  .asset.on{border-color:var(--emerald);background:rgba(16,185,129,.1);box-shadow:0 0 0 3px rgba(16,185,129,.12)}
+  .asset.on b{color:var(--emerald-soft)}
+  label{display:block;font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:#a9b4c4;margin-bottom:5px}
+  input,select{width:100%;background:#080f1c;border:1px solid rgba(255,255,255,.12);color:var(--text);border-radius:10px;padding:11px 12px;font-size:14px;outline:none;font-family:inherit}
+  input:focus,select:focus{border-color:var(--emerald);box-shadow:0 0 0 3px rgba(16,185,129,.16)}
+  .grid2{display:grid;grid-template-columns:150px 1fr;gap:10px}
+  @media(max-width:560px){.grid2{grid-template-columns:1fr}}
+  .addr{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(16,185,129,.07);border:1px dashed var(--line);border-radius:10px;padding:10px;margin:10px 0;font-size:11px;color:#b6c2d1}
+  .addr code{color:var(--emerald-soft);font-family:ui-monospace,Menlo,monospace;word-break:break-all}
+  .copy{margin-left:auto;background:#12203a;color:var(--emerald-soft);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-size:10.5px;cursor:pointer}
+  .providers{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:6px}
+  @media(max-width:560px){.providers{grid-template-columns:1fr}}
+  .prov{background:#0a1220;border:1.5px solid rgba(255,255,255,.1);border-radius:11px;padding:10px 11px;cursor:pointer;text-align:left;color:var(--text);font-family:inherit}
+  .prov.on{border-color:var(--emerald);background:rgba(16,185,129,.09)}
+  .prov .row{display:flex;justify-content:space-between;gap:6px;align-items:center}
+  .prov b{font-size:12.5px;font-family:Poppins,Inter,sans-serif}
+  .prov .tag{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;background:rgba(16,185,129,.16);color:var(--emerald-soft);border-radius:999px;padding:2px 6px;white-space:nowrap}
+  .prov small{display:block;color:var(--muted);font-size:10.5px;line-height:1.35;margin-top:3px}
+  .mode{display:inline-block;margin-top:5px;font-size:9px;letter-spacing:.04em;text-transform:uppercase;border-radius:999px;padding:2px 6px;border:1px solid var(--line);color:var(--emerald-soft)}
+  .mode.blocked{border-color:rgba(251,191,36,.4);color:var(--warn)}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:100%;border:0;border-radius:10px;padding:12px 16px;font-family:Poppins,Inter,sans-serif;font-size:13.5px;font-weight:600;color:#04140d;cursor:pointer;
+    background:linear-gradient(135deg,#6ee7b7,#10b981 60%,#059669);box-shadow:0 10px 24px -16px rgba(16,185,129,.9)}
+  .btn:disabled{opacity:.55;cursor:not-allowed}
+  .btn.ghost{background:#0f1a2c;color:var(--text);border:1px solid var(--line)}
+  .row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed rgba(255,255,255,.08);font-size:12.5px}
+  .row:last-child{border-bottom:0}
+  .row span{color:var(--muted)}
+  .note{background:rgba(251,191,36,.09);border:1px solid rgba(251,191,36,.3);color:#f7d98a;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .err{background:rgba(248,113,113,.1);border:1px solid rgba(248,113,113,.35);color:#fecaca;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .ok{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.35);color:#a7f3d0;border-radius:9px;padding:9px 11px;font-size:11.5px;margin-top:10px}
+  .fine{font-size:10.5px;color:#64748b;margin-top:10px;line-height:1.5}
+  .gate{max-width:520px;margin:8vh auto;text-align:center}
+  .hide{display:none!important}
+
+  /* ---------------- in-app provider modal ---------------- */
+  .ov{position:fixed;inset:0;z-index:9000;display:grid;place-items:center;padding:14px;background:rgba(4,8,16,.72);backdrop-filter:blur(6px)}
+  .modal{width:100%;max-width:560px;max-height:92vh;display:flex;flex-direction:column;background:linear-gradient(170deg,#121c2f,#0c1422);border:1px solid var(--line);border-radius:18px;box-shadow:0 40px 90px -30px #000;overflow:hidden}
+  .mhead{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.08)}
+  .mhead .t{min-width:0;flex:1}
+  .mhead .t b{display:block;font-family:Poppins,Inter,sans-serif;font-size:14.5px}
+  .mhead .t small{display:block;color:var(--muted);font-size:10.5px;margin-top:2px}
+  .mhead .amt{font-family:Poppins,Inter,sans-serif;font-size:15px;color:var(--emerald-soft);white-space:nowrap}
+  .x{background:#0e1a2b;border:1px solid var(--line);color:var(--text);border-radius:9px;width:30px;height:30px;font-size:15px;line-height:1;cursor:pointer;flex-shrink:0}
+  .mbody{padding:14px 16px 16px;overflow:auto;flex:1}
+  .frameWrap{position:relative;border:1px solid rgba(255,255,255,.1);border-radius:12px;overflow:hidden;background:#080f1c;height:min(58vh,520px)}
+  .frameWrap iframe{width:100%;height:100%;border:0;display:block;background:#fff}
+  .loader{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:11.5px;background:linear-gradient(160deg,#0b1424,#080f1c)}
+  .mfoot{display:flex;gap:8px;align-items:center;padding:12px 16px;border-top:1px solid rgba(255,255,255,.08);flex-wrap:wrap}
+  .mfoot .btn{width:auto;flex:1;padding:10px 14px;font-size:12.5px}
+  .pill{display:inline-block;border-radius:999px;padding:2px 7px;font-size:9px;text-transform:uppercase;letter-spacing:.05em;background:rgba(251,191,36,.13);color:#fbbf24}
+  .pill.ok{background:rgba(16,185,129,.14);color:#6ee7b7}
+  table{width:100%;border-collapse:collapse;font-size:11.5px}
+  th{text-align:left;color:var(--muted);font-size:9.5px;text-transform:uppercase;letter-spacing:.07em;padding:8px 9px;border-bottom:1px solid rgba(255,255,255,.08);white-space:nowrap}
+  td{padding:9px;border-bottom:1px solid rgba(255,255,255,.06);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  .mono{font-family:ui-monospace,Menlo,monospace}
+  .dim{color:#7b8798;font-size:10px}
+  .quick{display:flex;gap:7px;margin-top:9px;flex-wrap:wrap}
+  .chip{background:#0e1626;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:6px 13px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer}
+  .chip.on,.chip:hover{border-color:var(--emerald);color:var(--emerald-soft);background:rgba(16,185,129,.08)}
+  .mhead .sum{display:block;font-size:10px;color:var(--muted);margin-top:2px}
+</style>
+</head>
+<body>
+<header class="top">
+  <img src="/assets/app-icon.png" alt="AssetPulse" />
+  <b>Buy crypto</b>
+  <div class="sp">
+    <a class="btn-mini" href="/dashboard">Overview</a>
+    <a class="btn-mini" href="/deposit">Deposit</a>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="gate" class="card gate hide">
+    <h1>Sign in required</h1>
+    <p>Funding an account needs a signed-in AssetPulse account so the credit lands on the right balance.</p>
+    <p style="margin-top:12px"><a class="btn" href="/login?next=/buy-crypto" style="width:auto;padding:10px 16px">Sign in</a></p>
+  </div>
+
+  <div id="app" class="hide">
+    <div class="bals">
+      <div class="bal"><span>Deposit</span><b id="b-deposit">$0.00</b></div>
+      <div class="bal"><span>Capital</span><b id="b-capital">$0.00</b></div>
+      <div class="bal"><span>Withdrawable</span><b id="b-wab">$0.00</b></div>
+      <div class="bal"><span>Bonus</span><b id="b-bonus">$0.00</b></div>
+    </div>
+
+    <section class="card">
+      <h1>Fund your account</h1>
+      <p>Choose the asset, type the amount you want to spend, copy the AssetPulse address, then pick a provider. The provider's own checkout opens inside this page — pay there and paste the transaction ID back here.</p>
+
+      <div style="margin-top:14px">
+        <label>1 · Asset you receive</label>
+        <div class="assets" id="assets"></div>
+      </div>
+
+      <div style="margin-top:14px">
+        <label>2 · Amount to spend</label>
+        <div class="grid2">
+          <div>
+            <select id="currency" aria-label="Fiat currency"></select>
+          </div>
+          <div>
+            <input id="amount" inputmode="decimal" value="100" placeholder="100" aria-label="Amount" />
+          </div>
+        </div>
+        <div class="quick" id="quick">
+          <button type="button" class="chip" data-quick="50">50</button>
+          <button type="button" class="chip on" data-quick="100">100</button>
+          <button type="button" class="chip" data-quick="250">250</button>
+          <button type="button" class="chip" data-quick="500">500</button>
+        </div>
+        <p class="fine" id="amountHint">You receive the equivalent in the asset you picked, minus the provider's fee.</p>
+      </div>
+
+      <div style="margin-top:14px">
+        <label>3 · Pay to this AssetPulse address</label>
+        <div class="addr">
+          <span id="addrLabel">USDT · TRC-20</span>
+          <code id="wallet">—</code>
+          <button class="copy" type="button" data-copy>Copy</button>
+        </div>
+        <p class="fine" id="addrHint">No provider can prefill a payout address without a partner account, so paste this address at the payout step of the provider's checkout. Send only on the network shown.</p>
+      </div>
+
+      <div style="margin-top:14px">
+        <label>4 · Choose where to buy</label>
+        <div class="providers" id="providers"></div>
+        <p class="fine">Every provider opens in an in-app popup. When a provider refuses to be framed (X-Frame-Options / CSP) the popup switches to the manual-payout panel — showing the amount, network and address — instead of sending you to another site.</p>
+      </div>
+
+      <button class="btn" id="proceed" style="margin-top:14px">Proceed</button>
+      <div id="proceedMsg"></div>
+    </section>
+
+    <section class="card hide" id="verifyCard">
+      <h2>Already paid? Verify the transaction</h2>
+      <p id="verifyHelp">Paste the transaction ID the provider gave you. We check it on-chain and queue it for admin approval — nothing is credited automatically.</p>
+      <label for="tx" style="margin-top:10px" id="txLabel">Transaction ID</label>
+      <input id="tx" placeholder="64-character transaction hash" autocomplete="off" spellcheck="false" />
+      <button class="btn" id="verify" style="margin-top:12px">Verify payment</button>
+      <div id="verifyMsg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Your on-ramp deposits</h2>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>#</th><th>Provider</th><th>Asset</th><th>Fiat</th><th>Received</th><th>Status</th><th>Tx</th></tr></thead>
+          <tbody id="history"><tr><td colspan="7" class="dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<div id="modalHost"></div>
+
+<script>
+(function () {
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const SYMBOL = { BRL: 'R$', USD: '$', EUR: '€', GBP: '£', NGN: '₦', CAD: 'C$', AUD: 'A$' };
+  const money = (n, d = 2) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const fiatLabel = (cur, amt) => `${SYMBOL[cur] || ''} ${money(amt, Number(amt) % 1 ? 2 : 0)}`.replace('  ', ' ');
+
+  const state = {
+    asset: 'USDT', currency: 'USD', amount: 100,
+    assets: [], providers: [], provider: 'guardarian',
+    depositId: null, wallet: '', lastDeposit: null,
+  };
+  const FIATS = ['USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD'];
+
+  async function api(path, opts = {}) {
+    const r = await fetch(path, {
+      credentials: 'same-origin',
+      ...opts,
+      headers: { 'content-type': 'application/json', ...(opts.headers || {}) },
+    });
+    let j = null;
+    try { j = await r.json(); } catch (_) {}
+    return { status: r.status, body: j || {} };
+  }
+
+  function assetMeta(key) {
+    return state.assets.find((a) => a.ticker === key) ||
+      { ticker: key, network: key === 'BTC' ? 'BTC' : 'TRON', kind: key === 'BTC' ? 'btc' : 'trc20', address: '' };
+  }
+
+  function paintAssets() {
+    $('#assets').innerHTML = state.assets.map((a) => `
+      <button type="button" class="asset ${a.ticker === state.asset ? 'on' : ''}" data-asset="${esc(a.ticker)}">
+        <b>${esc(a.ticker)}</b><span>${esc(a.kind === 'btc' ? 'Bitcoin · on-chain' : 'USDT · TRC-20 · TRON')}</span>
+      </button>`).join('');
+    $$('#assets [data-asset]').forEach((b) => { b.onclick = () => { state.asset = b.dataset.asset; paintAssets(); paintAddress(); loadProviders(); }; });
+  }
+
+  function paintAddress() {
+    const meta = assetMeta(state.asset);
+    state.wallet = meta.address || '';
+    $('#wallet').textContent = state.wallet || 'Not configured';
+    $('#addrLabel').textContent = state.asset === 'BTC' ? 'BTC · on-chain' : 'USDT · TRC-20';
+    $('#txLabel').textContent = state.asset === 'BTC' ? 'Bitcoin transaction ID' : 'TRON transaction ID';
+  }
+
+  function paintProviders() {
+    if (!state.providers.length) { $('#providers').innerHTML = '<p class="fine">Loading providers…</p>'; return; }
+    $('#providers').innerHTML = state.providers.map((p) => {
+      const embedded = p.embeddable === true;
+      return `<button type="button" class="prov ${p.id === state.provider ? 'on' : ''}" data-prov="${esc(p.id)}">
+        <div class="row"><b>${esc(p.name)}</b><span class="tag">${esc(p.tag)}</span></div>
+        <small>${esc(p.desc)}</small>
+        <span class="mode ${p.embeddable === true ? '' : 'blocked'}">${p.embeddable === true ? 'Opens in-app' : (p.needs_key ? 'In-app · provider key needed' : 'In-app · manual payout')}</span>
+      </button>`;
+    }).join('');
+    $$('#providers [data-prov]').forEach((b) => {
+      b.onclick = () => {
+        state.provider = b.dataset.prov;
+        paintProviders();
+        $('#proceed').textContent = `Proceed with ${state.providers.find((p) => p.id === state.provider).name}`;
+      };
+    });
+    const sel = state.providers.find((p) => p.id === state.provider);
+    if (sel) $('#proceed').textContent = `Proceed with ${sel.name}`;
+  }
+
+  async function loadProviders() {
+    const q = `asset=${encodeURIComponent(state.asset)}&amount=${encodeURIComponent(state.amount)}&currency=${encodeURIComponent(state.currency)}`;
+    const { body } = await api('/api/deposits/pix/providers?' + q);
+    state.providers = body.providers || [];
+    paintProviders();
+  }
+
+  async function loadHistory() {
+    const { body } = await api('/api/deposits/pix/history');
+    if (body.balances) {
+      $('#b-deposit').textContent = '$' + money(body.balances.deposit);
+      $('#b-capital').textContent = '$' + money(body.balances.capital);
+      $('#b-wab').textContent = '$' + money(body.balances.wab);
+      $('#b-bonus').textContent = '$' + money(body.balances.bonus);
+    }
+    const rows = body.deposits || [];
+    $('#history').innerHTML = rows.length ? rows.map((r) => {
+      const unit = String(r.asset || 'USDT').toUpperCase() === 'BTC' ? 'BTC' : 'USDT';
+      const link = r.payout_hash
+        ? (unit === 'BTC' ? `https://mempool.space/tx/${encodeURIComponent(r.payout_hash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(r.payout_hash)}`)
+        : null;
+      return `<tr>
+        <td>#${esc(r.id)}<div class="dim">${esc(String(r.created_at || '').slice(0, 16))}</div></td>
+        <td>${esc((r.provider || 'guardarian'))}</td>
+        <td>${esc(unit)}</td>
+        <td>${esc(r.fiat_currency || 'BRL')} ${money(r.fiat_amount_brl)}</td>
+        <td>${r.usdt_received ? money(r.usdt_received, unit === 'BTC' ? 8 : 2) + ' ' + esc(unit) : '—'}</td>
+        <td><span class="pill ${r.status === 'approved' ? 'ok' : ''}">${esc(String(r.status || '').replace(/_/g, ' '))}</span>${Number(r.reconciled) ? '<div class="dim">reconciled</div>' : ''}</td>
+        <td>${link ? `<a href="${link}" target="_blank" rel="noopener noreferrer" class="mono">↗</a>` : '—'}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="7" class="dim">No deposits yet.</td></tr>';
+  }
+
+  /* ---------------------------------------------- in-app provider modal */
+  let lastFocused = null;
+
+  function closeModal() {
+    const host = $('#modalHost');
+    host.innerHTML = '';
+    document.body.style.overflow = '';
+    if (lastFocused && lastFocused.focus) lastFocused.focus();
+  }
+
+  function modalShell({ title, subtitle, amountLabel, bodyHtml, footHtml }) {
+    lastFocused = document.activeElement;
+    const host = $('#modalHost');
+    host.innerHTML = `
+      <div class="ov" data-ov>
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title">
+          <div class="mhead">
+            <div class="t"><b id="m-title">${esc(title)}</b><small>${esc(subtitle || '')}</small></div>
+            ${amountLabel ? `<span class="amt" data-amt>${esc(amountLabel)}</span>` : ''}
+            <button class="x" type="button" data-close aria-label="Close">✕</button>
+          </div>
+          <div class="mbody" data-body>${bodyHtml}</div>
+          <div class="mfoot">${footHtml || ''}</div>
+        </div>
+      </div>`;
+    document.body.style.overflow = 'hidden';
+    host.querySelector('[data-close]').onclick = closeModal;
+    host.querySelector('[data-ov]').addEventListener('mousedown', (e) => { if (e.target === e.currentTarget) closeModal(); });
+    /* Esc to close + a simple focus trap so Tab cannot reach the page behind. */
+    host.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeModal(); return; }
+      if (e.key !== 'Tab') return;
+      const f = $$('button, [href], input, select, textarea, iframe', host).filter((el) => !el.disabled);
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+    const close = host.querySelector('[data-close]');
+    if (close) close.focus();
+    return host;
+  }
+
+  function blockedPanel(p, dep) {
+    const reason = p.blocked_by === 'x-frame-options'
+      ? 'The provider sends X-Frame-Options, which tells browsers never to load it inside another site.'
+      : p.blocked_by === 'csp-frame-ancestors'
+        ? 'The provider sends a Content-Security-Policy frame-ancestors rule that does not allow AssetPulse to frame it.'
+        : 'The provider did not answer our frame check, so we cannot guarantee it will render here.';
+    return `
+      <div class="note" data-blocked>
+        <b>${esc(p.name)} won't open its checkout inside AssetPulse yet.</b><br>
+        ${esc(reason)}${p.needs_key ? ' A merchant widget key (' + esc(PROVIDER_KEY[p.id] || 'provider key') + ') enables the embeddable widget.' : ''}
+      </div>
+      <p class="fine" style="margin-top:10px">Nothing was redirected. You can still finish the purchase on ${esc(p.name)} and send the ${esc(state.asset)} to the AssetPulse address below — the asset and amount are already noted here.</p>
+      <div class="addr"><span>${esc(state.asset)} address</span><code>${esc(dep.admin_wallet)}</code><button class="copy" type="button" data-copy-ad>Copy</button></div>
+      <div class="row"><span>Amount to buy</span><strong data-amt-echo>${esc(fiatLabel(dep.fiat_currency, dep.fiat_amount))}</strong></div>
+      <div class="row"><span>Asset</span><strong>${esc(state.asset)} · ${esc(state.asset === 'BTC' ? 'Bitcoin on-chain' : 'TRC-20 · TRON')}</strong></div>
+      <a class="btn ghost" style="margin-top:12px;text-decoration:none" href="${esc(dep.checkout_url)}" target="_blank" rel="noopener noreferrer" data-open-tab>Open ${esc(p.name)} checkout ↗</a>
+      <p class="fine">Last resort only — that button is a deliberate click by you, not an automatic redirect.</p>`;
+  }
+
+  const PROVIDER_KEY = {
+    guardarian: 'GUARDARIAN_WIDGET_TOKEN',
+    moonpay: 'MOONPAY_API_KEY',
+    mercuryo: 'MERCURYO_WIDGET_ID',
+    ramp: 'RAMP_HOST_KEY',
+    switchere: 'Switchere hosted checkout',
+  };
+
+  async function openProviderModal(dep, provider) {
+    const prefix = SYMBOL[dep.fiat_currency] || '';
+    const amountLabel = `${prefix} ${money(dep.fiat_amount, Number(dep.fiat_amount) % 1 ? 2 : 0)}`;
+    const embeddable = !!(dep.frame && dep.frame.embeddable === true) || provider.embeddable === true;
+    const checkout = provider.frame_url || dep.checkout_url;
+    const summary = `${state.asset} · ${state.asset === 'BTC' ? 'Bitcoin on-chain' : 'TRC-20 · TRON'} · ${dep.fiat_currency}`;
+
+    const bodyHtml = embeddable
+      ? `<div class="frameWrap">
+           <div class="loader" data-loader>Opening ${esc(provider.name)}…</div>
+           <iframe data-frame title="${esc(provider.name)} checkout"
+             src="${esc(checkout)}"
+             referrerpolicy="strict-origin-when-cross-origin"
+             allow="payment; clipboard-write"
+             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation allow-modals allow-downloads"></iframe>
+         </div>
+         <p class="fine">The checkout is the provider's own page, loaded over HTTPS inside this window with your asset and amount pre-set. Card details never touch AssetPulse.</p>`
+      : blockedPanel(provider, dep);
+
+    const footHtml = embeddable
+      ? `<button class="btn ghost" type="button" data-notloading>It isn't loading</button>
+         <button class="btn" type="button" data-paid>I've paid — verify TXID</button>`
+      : `<button class="btn ghost" type="button" data-paid>I've paid — verify TXID</button>`;
+
+    const host = modalShell({
+      title: `Buy ${state.asset}`,
+      subtitle: `${provider.name}${dep.deposit_id ? ' · deposit #' + dep.deposit_id : ''}<span class="sum">${esc(summary)} · ${esc(amountLabel)}</span>`,
+      amountLabel,
+      bodyHtml,
+      footHtml,
+    });
+
+    const wire = () => {
+      const paid = host.querySelector('[data-paid]');
+      if (paid) paid.onclick = () => { closeModal(); showVerify(dep); };
+      const copy = host.querySelector('[data-copy-ad]');
+      if (copy) copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(dep.admin_wallet); copy.textContent = 'Copied'; setTimeout(() => (copy.textContent = 'Copy'), 1400); } catch (_) {}
+      };
+      const nl = host.querySelector('[data-notloading]');
+      if (nl) nl.onclick = () => {
+        const p = provider;
+        host.querySelector('[data-body]').innerHTML = blockedPanel(p, dep);
+        host.querySelector('.mfoot').innerHTML = `<a class="btn ghost" style="text-decoration:none" href="${esc(dep.checkout_url)}" target="_blank" rel="noopener noreferrer">Open ${esc(provider.name)} checkout ↗</a><button class="btn" type="button" data-paid>I've paid — verify TXID</button>`;
+        wire();
+      };
+    };
+    wire();
+
+    if (!embeddable) return;
+
+    const frame = host.querySelector('[data-frame]');
+    const loader = host.querySelector('[data-loader]');
+    let loaded = false;
+    const watchdog = setTimeout(() => {
+      if (loaded) return;
+      const p = provider;
+      host.querySelector('[data-body]').innerHTML = blockedPanel({ ...p, blocked_by: 'timeout' }, dep);
+      host.querySelector('.mfoot').innerHTML = `<a class="btn ghost" style="text-decoration:none" href="${esc(dep.checkout_url)}" target="_blank" rel="noopener noreferrer">Open in a new tab ↗</a><button class="btn" type="button" data-paid>I've paid — verify TXID</button>`;
+      wire();
+    }, 12000);
+    frame.addEventListener('load', () => { loaded = true; clearTimeout(watchdog); if (loader) loader.remove(); });
+  }
+
+  /* ------------------------------------------------------- proceed flow */
+  $('#proceed').onclick = async () => {
+    $('#proceedMsg').innerHTML = '';
+    const amount = Number($('#amount').value.replace(',', '.'));
+    const provider = state.providers.find((p) => p.id === state.provider) || { id: 'guardarian', name: 'Guardarian' };
+    if (!(amount > 0)) { $('#proceedMsg').innerHTML = '<div class="err">Enter the amount you want to spend.</div>'; return; }
+
+    const btn = $('#proceed');
+    btn.disabled = true;
+    const label = btn.textContent;
+    btn.textContent = 'Creating deposit…';
+    const { status, body } = await api('/api/deposits/pix/create', {
+      method: 'POST',
+      body: JSON.stringify({ fiat_amount: amount, fiat_currency: state.currency, provider: provider.id, asset: state.asset }),
+    });
+    btn.disabled = false;
+    btn.textContent = label;
+    if (status !== 200 || !body.ok) {
+      $('#proceedMsg').innerHTML = `<div class="err">${esc(body.error || 'Could not create the deposit.')}</div>`;
+      return;
+    }
+    state.depositId = body.deposit_id;
+    state.lastDeposit = body;
+    state.amount = body.fiat_amount;
+    state.currency = body.fiat_currency;
+    showVerify(body, true);
+    openProviderModal(body, state.providers.find((p) => p.id === body.provider) || provider);
+    loadHistory();
+  };
+
+  function showVerify(dep, fromProceed) {
+    $('#verifyCard').classList.remove('hide');
+    $('#txLabel').textContent = state.asset === 'BTC' ? 'Bitcoin transaction ID' : 'TRON transaction ID';
+    $('#verifyHelp').textContent = dep
+      ? `Deposit #${dep.deposit_id} via ${dep.provider_name || dep.provider}: ${fiatLabel(dep.fiat_currency, dep.fiat_amount)} of ${state.asset}. Paste the transaction ID the provider gave you — we verify it on-chain and queue it for admin approval.`
+      : 'Paste the transaction ID the provider gave you.';
+    if (dep && dep.admin_wallet) {
+      state.wallet = dep.admin_wallet;
+      $('#wallet').textContent = dep.admin_wallet;
+    }
+    if (!fromProceed) $('#verifyCard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  $('#verify').onclick = async () => {
+    $('#verifyMsg').innerHTML = '';
+    const tx = $('#tx').value.trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(tx)) { $('#verifyMsg').innerHTML = '<div class="err">A transaction ID is 64 hexadecimal characters.</div>'; return; }
+    if (!state.depositId) { $('#verifyMsg').innerHTML = '<div class="err">Press Proceed first so the deposit exists.</div>'; return; }
+    const btn = $('#verify');
+    btn.disabled = true; btn.textContent = 'Verifying on-chain…';
+    const { status, body } = await api('/api/deposits/pix/verify-tx', { method: 'POST', body: JSON.stringify({ deposit_id: state.depositId, tx_hash: tx }) });
+    btn.disabled = false; btn.textContent = 'Verify payment';
+    if (status !== 200 || !body.ok) {
+      const map = { replay: 'That transaction was already used.', recipient: 'That payment did not go to the AssetPulse address.', confirmed: 'Not confirmed yet — retry in a minute.', token: 'Wrong token or asset.', amount: 'No value in that transfer.', trongrid: 'TronGrid is busy — retry in a minute.', explorer: 'Bitcoin explorer is busy — retry in a minute.' };
+      $('#verifyMsg').innerHTML = `<div class="err">${esc((map[body.check] ? map[body.check] + ' ' : '') + (body.error || 'Verification failed.'))}</div>`;
+      return;
+    }
+    $('#verifyMsg').innerHTML = `<div class="ok">Verified ${money(body.usdt_received, body.unit === 'BTC' ? 8 : 2)} ${esc(body.unit || state.asset)} on-chain. Deposit #${esc(body.deposit_id)} is queued for admin approval.</div>`;
+    $('#tx').value = '';
+    loadHistory();
+  };
+
+  document.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-copy]')) {
+      const btn = e.target.closest('[data-copy]');
+      const code = btn.parentElement.querySelector('code');
+      try { await navigator.clipboard.writeText(code.textContent.trim()); btn.textContent = 'Copied'; setTimeout(() => (btn.textContent = 'Copy'), 1400); } catch (_) {}
+    }
+  });
+
+  $('#currency').innerHTML = FIATS.map((c) => `<option value="${c}" ${c === 'USD' ? 'selected' : ''}>${c} ${SYMBOL[c] || ''}</option>`).join('');
+  $('#currency').onchange = () => { state.currency = $('#currency').value; loadProviders(); };
+  $('#amount').oninput = () => { state.amount = Number($('#amount').value.replace(',', '.')) || 0; };
+  $('#amount').onblur = () => loadProviders();
+  $$('#quick [data-quick]').forEach((b) => {
+    b.onclick = () => {
+      $('#amount').value = b.dataset.quick;
+      state.amount = Number(b.dataset.quick);
+      $$('#quick [data-quick]').forEach((x) => x.classList.toggle('on', x === b));
+      loadProviders();
+    };
+  });
+
+  (async function boot() {
+    const me = await api('/api/me');
+    if (!me.body || !me.body.user) { $('#gate').classList.remove('hide'); return; }
+    $('#app').classList.remove('hide');
+    const cfg = await api('/api/pix/config');
+    state.assets = (cfg.body && cfg.body.assets) || [];
+    if (!state.assets.length) state.assets = [{ ticker: 'USDT', network: 'TRON', kind: 'trc20', address: '' }];
+    paintAssets();
+    paintAddress();
+    await loadProviders();
+    loadHistory();
+  })();
+})();
+</script>
+<!-- Cloudflare Pages Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "3245d9e455a04920bd74f06c4a22e88f"}'></script><!-- Cloudflare Pages Analytics --></body>
+</html>

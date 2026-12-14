@@ -31,6 +31,13 @@ migrations_dir = "cloudflare/migrations"
 # on-chain Bitcoin and is verified against blockstream.info.
 ADMIN_TRON_WALLET = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs"
 ADMIN_BTC_WALLET = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
+# In-app on-ramp widgets. Empty = the provider's public hosted checkout is used
+# and the page falls back to the in-app manual-payout panel when framing is
+# refused. Set real values in the Cloudflare dashboard, never in git.
+GUARDARIAN_WIDGET_TOKEN = ""
+MOONPAY_API_KEY = ""
+MERCURYO_WIDGET_ID = ""
+RAMP_HOST_KEY = ""
 # Optional: names only. Put the real values in .dev.vars (local) or
 # `wrangler secret put` (deployed). Never commit them.
 #   TRONGRID_API_KEY        raises the TronGrid rate limit; the flow works
