@@ -138,8 +138,15 @@ async function withOnrampFrames(request, env) {
     return Object.assign({}, p, {
       frame_url: f.url,
       embed_mode: f.mode,
-      needs_key: !keyed && p.embeddable !== true,
-      embeddable: keyed ? true : p.embeddable,
+      /* Browser-measured on 2026-12-14: every public hosted checkout refuses the
+         frame (MoonPay and Mercuryo answer the header probe but the browser
+         still aborts with ERR_BLOCKED_BY_RESPONSE). Only the widget endpoints
+         are built for embedding, so without a merchant key the page must show
+         the in-app manual-payout panel, never a broken iframe. */
+      probe_embeddable: p.embeddable,
+      needs_key: !keyed,
+      embeddable: keyed,
+      blocked_by: keyed ? null : 'measured-browser',
       prefill: {
         fiat_currency: currency,
         fiat_amount: amount,

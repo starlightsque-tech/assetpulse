@@ -352,7 +352,9 @@
       ? 'The provider sends X-Frame-Options, which tells browsers never to load it inside another site.'
       : p.blocked_by === 'csp-frame-ancestors'
         ? 'The provider sends a Content-Security-Policy frame-ancestors rule that does not allow AssetPulse to frame it.'
-        : 'The provider did not answer our frame check, so we cannot guarantee it will render here.';
+        : p.blocked_by === 'measured-browser'
+          ? 'We loaded it in a real browser and the provider refused to render inside another site.'
+          : 'The provider did not answer our frame check, so we cannot guarantee it will render here.';
     return `
       <div class="note" data-blocked>
         <b>${esc(p.name)} won't open its checkout inside AssetPulse yet.</b><br>

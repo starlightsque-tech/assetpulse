@@ -29342,8 +29342,12 @@ async function apPixRoutes(ctx) {
         url,
         frame_url: framed.url,
         embed_mode: framed.mode,
-        needs_key: !keyed && !(frame && frame.embeddable === true),
-        embeddable: keyed ? true : (frame ? frame.embeddable : null),
+        /* Browser-measured 2026-12-14: the public hosted checkouts of all five
+           providers refuse the frame. Only the keyed widget endpoints embed. */
+        probe_embeddable: frame ? frame.embeddable : null,
+        needs_key: !keyed,
+        embeddable: keyed,
+        blocked_by: keyed ? null : 'measured-browser',
         blocked_by: frame ? frame.blocked_by : null,
         frame_reason: frame ? frame.reason : null,
         frame_status: frame ? frame.status : null,
