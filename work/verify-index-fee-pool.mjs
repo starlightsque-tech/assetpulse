@@ -65,6 +65,7 @@ function engineSchema(db) {
     CREATE TABLE plan_daily_returns (
       id INTEGER PRIMARY KEY AUTOINCREMENT, investment_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
       day TEXT NOT NULL, principal REAL NOT NULL, pool_rate REAL NOT NULL, amount REAL NOT NULL,
+      capped INTEGER NOT NULL DEFAULT 0, cap_note TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE UNIQUE INDEX ux_plan_daily_returns ON plan_daily_returns(investment_id, day);
     CREATE TABLE payout_settlements (
@@ -72,6 +73,7 @@ function engineSchema(db) {
       plan_name TEXT, principal REAL NOT NULL, returns_sum REAL NOT NULL,
       multiplier_bp INTEGER NOT NULL DEFAULT 10000, profit REAL NOT NULL DEFAULT 0,
       total_payout REAL NOT NULL DEFAULT 0, reinvested INTEGER NOT NULL DEFAULT 0,
+      gross_profit REAL, fee_pct REAL, fee_amount REAL, net_profit REAL,
       settled_at TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE TABLE funding_events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL,
@@ -169,11 +171,55 @@ await check('users day → source users, rate = pool ÷ active capital', async (
 });
 
 await check('accrual = capital × pool_rate × plan daily_rate', async () => {
-  const d = await eng.distributeDay(env, day(0));
+  const d = await eng.distributeDay(env, day(0), { force: true });
   eq(d.plans, 1, 'plans paid');
   const row = DB._db.prepare('SELECT amount FROM plan_daily_returns WHERE investment_id = 50 AND day = ?').get(day(0));
   // 1000 × 0.084 × 2% = 1.68
   close(row.amount, 1.68, 0.0001, 'accrued amount');
+});
+
+await check('a duplicate accrue run never increases the day total', async () => {
+  const before = DB._db.prepare('SELECT SUM(amount) AS s, COUNT(*) AS n FROM plan_daily_returns WHERE day = ?').get(day(0));
+  DB._db.prepare('UPDATE investor_pool_daily SET distributed = 0 WHERE day = ?').run(day(0));
+  const again = await eng.distributeDay(env, day(0), { force: true });
+  const after = DB._db.prepare('SELECT SUM(amount) AS s, COUNT(*) AS n FROM plan_daily_returns WHERE day = ?').get(day(0));
+  eq(after.n, before.n, 'row count');
+  close(after.s, before.s, 1e-9, 'day total');
+  eq(again.plans, 1, 're-run updates the same row');
+});
+
+await check('a pool rate above the plan daily maximum is capped', async () => {
+  const { env: ec, DB: dc } = makeEnv();
+  await eng.ensureEngine(ec);
+  /* $1,000 plan at 3%: theoretical max $30/day, tolerance 1.05 → $31.50.
+     Active capital is one $100 plan, so the pool rate lands near 7.0. */
+  dc._db.prepare(`INSERT INTO investments (id, user_id, plan_id, principal, daily_rate, duration_days, started_at, ends_at, status)
+    VALUES (80, 1, 1, 100, 2, 30, ?, ?, 'active')`).run(day(-5) + ' 00:00:00', day(30) + ' 23:00:00');
+  dc._db.prepare(`INSERT INTO plans (id, slug, name, daily_rate, duration_days, min_deposit, max_deposit)
+    VALUES (9, 'g3', 'Growth', 3, 7, 100, 10000)`).run();
+  dc._db.prepare(`INSERT INTO investments (id, user_id, plan_id, principal, daily_rate, duration_days, started_at, ends_at, status)
+    VALUES (81, 1, 9, 1000, 3, 7, ?, ?, 'active')`).run(day(-5) + ' 00:00:00', day(30) + ' 23:00:00');
+  const p = await eng.computePoolDay(ec, day(-1), 10000); // pool 700 ÷ 1100 = 0.636
+  const out = await eng.distributeDay(ec, day(-1));
+  if (!(out.capped_plans >= 1)) throw new Error('no plan cap applied');
+  const capped = dc._db.prepare('SELECT amount, capped, cap_note FROM plan_daily_returns WHERE investment_id = 81').get();
+  close(capped.amount, 31.5, 0.001, 'capped at 31.50');
+  eq(capped.capped, 1, 'capped flag');
+  if (!/capped at plan daily maximum/.test(capped.cap_note || '')) throw new Error('cap note missing');
+  /* the same guard applies per plan: $100 at 2% maxes at $2.10 */
+  const small = dc._db.prepare('SELECT amount, capped FROM plan_daily_returns WHERE investment_id = 80').get();
+  close(small.amount, 2.1, 0.001, 'small plan capped at its own max');
+  eq(small.capped, 1, 'small plan capped flag');
+});
+
+await check('a plan is never credited more cycles than it has lived', async () => {
+  const { env: eu, DB: du } = makeEnv();
+  await eng.ensureEngine(eu);
+  du._db.prepare(`INSERT INTO investments (id, user_id, plan_id, principal, daily_rate, duration_days, accrued_pool_days, started_at, ends_at, status)
+    VALUES (90, 1, 1, 1000, 2, 7, 7, ?, ?, 'active')`).run(day(-5) + ' 00:00:00', day(5) + ' 23:00:00');
+  await eng.computePoolDay(eu, day(-1), 100);
+  const out = await eng.distributeDay(eu, day(-1));
+  eq(out.plans, 0, 'no extra cycle');
 });
 
 /* ---- capital source: company fallback ------------------------------------ */
