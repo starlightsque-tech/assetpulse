@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1147` |
-| Published at | `2026-12-14 11:48 UTC` |
+| Version | `2026.12.14-1230` |
+| Published at | `2026-12-14 12:32 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `f60accb` (Daily accrual audit: per-plan daily cap with recorded cap reason, idempotent per-investment/day accrual, only closed days auto-distributed, net-of-fee milestone and Completed ledger; account.js v=115, ledger-card.js v=38, app.js v=62) |
