@@ -10,13 +10,16 @@
 | Published at | `2026-12-14 16:36 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `538d9d2` (PIX direct deposit; Privy removed from the live site — see ARCHITECTURE.md and PIX-DEPOSIT.md) |
+| Build commit | `317e8fa` (PIX v2: BTC + USDT only, BTC on-chain verification, pending reconciler, Postgres append-only ledger guard) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev, live `/version.json` stamp `2026.12.14-1241` (2026-12-14 12:41 UTC) |
-| Worker (API) | `app` — content-only re-PUT with the PIX module (bindings/crons preserved); secrets `ADMIN_TRON_WALLET` set, `PRIVY_APP_SECRET`/`PRIVY_ADMIN_EMAIL` left in place unused, no `TRONGRID_API_KEY` (public rate limit) |
+| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1634`, deployment `ba202a73` created 2026-12-14 16:34:30 UTC |
+| Worker (API) | `app` — content-only re-PUT, etag `a7c5e43f37f4095f3d92dd066867f49448a6ce108e2d3914680cf24ec4062fe1`; **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
+| Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); fiat rails unrestricted on Guardarian |
+| Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
+| Ledger guard | Postgres trigger `ledger_no_update_delete` via `ensureLedgerGuard()` / `POST /api/admin/pix/ledger-guard`; D1 triggers in `schema.sql` |
 
 ## Rules for every future build
 
