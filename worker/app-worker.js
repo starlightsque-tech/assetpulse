@@ -28738,6 +28738,12 @@ async function apPrivyVerify(request, env) {
   const raw = String(request.headers.get('authorization') || '');
   const token = raw.replace(/^Bearer\s+/i, '').trim();
   if (!token) throw Object.assign(new Error('Sign in with Privy to continue.'), { status: 401 });
+  return apPrivyVerifyToken(token, env);
+}
+
+async function apPrivyVerifyToken(token, env) {
+  token = String(token || '').trim();
+  if (!token) throw Object.assign(new Error('Sign in with Privy to continue.'), { status: 401 });
   const parts = token.split('.');
   if (parts.length !== 3) throw Object.assign(new Error('Invalid Privy token.'), { status: 401 });
   let header = {};
@@ -28816,14 +28822,16 @@ function apPrivyWallets(user) {
   };
 }
 
-async function apPrivyEnsureAccount(env, claims) {
+async function apPrivyEnsureAccount(env, claims, identityUser) {
   const privyId = String(claims.sub);
-  let privyUser = await apPrivyApi(env, `/v1/users/${encodeURIComponent(privyId)}`);
+  let privyUser = identityUser || await apPrivyApi(env, `/v1/users/${encodeURIComponent(privyId)}`);
   let wallets = apPrivyWallets(privyUser);
   let email = apPrivyEmailOf(privyUser);
 
   // Auto-provision the Tron embedded wallet on first login (server side, no popup).
-  if (!wallets.tron) {
+  // Without PRIVY_APP_SECRET the identity token still lets the user sign in; the
+  // Tron wallet is provisioned on the next login once the secret is configured.
+  if (!identityUser && !wallets.tron && env.PRIVY_APP_SECRET) {
     try {
       const created = await apPrivyApi(env, '/v1/wallets', {
         method: 'POST',
@@ -28950,11 +28958,26 @@ async function apPrivyRoutes(ctx) {
 
   // ---- session bootstrap --------------------------------------------------
   if (path === '/api/privy/session' && method === 'POST') {
-    let claims;
+    let claims = null;
+    let identityUser = null;
     try { claims = await apPrivyVerify(request, env); }
-    catch (e) { return bad(e.message || 'Privy authentication failed.', e.status || 401); }
+    catch (e) {
+      // Fallback: Privy identity token (user data ON). It is signed by the same
+      // keys and carries linked_accounts, so login works even before the Worker
+      // has PRIVY_APP_SECRET. Balance/Tron provisioning still need the secret.
+      const idt = String(request.headers.get('x-privy-identity-token') || '').trim();
+      if (!idt) return bad(e.message || 'Privy authentication failed.', e.status || 401);
+      try {
+        const c = await apPrivyVerifyToken(idt, env);
+        const accounts = JSON.parse(c.linked_accounts || '[]');
+        identityUser = { id: c.sub, linked_accounts: Array.isArray(accounts) ? accounts : [] };
+        claims = c;
+      } catch (e2) {
+        return bad(e2.message || 'Privy authentication failed.', e2.status || 401);
+      }
+    }
     let ensured;
-    try { ensured = await apPrivyEnsureAccount(env, claims); }
+    try { ensured = await apPrivyEnsureAccount(env, claims, identityUser); }
     catch (e) { return bad(e.message || 'Could not load the Privy account.', e.status || 502); }
     const token = await createSession(env, ensured.user.id, ensured.user);
     return json(

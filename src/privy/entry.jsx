@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { PrivyProvider, usePrivy, useLoginWithEmail, useAddFunds, useCreateWallet } from '@privy-io/react-auth';
+import { PrivyProvider, usePrivy, useLoginWithEmail, useAddFunds, useCreateWallet, useIdentityToken } from '@privy-io/react-auth';
 
 const APP_ID = 'cmxmdckq2002v0gjyra7ofd8j';
 const ADMIN_TRON = 'TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk';
@@ -26,14 +26,16 @@ function tokenGet() {
   try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
 }
 
-async function syncSession(getAccessToken) {
+async function syncSession(getAccessToken, identityToken) {
   const token = await getAccessToken();
   if (!token) throw new Error('Privy did not return an access token.');
   tokenStore(token);
+  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  if (identityToken) headers['x-privy-identity-token'] = identityToken;
   const r = await fetch('/api/privy/session', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    headers,
     body: '{}',
   });
   const j = await r.json().catch(() => null);
@@ -66,6 +68,7 @@ function Field({ label, children, hint }) {
 
 function Login() {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const { sendCode, loginWithCode, state } = useLoginWithEmail();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -79,7 +82,7 @@ function Login() {
     if (!ready || !authenticated) return;
     let alive = true;
     setBusy(true);
-    syncSession(getAccessToken)
+    syncSession(getAccessToken, identityToken)
       .then(() => { if (alive) location.href = next; })
       .catch((e) => { if (alive) { setError(e.message); setBusy(false); } });
     return () => { alive = false; };
@@ -172,6 +175,7 @@ function Login() {
 
 function usePrivyFetch(path, deps = []) {
   const { authenticated, getAccessToken } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
@@ -182,7 +186,9 @@ function usePrivyFetch(path, deps = []) {
       try {
         const token = await getAccessToken();
         tokenStore(token);
-        const r = await fetch(path, { credentials: 'same-origin', headers: { authorization: `Bearer ${token}` } });
+        const headers = { authorization: `Bearer ${token}` };
+        if (identityToken) headers['x-privy-identity-token'] = identityToken;
+        const r = await fetch(path, { credentials: 'same-origin', headers });
         const j = await r.json().catch(() => null);
         if (!alive) return;
         if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || 'Request failed');
@@ -199,13 +205,14 @@ function usePrivyFetch(path, deps = []) {
 
 function WalletCard() {
   const { ready, authenticated, login, getAccessToken } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const [creating, setCreating] = useState(false);
   const { data, error, refresh } = usePrivyFetch('/api/privy/me');
 
   useEffect(() => {
     if (!ready || !authenticated) return;
     // keep the server cookie fresh on every app page that shows the card
-    syncSession(getAccessToken).catch(() => {});
+    syncSession(getAccessToken, identityToken).catch(() => {});
   }, [ready, authenticated]);
 
   if (!ready) return <div className="pv-card pv-center"><div className="pv-spinner" /></div>;
