@@ -13,6 +13,14 @@ TRONGRID_API_KEY=
 # and the page shows the in-app fallback panel when framing is refused.
 # Guardarian partner widget: "<partner_id>:<signature>" (the only Guardarian
 # checkout that can be framed and fully prefilled).
+# Transak partner widget apiKey. With it global.transak.com embeds in-app with
+# the amount, asset and payout address locked; without it the public page is
+# used and the in-app manual-payout panel is shown instead.
+TRANSAK_API_KEY=
+# Transak webhook JWT public key (RS256) and shared secret. Only needed if the
+# Transak webhook is enabled; the TXID verification path works without them.
+TRANSAK_ACCESS_TOKEN=
+TRANSAK_WEBHOOK_SECRET=
 GUARDARIAN_WIDGET_TOKEN=
 # MoonPay buy widget (https://buy.moonpay.com/?apiKey=…) — public widget key.
 MOONPAY_API_KEY=

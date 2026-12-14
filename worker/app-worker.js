@@ -28856,13 +28856,20 @@ function apPixSame(a, b) {
  */
 const AP_ONRAMP_PROVIDERS = [
   {
+    id: 'transak', name: 'Transak', tag: 'Recommended',
+    desc: 'Cards, Apple/Google Pay and bank transfer in 150+ countries; the amount, asset and payout address are pre-set.',
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'sepa', 'pix'],
+    /* Transak's hosted widget embeds only when a partner apiKey is present;
+       without TRANSAK_API_KEY the public page sends X-Frame-Options. */
+  },
+  {
     id: 'guardarian', name: 'Guardarian', tag: 'Pre-filled',
     desc: 'Cards, SEPA, PIX. Opens on the exact asset you chose with the amount prefilled.',
     rails: ['card', 'sepa', 'pix', 'bank_transfer', 'google_pay'],
   },
   {
     id: 'switchere', name: 'Switchere', tag: 'PIX & cards',
-    desc: 'Native Brazil PIX checkout; paste the AssetPulse address at payout.',
+    desc: 'Card and bank checkout in supported markets; paste the AssetPulse address at payout.',
     rails: ['card', 'pix', 'bank_transfer'],
   },
   {
@@ -28889,18 +28896,86 @@ const AP_ONRAMP_PROVIDERS = [
   },
 ];
 
-const AP_ONRAMP_FIATS = ['BRL', 'USD', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD'];
+const AP_ONRAMP_FIATS = [
+  'USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD', 'INR',
+  'MXN', 'ARS', 'CLP', 'COP', 'PEN', 'ZAR', 'AED', 'TRY', 'JPY', 'KRW',
+  'SGD', 'HKD', 'NZD', 'PHP', 'IDR', 'MYR', 'THB', 'VND', 'PKR', 'BDT', 'LKR',
+];
+
+const AP_ONRAMP_DEFAULT_PROVIDER = 'transak';
 
 function apOnrampProvider(id) {
-  const want = String(id || 'guardarian').trim().toLowerCase();
+  const want = String(id || AP_ONRAMP_DEFAULT_PROVIDER).trim().toLowerCase();
   return AP_ONRAMP_PROVIDERS.find((p) => p.id === want) || null;
 }
 
 function apOnrampLimits(currency) {
-  const c = String(currency || 'BRL').toUpperCase();
+  const c = String(currency || 'USD').toUpperCase();
   if (c === 'NGN') return { min: 15000, max: 50000000 };
   if (c === 'BRL') return { min: 50, max: 50000 };
+  if (c === 'INR') return { min: 500, max: 5000000 };
+  if (c === 'JPY') return { min: 2000, max: 20000000 };
+  if (c === 'KRW') return { min: 20000, max: 200000000 };
+  if (c === 'IDR') return { min: 100000, max: 500000000 };
+  if (c === 'VND') return { min: 200000, max: 1000000000 };
+  if (c === 'TRY') return { min: 200, max: 2000000 };
+  if (c === 'MXN') return { min: 300, max: 3000000 };
+  if (c === 'ARS' || c === 'CLP' || c === 'COP') return { min: 5000, max: 100000000 };
+  if (c === 'PEN') return { min: 50, max: 400000 };
+  if (c === 'ZAR') return { min: 100, max: 1000000 };
+  if (c === 'AED') return { min: 100, max: 900000 };
+  if (c === 'PHP') return { min: 500, max: 10000000 };
+  if (c === 'PKR' || c === 'BDT' || c === 'LKR') return { min: 2000, max: 10000000 };
   return { min: 20, max: 250000 };
+}
+
+/* Country → default fiat currency for the fund page. The registered country on
+   the user row wins; the edge geo header is only a fallback; USD is the safe
+   answer for anything unrecognised. */
+const AP_COUNTRY_CURRENCY = {
+  BR: 'BRL', US: 'USD', GB: 'GBP', NG: 'NGN', CA: 'CAD', AU: 'AUD', IN: 'INR',
+  AT: 'EUR', BE: 'EUR', BG: 'EUR', HR: 'EUR', CY: 'EUR', CZ: 'EUR', EE: 'EUR', FI: 'EUR',
+  FR: 'EUR', DE: 'EUR', GR: 'EUR', HU: 'EUR', IE: 'EUR', IT: 'EUR', LV: 'EUR', LT: 'EUR',
+  LU: 'EUR', MT: 'EUR', NL: 'EUR', PL: 'EUR', PT: 'EUR', RO: 'EUR', SK: 'EUR', SI: 'EUR',
+  ES: 'EUR', SE: 'EUR', DK: 'EUR', NO: 'EUR', CH: 'EUR', IS: 'EUR', LI: 'EUR',
+  MX: 'MXN', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN', ZA: 'ZAR', AE: 'AED',
+  TR: 'TRY', JP: 'JPY', KR: 'KRW', SG: 'SGD', HK: 'HKD', NZ: 'NZD', PH: 'PHP',
+  ID: 'IDR', MY: 'MYR', TH: 'THB', VN: 'VND', PK: 'PKR', BD: 'BDT', LK: 'LKR',
+};
+
+const AP_COUNTRY_NAME_CURRENCY = {
+  'BRAZIL': 'BRL', 'UNITED STATES': 'USD', 'UNITED STATES OF AMERICA': 'USD', 'USA': 'USD',
+  'UNITED KINGDOM': 'GBP', 'GREAT BRITAIN': 'GBP', 'NIGERIA': 'NGN', 'CANADA': 'CAD',
+  'AUSTRALIA': 'AUD', 'INDIA': 'INR', 'GERMANY': 'EUR', 'FRANCE': 'EUR', 'SPAIN': 'EUR',
+  'ITALY': 'EUR', 'PORTUGAL': 'EUR', 'NETHERLANDS': 'EUR', 'IRELAND': 'EUR', 'BELGIUM': 'EUR',
+  'AUSTRIA': 'EUR', 'FINLAND': 'EUR', 'GREECE': 'EUR', 'MEXICO': 'MXN', 'ARGENTINA': 'ARS',
+  'SOUTH AFRICA': 'ZAR', 'UNITED ARAB EMIRATES': 'AED', 'TURKEY': 'TRY', 'JAPAN': 'JPY',
+  'SINGAPORE': 'SGD', 'NEW ZEALAND': 'NZD', 'PHILIPPINES': 'PHP', 'INDONESIA': 'IDR',
+  'MALAYSIA': 'MYR', 'THAILAND': 'THB', 'VIETNAM': 'VND', 'PAKISTAN': 'PKR', 'BANGLADESH': 'BDT',
+};
+
+function apCurrencyForCountry(country, fallback) {
+  const raw = String(country || '').trim();
+  if (!raw) return fallback || 'USD';
+  const upper = raw.toUpperCase();
+  if (upper.length === 2 || upper.length === 3) {
+    const iso = upper === 'USA' ? 'US' : upper === 'GBR' ? 'GB' : upper === 'BRA' ? 'BR' : upper;
+    if (AP_COUNTRY_CURRENCY[iso]) return AP_COUNTRY_CURRENCY[iso];
+  }
+  if (AP_COUNTRY_NAME_CURRENCY[upper]) return AP_COUNTRY_NAME_CURRENCY[upper];
+  return fallback || 'USD';
+}
+
+function apFundContext(user, geoCountry) {
+  const registered = user && user.country ? String(user.country).trim() : '';
+  const cur = apCurrencyForCountry(registered || geoCountry, 'USD');
+  return {
+    country: registered || String(geoCountry || '').toUpperCase() || null,
+    currency: AP_ONRAMP_FIATS.includes(cur) ? cur : 'USD',
+    source: registered ? 'account_country' : (geoCountry ? 'visitor_location' : 'default'),
+    asset: 'USDT',
+    provider: AP_ONRAMP_DEFAULT_PROVIDER,
+  };
 }
 
 /** Checkout URL for one provider. `asset` is the AP_PIX_ASSETS entry. */
@@ -28908,6 +28983,8 @@ function apOnrampUrl(env, providerId, asset, amount, currency) {
   const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
   const cur = String(currency || 'BRL').toUpperCase();
   const isBtc = asset.key === 'BTC';
+
+  if (providerId === 'transak') return apTransakCheckoutUrl(env, asset, amount, cur);
 
   if (providerId === 'guardarian') return apPixCheckoutUrl(env, amount, asset.key, cur).url;
 
@@ -29033,6 +29110,35 @@ async function apProviderFrame(env, provider, url, opts) {
 }
 
 /**
+ * Transak hosted widget. `apiKey` is optional: the public page accepts the same
+ * default* parameters, it just refuses framing and cannot lock the payout
+ * address, which the in-app fallback panel explains.
+ */
+function apTransakCheckoutUrl(env, asset, amount, currency, wallet) {
+  const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
+  const cur = String(currency || 'USD').toUpperCase();
+  const isBtc = asset.key === 'BTC';
+  const pay = String(wallet || apPixAssetWallet(env, asset) || '').trim();
+  const apiKey = String((env && env.TRANSAK_API_KEY) || '').trim();
+  const u = new URL('https://global.transak.com/');
+  if (apiKey) u.searchParams.set('apiKey', apiKey);
+  u.searchParams.set('defaultFiatCurrency', cur);
+  u.searchParams.set('defaultFiatAmount', amt);
+  u.searchParams.set('fiatCurrency', cur);
+  u.searchParams.set('fiatAmount', amt);
+  u.searchParams.set('defaultCryptoCurrency', asset.ticker);
+  u.searchParams.set('cryptoCurrencyCode', asset.ticker);
+  u.searchParams.set('networks', isBtc ? 'bitcoin' : 'tron');
+  u.searchParams.set('network', isBtc ? 'bitcoin' : 'tron');
+  u.searchParams.set('walletAddress', pay);
+  u.searchParams.set('disableWalletAddressForm', 'true');
+  u.searchParams.set('productsAvailed', 'buy');
+  u.searchParams.set('themeColor', '10b981');
+  u.searchParams.set('hideMenu', 'true');
+  return u.toString();
+}
+
+/**
  * The URL we put in the in-app iframe, plus how it was built.
  *
  * A provider's *hosted checkout* is often framed against (Guardarian, Ramp,
@@ -29048,6 +29154,13 @@ function apOnrampFrameUrl(env, providerId, asset, amount, currency, wallet) {
   const set = (u, k, v) => { if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v)); return u; };
   const cfg = (name) => String((env && env[name]) || '').trim();
 
+  if (providerId === 'transak') {
+    const apiKey = cfg('TRANSAK_API_KEY');
+    return {
+      url: apTransakCheckoutUrl(env, asset, amt, cur, apPixAssetWallet(env, asset)),
+      mode: apiKey ? 'widget' : 'hosted',
+    };
+  }
   if (providerId === 'guardarian') {
     const token = cfg('GUARDARIAN_WIDGET_TOKEN');
     let u;
@@ -29135,8 +29248,8 @@ async function ensurePixSchema(env) {
        approved_at TEXT,
        amount_warning INTEGER DEFAULT 0,
        reconciled INTEGER DEFAULT 0,
-       provider TEXT DEFAULT 'guardarian',
-       fiat_currency TEXT DEFAULT 'BRL',
+       provider TEXT DEFAULT 'transak',
+       fiat_currency TEXT DEFAULT 'USD',
        created_at TEXT DEFAULT (datetime('now'))
      )`,
     'CREATE UNIQUE INDEX IF NOT EXISTS pix_deposits_hash ON pix_deposits (payout_hash)',
@@ -29146,8 +29259,8 @@ async function ensurePixSchema(env) {
     "ALTER TABLE pix_deposits ADD COLUMN asset TEXT DEFAULT 'USDT'",
     "ALTER TABLE pix_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'",
     'ALTER TABLE pix_deposits ADD COLUMN reconciled INTEGER DEFAULT 0',
-    "ALTER TABLE pix_deposits ADD COLUMN provider TEXT DEFAULT 'guardarian'",
-    "ALTER TABLE pix_deposits ADD COLUMN fiat_currency TEXT DEFAULT 'BRL'",
+    "ALTER TABLE pix_deposits ADD COLUMN provider TEXT DEFAULT 'transak'",
+    "ALTER TABLE pix_deposits ADD COLUMN fiat_currency TEXT DEFAULT 'USD'",
     'ALTER TABLE ledger ADD COLUMN entry_type TEXT',
     'ALTER TABLE ledger ADD COLUMN reference_id INTEGER',
     'ALTER TABLE ledger ADD COLUMN tx_hash TEXT',
@@ -29193,7 +29306,7 @@ async function ensurePixSchema(env) {
 function apPixCheckoutUrl(env, brl, assetKey, fiatCurrency) {
   const asset = apPixAsset(assetKey) || AP_PIX_ASSETS[1];
   const amount = String(Math.max(1, Math.round(Number(brl) || 0)));
-  const cur = String(fiatCurrency || 'BRL').toUpperCase();
+  const cur = String(fiatCurrency || 'USD').toUpperCase();
   const p = new URLSearchParams({
     default_fiat_currency: cur,
     default_crypto_currency: asset.ticker,
@@ -29310,9 +29423,30 @@ async function apPixRoutes(ctx) {
       brl_per_usd: AP_PIX_BRL_PER_USD,
       network: 'TRON',
       asset: 'USDT',
-      provider: 'guardarian',
-      fiat_rails: 'unrestricted (Guardarian: bank transfer, card, PIX, ACH, SEPA, Google Pay)',
+      provider: AP_ONRAMP_DEFAULT_PROVIDER,
+      default_currency: apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '').currency,
+      currencies: AP_ONRAMP_FIATS,
+      fiat_rails: 'worldwide — cards, Apple/Google Pay, bank transfer, SEPA, ACH, PIX and local rails as offered by the chosen provider',
       trongrid_key_configured: !!(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY),
+    });
+  }
+
+  /* ---- fund page context: registered country → default fiat ------------ */
+  if (path === '/api/pix/fund-context' && method === 'GET') {
+    const ctx = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '');
+    return json({
+      ok: true,
+      signed_in: !!sessionUser,
+      country: ctx.country,
+      currency: ctx.currency,
+      source: ctx.source,
+      asset: ctx.asset,
+      provider: ctx.provider,
+      currencies: AP_ONRAMP_FIATS,
+      assets: AP_PIX_ASSETS.map((a) => ({ ticker: a.ticker, network: a.network, kind: a.kind, label: a.label })),
+      note: ctx.source === 'account_country'
+        ? 'Pre-selected from the country on your AssetPulse account.'
+        : 'Pre-selected from your location. You can change it.',
     });
   }
 
@@ -29330,7 +29464,9 @@ async function apPixRoutes(ctx) {
     const wanted = String(new URL(request.url).searchParams.get('probe') || '') === '1';
     const asset = apPixAsset(new URL(request.url).searchParams.get('asset') || 'USDT') || AP_PIX_ASSETS[1];
     const amount = Number(new URL(request.url).searchParams.get('amount')) || 100;
-    const currency = String(new URL(request.url).searchParams.get('currency') || 'BRL').toUpperCase();
+    const askCur = String(new URL(request.url).searchParams.get('currency') || '').toUpperCase();
+    const ctxCur = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '').currency;
+    const currency = AP_ONRAMP_FIATS.includes(askCur) ? askCur : ctxCur;
     const probes = await Promise.all(AP_ONRAMP_PROVIDERS.map(async (p) => {
       const url = apOnrampUrl(env, p.id, asset, amount, currency);
       let frame = null;
@@ -29348,7 +29484,13 @@ async function apPixRoutes(ctx) {
         needs_key: !keyed,
         embeddable: keyed,
         blocked_by: keyed ? null : 'measured-browser',
-        blocked_by: frame ? frame.blocked_by : null,
+        key_env: keyed ? null : (
+          p.id === 'transak' ? 'TRANSAK_API_KEY'
+          : p.id === 'guardarian' ? 'GUARDARIAN_WIDGET_TOKEN'
+          : p.id === 'moonpay' ? 'MOONPAY_API_KEY'
+          : p.id === 'mercuryo' ? 'MERCURYO_WIDGET_ID'
+          : p.id === 'ramp' ? 'RAMP_HOST_KEY'
+          : null),
         frame_reason: frame ? frame.reason : null,
         frame_status: frame ? frame.status : null,
         frame_content_type: frame ? frame.content_type : null,
@@ -29364,7 +29506,8 @@ async function apPixRoutes(ctx) {
     }));
     return json({
       ok: true, currency, amount, asset: asset.key, providers: probes,
-      embedding_note: 'Guardarian, Ramp and Switchere send X-Frame-Options / frame-ancestors and need a merchant widget key (GUARDARIAN_WIDGET_TOKEN, RAMP_HOST_KEY) to embed. MoonPay and Mercuryo public checkouts answered the frame probe.',
+      default_provider: AP_ONRAMP_DEFAULT_PROVIDER,
+      embedding_note: 'Every public hosted checkout refuses framing; a merchant widget key enables the in-app embed. Keys: TRANSAK_API_KEY, GUARDARIAN_WIDGET_TOKEN, MOONPAY_API_KEY, MERCURYO_WIDGET_ID, RAMP_HOST_KEY. Switchere has no embeddable widget.',
     });
   }
 
@@ -29399,8 +29542,10 @@ async function apPixRoutes(ctx) {
   if (path === '/api/deposits/pix/create' && method === 'POST') {
     if (!sessionUser) return bad('Please sign in to continue.', 401);
     const b = await body();
-    const currency = String(b.fiat_currency || 'BRL').toUpperCase().trim();
-    if (!AP_ONRAMP_FIATS.includes(currency)) return bad(`Unsupported fiat currency. Use one of ${AP_ONRAMP_FIATS.join(', ')}.`, 400);
+    const ctx = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '');
+    const askedCur = String(b.fiat_currency || '').toUpperCase().trim();
+    const currency = AP_ONRAMP_FIATS.includes(askedCur) ? askedCur : ctx.currency;
+    if (!currency) return bad(`Unsupported fiat currency. Use one of ${AP_ONRAMP_FIATS.join(', ')}.`, 400);
     const rawAmount = Number(b.fiat_amount ?? b.fiat_amount_brl);
     const limits = apOnrampLimits(currency);
     if (!Number.isFinite(rawAmount) || rawAmount < limits.min) return bad(`Minimum is ${currency} ${limits.min.toLocaleString()}.`, 400);
@@ -29451,8 +29596,10 @@ async function apPixRoutes(ctx) {
       estimated_usdt: currency === 'BRL' ? Math.round((amount / AP_PIX_BRL_PER_USD) * 100) / 100 : null,
       checkout_url: checkoutUrl,
       all_provider_urls: allUrls,
-      checkout_mode: provider.id === 'guardarian' ? co.mode : 'public-zero-kyb',
-      prefill_supported: provider.id === 'guardarian' ? co.prefill : false,
+      checkout_mode: (() => { const f = apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet); return f.mode === 'widget' ? 'partner-widget' : 'public-zero-kyb'; })(),
+      prefill_supported: apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet).mode === 'widget',
+      frame_url: apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet).url,
+      default_provider: AP_ONRAMP_DEFAULT_PROVIDER,
       frame: frame ? { embeddable: frame.embeddable, blocked_by: frame.blocked_by, reason: frame.reason } : { embeddable: null, blocked_by: 'unknown', reason: null },
       admin_wallet: wallet,
       treasury_wallets: {
@@ -30317,7 +30464,7 @@ async function apPixSelfTest(env) {
     const depositId = created.body && created.body.deposit_id;
     if (depositId) ids.deposits.push(depositId);
     step('1 create deposit → pending row', created.status === 200 && !!depositId && created.body.status === 'pending', `id ${depositId}`);
-    step('1b checkout URL is Guardarian', /^https:\/\/guardarian\.com\/(buy-usdt|calculator\/v2)\?/.test(String(created.body && created.body.checkout_url)), String(created.body && created.body.checkout_url).slice(0, 80));
+    step('1b checkout URL is a supported on-ramp', /^https:\/\/(global\.transak\.com|guardarian\.com|www\.moonpay\.com)\//.test(String(created.body && created.body.checkout_url)), String(created.body && created.body.checkout_url).slice(0, 80));
     step('1c zero-KYB public page used', (created.body && created.body.checkout_mode) === 'public-zero-kyb', created.body && created.body.checkout_mode);
 
     // 2. verify with a stubbed TronGrid

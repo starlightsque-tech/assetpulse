@@ -39,6 +39,98 @@ const ONRAMP_ASSETS = {
   BTC: { ticker: 'BTC', network: 'BTC', ramp: 'BTC', moonpay: 'btc' },
 };
 
+/* The canonical provider list for the fund page. Transak is first because it is
+   the default checkout; the Worker sends the same table, but this edge copy
+   guarantees the page still offers Transak if the API Worker lags a deploy. */
+const ONRAMP_PROVIDERS = [
+  {
+    id: 'transak', name: 'Transak', tag: 'Recommended',
+    desc: 'Cards, Apple/Google Pay and bank transfer in 150+ countries; the amount, asset and payout address are pre-set.',
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'sepa', 'pix'],
+  },
+  {
+    id: 'guardarian', name: 'Guardarian', tag: 'Pre-filled',
+    desc: 'Cards, SEPA, PIX. Opens on the exact asset you chose with the amount prefilled.',
+    rails: ['card', 'sepa', 'pix', 'bank_transfer', 'google_pay'],
+  },
+  {
+    id: 'switchere', name: 'Switchere', tag: 'Cards & bank',
+    desc: 'Card and bank checkout; paste the AssetPulse address at payout.',
+    rails: ['card', 'pix', 'bank_transfer'],
+  },
+  {
+    id: 'ramp', name: 'Ramp Network', tag: 'Bank & Apple Pay',
+    desc: 'Cards, Apple Pay and bank transfer; paste the AssetPulse address.',
+    rails: ['card', 'apple_pay', 'bank_transfer'],
+  },
+  {
+    id: 'moonpay', name: 'MoonPay', tag: 'Global rails',
+    desc: 'Cards, Apple/Google Pay, PIX. Pick the matching network, then the address.',
+    rails: ['card', 'apple_pay', 'google_pay', 'pix'],
+  },
+  {
+    id: 'mercuryo', name: 'Mercuryo', tag: 'Fast card',
+    desc: 'Visa/Mastercard plus local methods; paste the AssetPulse address.',
+    rails: ['card', 'apple_pay', 'google_pay'],
+  },
+];
+
+/* Country → default fiat currency for the fund page. The user's registered
+   country (users.country) wins; the edge's geo header is only a fallback for a
+   signed-out visitor. USD is the safe default for anything unrecognised. */
+const COUNTRY_CURRENCY = {
+  BR: 'BRL', US: 'USD', GB: 'GBP', NG: 'NGN', CA: 'CAD', AU: 'AUD', IN: 'INR',
+  // euro area
+  AT: 'EUR', BE: 'EUR', BG: 'EUR', HR: 'EUR', CY: 'EUR', CZ: 'EUR', EE: 'EUR', FI: 'EUR',
+  FR: 'EUR', DE: 'EUR', GR: 'EUR', HU: 'EUR', IE: 'EUR', IT: 'EUR', LV: 'EUR', LT: 'EUR',
+  LU: 'EUR', MT: 'EUR', NL: 'EUR', PL: 'EUR', PT: 'EUR', RO: 'EUR', SK: 'EUR', SI: 'EUR',
+  ES: 'EUR', SE: 'EUR', DK: 'EUR', NO: 'EUR', CH: 'EUR', IS: 'EUR', LI: 'EUR',
+  // other markets Transak/Guardarian serve in their own currency
+  MX: 'MXN', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN', ZA: 'ZAR', AE: 'AED',
+  TR: 'TRY', JP: 'JPY', KR: 'KRW', SG: 'SGD', HK: 'HKD', NZ: 'NZD', PH: 'PHP',
+  ID: 'IDR', MY: 'MYR', TH: 'THB', VN: 'VND', PK: 'PKR', BD: 'BDT', LK: 'LKR',
+};
+
+const COUNTRY_NAME_CURRENCY = {
+  'BRAZIL': 'BRL', 'UNITED STATES': 'USD', 'UNITED STATES OF AMERICA': 'USD', 'USA': 'USD',
+  'UNITED KINGDOM': 'GBP', 'GREAT BRITAIN': 'GBP', 'NIGERIA': 'NGN', 'CANADA': 'CAD',
+  'AUSTRALIA': 'AUD', 'INDIA': 'INR', 'GERMANY': 'EUR', 'FRANCE': 'EUR', 'SPAIN': 'EUR',
+  'ITALY': 'EUR', 'PORTUGAL': 'EUR', 'NETHERLANDS': 'EUR', 'IRELAND': 'EUR', 'BELGIUM': 'EUR',
+  'AUSTRIA': 'EUR', 'FINLAND': 'EUR', 'GREECE': 'EUR', 'MEXICO': 'MXN', 'ARGENTINA': 'ARS',
+  'SOUTH AFRICA': 'ZAR', 'UNITED ARAB EMIRATES': 'AED', 'TURKEY': 'TRY', 'JAPAN': 'JPY',
+  'SINGAPORE': 'SGD', 'NEW ZEALAND': 'NZD', 'PHILIPPINES': 'PHP', 'INDONESIA': 'IDR',
+  'MALAYSIA': 'MYR', 'THAILAND': 'THB', 'VIETNAM': 'VND', 'PAKISTAN': 'PKR', 'BANGLADESH': 'BDT',
+};
+
+/* Currencies the fund page and the create route accept. */
+const FUND_CURRENCIES = [
+  'USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD', 'INR',
+  'MXN', 'ARS', 'CLP', 'COP', 'PEN', 'ZAR', 'AED', 'TRY', 'JPY', 'KRW',
+  'SGD', 'HKD', 'NZD', 'PHP', 'IDR', 'MYR', 'THB', 'VND', 'PKR', 'BDT', 'LKR',
+];
+
+function currencyForCountry(country, fallback) {
+  const raw = String(country || '').trim();
+  if (!raw) return fallback || 'USD';
+  const upper = raw.toUpperCase();
+  if (upper.length === 2 || upper.length === 3) {
+    const iso = upper === 'USA' ? 'US' : upper === 'GBR' ? 'GB' : upper === 'BRA' ? 'BR' : upper;
+    if (COUNTRY_CURRENCY[iso]) return COUNTRY_CURRENCY[iso];
+  }
+  if (COUNTRY_NAME_CURRENCY[upper]) return COUNTRY_NAME_CURRENCY[upper];
+  return fallback || 'USD';
+}
+
+function currencyForUserOrCountry(user, geoCountry) {
+  const registered = user && user.country ? String(user.country).trim() : '';
+  const cur = currencyForCountry(registered || geoCountry, 'USD');
+  return {
+    country: registered || String(geoCountry || '').toUpperCase() || null,
+    currency: FUND_CURRENCIES.includes(cur) ? cur : 'USD',
+    source: registered ? 'account_country' : (geoCountry ? 'visitor_location' : 'default'),
+  };
+}
+
 function onrampFrame(providerId, baseUrl, assetKey, amount, currency, wallet, env) {
   const a = ONRAMP_ASSETS[assetKey] || ONRAMP_ASSETS.USDT;
   const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
@@ -46,6 +138,30 @@ function onrampFrame(providerId, baseUrl, assetKey, amount, currency, wallet, en
   const e = env || {};
   const q = (u, k, v) => { if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v)); return u; };
   const key = (name) => String((e && e[name]) || '').trim();
+
+  if (providerId === 'transak') {
+    /* Transak's hosted widget is the only Transak checkout that tolerates a
+       frame, and it only does so for a partner apiKey. Without the key the
+       public global.transak.com page is used and the page shows the in-app
+       manual-payout panel (Transak sends X-Frame-Options on the public page). */
+    const apiKey = key('TRANSAK_API_KEY');
+    const u = new URL(apiKey ? 'https://global.transak.com/' : 'https://global.transak.com/');
+    if (apiKey) q(u, 'apiKey', apiKey);
+    q(u, 'defaultFiatCurrency', cur);
+    q(u, 'defaultFiatAmount', amt);
+    q(u, 'fiatCurrency', cur);
+    q(u, 'fiatAmount', amt);
+    q(u, 'defaultCryptoCurrency', a.ticker);
+    q(u, 'cryptoCurrencyCode', a.ticker);
+    q(u, 'networks', a.ticker === 'BTC' ? 'bitcoin' : 'tron');
+    q(u, 'network', a.ticker === 'BTC' ? 'bitcoin' : 'tron');
+    q(u, 'walletAddress', wallet);
+    q(u, 'disableWalletAddressForm', 'true');
+    q(u, 'productsAvailed', 'buy');
+    q(u, 'themeColor', '10b981');
+    q(u, 'hideMenu', 'true');
+    return { url: u.toString(), mode: apiKey ? 'widget' : 'hosted' };
+  }
 
   if (providerId === 'guardarian') {
     const token = key('GUARDARIAN_WIDGET_TOKEN');
@@ -120,6 +236,42 @@ function onrampFrame(providerId, baseUrl, assetKey, amount, currency, wallet, en
   return { url: baseUrl || '', mode: 'hosted' };
 }
 
+/* Fund-page context, answered at the edge so it works even before the API
+   Worker is redeployed: read the signed-in user's own row through /api/me and
+   turn the registered country into the page's default fiat currency. */
+async function fundContext(request, env, url) {
+  let user = null;
+  try {
+    const r = await proxy(new Request(new URL('/api/me', url.origin).toString(), {
+      method: 'GET',
+      headers: request.headers,
+    }), new URL('/api/me', url.origin), env);
+    if (r && r.status === 200) {
+      const j = await r.json().catch(() => null);
+      user = (j && j.user) || null;
+    }
+  } catch (_) { user = null; }
+  const geo = String(request.headers.get('cf-ipcountry') || '').toUpperCase();
+  const ctx = currencyForUserOrCountry(user, geo);
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  };
+  return new Response(JSON.stringify({
+    ok: true,
+    signed_in: !!user,
+    country: ctx.country,
+    currency: ctx.currency,
+    source: ctx.source,
+    asset: 'USDT',
+    provider: 'transak',
+    currencies: FUND_CURRENCIES,
+    note: ctx.source === 'account_country'
+      ? 'Your currency was pre-selected from the country on your AssetPulse account — change it any time.'
+      : 'Your currency was pre-selected from your location — change it any time.',
+  }), { status: 200, headers });
+}
+
 async function withOnrampFrames(request, env) {
   const upstream = await proxy(request, new URL(request.url), env);
   if (!upstream || upstream.status !== 200) return upstream;
@@ -132,7 +284,22 @@ async function withOnrampFrames(request, env) {
   const asset = String(url.searchParams.get('asset') || data.asset || 'USDT').toUpperCase();
   const a = ONRAMP_ASSETS[asset] || ONRAMP_ASSETS.USDT;
   const wallet = String((env && env.ADMIN_TRON_WALLET) || 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs').trim();
-  data.providers = data.providers.map((p) => {
+
+  /* Transak first, then whatever the Worker returned, then any provider the
+     edge table knows that the API omitted — so the page always shows all six
+     and the default is stable across deploys. */
+  const byId = new Map();
+  for (const p of data.providers) if (p && p.id) byId.set(String(p.id).toLowerCase(), p);
+  const ordered = [];
+  for (const p of ONRAMP_PROVIDERS) {
+    const up = byId.get(p.id);
+    if (up) { ordered.push(Object.assign({}, up, { tag: p.tag, desc: p.desc, rails: p.rails })); byId.delete(p.id); }
+    else ordered.push(Object.assign({}, p, { url: '' }));
+  }
+  for (const p of byId.values()) ordered.push(p);
+
+  data.default_provider = 'transak';
+  data.providers = ordered.map((p) => {
     const f = onrampFrame(p.id, p.url, asset, amount, currency, wallet, env);
     const keyed = f.mode === 'widget';
     return Object.assign({}, p, {
@@ -147,6 +314,12 @@ async function withOnrampFrames(request, env) {
       needs_key: !keyed,
       embeddable: keyed,
       blocked_by: keyed ? null : 'measured-browser',
+      key_env: keyed ? null : (p.id === 'transak' ? 'TRANSAK_API_KEY'
+        : p.id === 'guardarian' ? 'GUARDARIAN_WIDGET_TOKEN'
+        : p.id === 'moonpay' ? 'MOONPAY_API_KEY'
+        : p.id === 'mercuryo' ? 'MERCURYO_WIDGET_ID'
+        : p.id === 'ramp' ? 'RAMP_HOST_KEY'
+        : 'Switchere hosted checkout'),
       prefill: {
         fiat_currency: currency,
         fiat_amount: amount,
@@ -157,7 +330,7 @@ async function withOnrampFrames(request, env) {
       },
     });
   });
-  data.embedding_note = 'Guardarian, Ramp and Switchere send X-Frame-Options / frame-ancestors and need a merchant widget key (GUARDARIAN_WIDGET_TOKEN, RAMP_HOST_KEY) to embed. MoonPay and Mercuryo public checkouts answered the frame probe. Keys are never sent to the browser except as the provider\'s own public widget id/key.';
+  data.embedding_note = 'Every public hosted checkout refuses framing; a merchant widget key enables the in-app embed. Keys: TRANSAK_API_KEY, GUARDARIAN_WIDGET_TOKEN, MOONPAY_API_KEY, MERCURYO_WIDGET_ID, RAMP_HOST_KEY. Switchere has no embeddable widget. Keys are runtime secrets and are never returned to the browser by AssetPulse.';
   const headers = new Headers(upstream.headers);
   headers.delete('content-length');
   headers.delete('content-encoding');
@@ -1204,6 +1377,9 @@ export default {
     const avatarList = AVATAR_LISTS[url.pathname];
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
+    }
+    if (url.pathname === '/api/pix/fund-context' && request.method === 'GET') {
+      return fundContext(request, env, url);
     }
     if (url.pathname === '/api/deposits/pix/providers' && request.method === 'GET') {
       return withOnrampFrames(request, env);

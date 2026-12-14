@@ -102,6 +102,31 @@
   .chip{background:#0e1626;border:1px solid var(--line);color:var(--muted);border-radius:999px;padding:6px 13px;font:600 12px Inter,system-ui,sans-serif;cursor:pointer}
   .chip.on,.chip:hover{border-color:var(--emerald);color:var(--emerald-soft);background:rgba(16,185,129,.08)}
   .mhead .sum{display:block;font-size:10px;color:var(--muted);margin-top:2px}
+
+  /* ---------------- provider picker: single-select checkbox dropdown ---------------- */
+  .picker{position:relative}
+  .pick-btn{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#0e1626;border:1px solid var(--line);border-radius:12px;padding:11px 13px;color:var(--text);cursor:pointer;font:inherit}
+  .pick-btn:hover{border-color:rgba(16,185,129,.45)}
+  .pick-btn:focus-visible{outline:2px solid var(--emerald);outline-offset:2px}
+  .pick-btn .who{min-width:0;flex:1}
+  .pick-btn .who b{display:block;font-family:Poppins,Inter,sans-serif;font-size:13.5px}
+  .pick-btn .who small{display:block;color:var(--muted);font-size:10.5px;margin-top:1px}
+  .pick-btn .caret{color:var(--muted);font-size:11px;transition:transform .15s ease}
+  .pick-btn[aria-expanded="true"] .caret{transform:rotate(180deg)}
+  .pick-list{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:60;background:#0c1524;border:1px solid rgba(16,185,129,.3);border-radius:12px;box-shadow:0 24px 60px -24px #000;max-height:min(60vh,340px);overflow:auto;padding:6px}
+  .pick-opt{display:flex;gap:9px;align-items:flex-start;width:100%;background:transparent;border:0;border-radius:9px;padding:9px 10px;color:var(--text);text-align:left;cursor:pointer;font:inherit}
+  .pick-opt:hover,.pick-opt:focus-visible{background:rgba(16,185,129,.09);outline:none}
+  .pick-opt[aria-checked="true"]{background:rgba(16,185,129,.13)}
+  .pick-opt .box{flex-shrink:0;margin-top:2px;width:16px;height:16px;border-radius:5px;border:1.5px solid rgba(148,163,184,.55);display:grid;place-items:center;font-size:10px;color:#04140d;font-weight:800}
+  .pick-opt[aria-checked="true"] .box{background:var(--emerald);border-color:var(--emerald)}
+  .pick-opt .lbl{min-width:0;flex:1}
+  .pick-opt .lbl b{display:block;font-size:12.5px;font-family:Poppins,Inter,sans-serif}
+  .pick-opt .lbl small{display:block;color:var(--muted);font-size:10px;line-height:1.35;margin-top:2px}
+  .pick-opt .tagm{font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--emerald-soft);background:rgba(16,185,129,.15);border-radius:999px;padding:2px 6px;white-space:nowrap;align-self:flex-start}
+  .pick-sum{margin-top:9px;font-size:11px;color:var(--muted)}
+  .pick-sum b{color:var(--emerald-soft);font-weight:600}
+  .preselect{display:flex;gap:7px;align-items:flex-start;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.28);border-radius:9px;padding:8px 10px;font-size:11px;color:#a7f3d0;margin-top:9px}
+  .preselect button{background:none;border:0;color:var(--emerald-soft);text-decoration:underline;cursor:pointer;font:inherit;padding:0}
 </style>
 </head>
 <body>
@@ -131,7 +156,7 @@
 
     <section class="card">
       <h1>Fund your account</h1>
-      <p>Choose the asset, type the amount you want to spend, copy the AssetPulse address, then pick a provider. The provider's own checkout opens inside this page — pay there and paste the transaction ID back here.</p>
+      <p>Choose the asset, enter the amount you want to spend, copy the AssetPulse address, then pick a platform. The checkout opens inside this page — pay there and paste the transaction ID back here.</p>
 
       <div style="margin-top:14px">
         <label>1 · Asset you receive</label>
@@ -154,6 +179,7 @@
           <button type="button" class="chip" data-quick="250">250</button>
           <button type="button" class="chip" data-quick="500">500</button>
         </div>
+        <div class="preselect hide" id="preselect"></div>
         <p class="fine" id="amountHint">You receive the equivalent in the asset you picked, minus the provider's fee.</p>
       </div>
 
@@ -168,10 +194,16 @@
       </div>
 
       <div style="margin-top:14px">
-        <label>4 · Choose where to buy</label>
-        <div class="providers" id="providers"></div>
-        <p class="fine" id="providersList">Supported platforms: Guardarian · Switchere · Ramp Network · MoonPay · Mercuryo.</p>
-        <p class="fine">Every provider opens in an in-app popup. When a provider refuses to be framed (X-Frame-Options / CSP) the popup switches to the manual-payout panel — showing the amount, network and address — instead of sending you to another site.</p>
+        <label for="pickBtn">4 · Choose where to buy</label>
+        <div class="picker" id="picker">
+          <button type="button" class="pick-btn" id="pickBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="pickList">
+            <span class="who"><b id="pickName">Transak</b><small id="pickDesc">Loading platforms…</small></span>
+            <span class="caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="pick-list hide" id="pickList" role="listbox" aria-labelledby="pickBtn" tabindex="-1"></div>
+        </div>
+        <p class="pick-sum" id="pickSum">One platform at a time — choosing another clears the first.</p>
+        <p class="fine">Every platform opens in an in-app popup with your asset and amount pre-set. Where a provider blocks embedding, the popup switches to a manual-payout panel (amount, network, address with one-tap copy) instead of sending you to another site.</p>
       </div>
 
       <button class="btn" id="proceed" style="margin-top:14px">Proceed</button>
@@ -212,10 +244,21 @@
 
   const state = {
     asset: 'USDT', currency: 'USD', amount: 100,
-    assets: [], providers: [], provider: 'guardarian',
+    assets: [], providers: [], provider: 'transak',
     depositId: null, wallet: '', lastDeposit: null,
+    country: null, currencySource: null, currencies: [],
   };
-  const FIATS = ['USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD'];
+  /* Fallback list; the live list (and the default) comes from /api/pix/fund-context. */
+  const FIATS = ['USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD', 'INR', 'MXN', 'ARS', 'CLP', 'COP', 'PEN', 'ZAR', 'AED', 'TRY', 'JPY', 'KRW', 'SGD', 'HKD', 'NZD', 'PHP', 'IDR', 'MYR', 'THB', 'VND', 'PKR', 'BDT', 'LKR'];
+  const COUNTRY_LABEL = { BR: 'Brazil', US: 'United States', GB: 'United Kingdom', NG: 'Nigeria', CA: 'Canada', AU: 'Australia', IN: 'India' };
+  const PROVIDER_KEY = {
+    transak: 'TRANSAK_API_KEY',
+    guardarian: 'GUARDARIAN_WIDGET_TOKEN',
+    moonpay: 'MOONPAY_API_KEY',
+    mercuryo: 'MERCURYO_WIDGET_ID',
+    ramp: 'RAMP_HOST_KEY',
+    switchere: null,
+  };
 
   async function api(path, opts = {}) {
     const r = await fetch(path, {
@@ -249,33 +292,102 @@
     $('#txLabel').textContent = state.asset === 'BTC' ? 'Bitcoin transaction ID' : 'TRON transaction ID';
   }
 
-  function paintProviders() {
-    if (!state.providers.length) { $('#providers').innerHTML = '<p class="fine">Loading providers…</p>'; return; }
-    $('#providers').innerHTML = state.providers.map((p) => {
-      const embedded = p.embeddable === true;
-      const prefill = p.prefill || {};
-      return `<button type="button" class="prov ${p.id === state.provider ? 'on' : ''}" data-prov="${esc(p.id)}" data-prefill="${esc(JSON.stringify(prefill))}">
-        <div class="row"><b>${esc(p.name)}</b><span class="tag">${esc(p.tag)}</span></div>
-        <small>${esc(p.desc)}</small>
-        <span class="mode ${p.embeddable === true ? '' : 'blocked'}">${p.embeddable === true ? 'Opens in-app' : (p.needs_key ? 'In-app · provider key needed' : 'In-app · manual payout')}</span>
-      </button>`;
-    }).join('');
-    $$('#providers [data-prov]').forEach((b) => {
-      b.onclick = () => {
-        state.provider = b.dataset.prov;
-        paintProviders();
-        $('#proceed').textContent = `Proceed with ${state.providers.find((p) => p.id === state.provider).name}`;
+  /* ------------------------------------------------ provider picker (dropdown)
+     A single-select list rendered as checkboxes: exactly one row is checked and
+     choosing another unchecks it. The closed control always shows the chosen
+     provider, and the summary under it repeats provider + amount + asset. */
+  let pickOpen = false;
+  let pickIndex = 0;
+
+  function selectedProvider() {
+    return state.providers.find((p) => p.id === state.provider)
+      || state.providers[0]
+      || { id: 'transak', name: 'Transak', desc: 'Cards and bank transfer in 150+ countries.' };
+  }
+
+  function paintPicker() {
+    const sel = selectedProvider();
+    if (state.provider !== sel.id) state.provider = sel.id;
+    $('#pickName').textContent = sel.name;
+    $('#pickDesc').textContent = sel.desc || '';
+
+    const rows = state.providers.length ? state.providers : [{ id: 'transak', name: 'Transak', desc: 'Loading…' }];
+    $('#pickList').innerHTML = rows.map((p, i) => `
+      <button type="button" class="pick-opt" role="option" id="pick-${esc(p.id)}"
+        aria-checked="${p.id === state.provider ? 'true' : 'false'}" data-prov="${esc(p.id)}" data-i="${i}" tabindex="${p.id === state.provider ? '0' : '-1'}">
+        <span class="box" aria-hidden="true">${p.id === state.provider ? '✓' : ''}</span>
+        <span class="lbl"><b>${esc(p.name)}</b><small>${esc(p.desc || '')}</small></span>
+        ${p.tag ? `<span class="tagm">${esc(p.tag)}</span>` : ''}
+      </button>`).join('');
+
+    $('.pick-list').classList.toggle('hide', !pickOpen);
+    $('#pickBtn').setAttribute('aria-expanded', pickOpen ? 'true' : 'false');
+
+    const a = selectedProvider();
+    const amt = Number($('#amount').value.replace(',', '.')) || state.amount;
+    const label = `${SYMBOL[state.currency] || ''} ${money(amt, amt % 1 ? 2 : 0)}`.trim();
+    $('#pickSum').innerHTML = `Selected: <b>${esc(a.name)}</b> · ${esc(label)} ${esc(state.currency)} → <b>${esc(state.asset)}</b> · ${esc(state.asset === 'BTC' ? 'Bitcoin on-chain' : 'TRC-20 · TRON')}`;
+    $('#proceed').textContent = `Proceed with ${a.name}`;
+
+    $$('#pickList .pick-opt').forEach((el) => {
+      el.onclick = () => chooseProvider(el.dataset.prov);
+      el.onkeydown = (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const opts = $$('#pickList .pick-opt');
+          const next = Math.max(0, Math.min(opts.length - 1, Number(el.dataset.i) + (e.key === 'ArrowDown' ? 1 : -1)));
+          opts.forEach((o, i) => o.setAttribute('tabindex', i === next ? '0' : '-1'));
+          opts[next].focus();
+        }
       };
     });
-    const sel = state.providers.find((p) => p.id === state.provider);
-    if (sel) $('#proceed').textContent = `Proceed with ${sel.name}`;
   }
+
+  function chooseProvider(id) {
+    state.provider = id;           /* single selection: everything else clears */
+    pickOpen = false;
+    paintPicker();
+    $('#pickBtn').focus();
+  }
+
+  function openPicker(open) {
+    pickOpen = typeof open === 'boolean' ? open : !pickOpen;
+    paintPicker();
+    if (pickOpen) {
+      const cur = $('#pickList .pick-opt[aria-checked="true"]') || $('#pickList .pick-opt');
+      if (cur) cur.focus();
+    }
+  }
+
+  $('#pickBtn').onclick = () => openPicker();
+  $('#pickBtn').onkeydown = (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openPicker(true);
+    }
+  };
+  $('#pickList').onkeydown = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); pickOpen = false; paintPicker(); $('#pickBtn').focus(); }
+  };
+  document.addEventListener('click', (e) => {
+    if (!pickOpen) return;
+    if (e.target.closest('#picker')) return;
+    pickOpen = false;
+    paintPicker();
+  });
 
   async function loadProviders() {
     const q = `asset=${encodeURIComponent(state.asset)}&amount=${encodeURIComponent(state.amount)}&currency=${encodeURIComponent(state.currency)}`;
     const { body } = await api('/api/deposits/pix/providers?' + q);
-    state.providers = body.providers || [];
-    paintProviders();
+    const list = body.providers || [];
+    state.providers = list;
+    /* Transak is the default; keep whatever the user picked if it still exists. */
+    if (!state.providers.some((p) => p.id === state.provider)) {
+      state.provider = (body.default_provider && state.providers.some((p) => p.id === body.default_provider))
+        ? body.default_provider
+        : (state.providers[0] ? state.providers[0].id : 'transax'.replace('x', 'k'));
+    }
+    paintPicker();
   }
 
   async function loadHistory() {
@@ -368,13 +480,6 @@
       <p class="fine">Last resort only — that button is a deliberate click by you, not an automatic redirect.</p>`;
   }
 
-  const PROVIDER_KEY = {
-    guardarian: 'GUARDARIAN_WIDGET_TOKEN',
-    moonpay: 'MOONPAY_API_KEY',
-    mercuryo: 'MERCURYO_WIDGET_ID',
-    ramp: 'RAMP_HOST_KEY',
-    switchere: 'Switchere hosted checkout',
-  };
 
   async function openProviderModal(dep, provider) {
     const prefix = SYMBOL[dep.fiat_currency] || '';
@@ -510,15 +615,43 @@
     }
   });
 
-  $('#currency').innerHTML = FIATS.map((c) => `<option value="${c}" ${c === 'USD' ? 'selected' : ''}>${c} ${SYMBOL[c] || ''}</option>`).join('');
-  $('#currency').onchange = () => { state.currency = $('#currency').value; loadProviders(); };
-  $('#amount').oninput = () => { state.amount = Number($('#amount').value.replace(',', '.')) || 0; };
+  function paintCurrencies() {
+    const list = (state.currencies && state.currencies.length ? state.currencies : FIATS);
+    $('#currency').innerHTML = list.map((c) => `<option value="${c}" ${c === state.currency ? 'selected' : ''}>${c} ${SYMBOL[c] || ''}</option>`).join('');
+    $('#currency').value = state.currency;
+  }
+
+  function paintPreselect() {
+    const box = $('#preselect');
+    if (!box) return;
+    if (state.currencySource !== 'account_country' && state.currencySource !== 'visitor_location') { box.classList.add('hide'); return; }
+    const where = state.country
+      ? (COUNTRY_LABEL[String(state.country).toUpperCase()] || state.country)
+      : 'your location';
+    box.classList.remove('hide');
+    box.innerHTML = `<span>💡</span><span><b>${esc(state.currency)}</b> was pre-selected from ${esc(state.currencySource === 'account_country' ? 'the country on your account' : 'your location')}${state.country ? ' (' + esc(where) + ')' : ''}. You can change it any time. <button type="button" data-change-cur>Change currency</button></span>`;
+    const b = box.querySelector('[data-change-cur]');
+    if (b) b.onclick = () => { $('#currency').focus(); $('#currency').click(); };
+  }
+
+  $('#currency').onchange = () => {
+    state.currency = $('#currency').value;
+    state.currencySource = 'manual';   /* the user overrode the pre-selection */
+    paintPreselect();
+    paintPicker();
+    loadProviders();
+  };
+  $('#amount').oninput = () => {
+    state.amount = Number($('#amount').value.replace(',', '.')) || 0;
+    paintPicker();
+  };
   $('#amount').onblur = () => loadProviders();
   $$('#quick [data-quick]').forEach((b) => {
     b.onclick = () => {
       $('#amount').value = b.dataset.quick;
       state.amount = Number(b.dataset.quick);
       $$('#quick [data-quick]').forEach((x) => x.classList.toggle('on', x === b));
+      paintPicker();
       loadProviders();
     };
   });
@@ -527,11 +660,26 @@
     const me = await api('/api/me');
     if (!me.body || !me.body.user) { $('#gate').classList.remove('hide'); return; }
     $('#app').classList.remove('hide');
+
+    /* Currency default comes from the account's registered country, not from a
+       fixed Brazil default. The server owns the mapping; the page only renders
+       what it returns, and the user can always pick another currency. */
+    const ctx = await api('/api/pix/fund-context');
+    if (ctx.body && ctx.body.ok) {
+      state.country = ctx.body.country || null;
+      state.currency = ctx.body.currency || 'USD';
+      state.currencySource = ctx.body.source || 'default';
+      state.currencies = ctx.body.currencies || FIATS;
+      if (!state.providers.length && ctx.body.provider) state.provider = ctx.body.provider;
+    }
     const cfg = await api('/api/pix/config');
     state.assets = (cfg.body && cfg.body.assets) || [];
     if (!state.assets.length) state.assets = [{ ticker: 'USDT', network: 'TRON', kind: 'trc20', address: '' }];
+    paintCurrencies();
+    paintPreselect();
     paintAssets();
     paintAddress();
+    paintPicker();
     await loadProviders();
     loadHistory();
   })();
