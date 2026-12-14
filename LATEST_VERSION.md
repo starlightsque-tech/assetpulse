@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1548` |
-| Published at | `2026-12-14 15:50 UTC` |
+| Version | `2026.12.14-1634` |
+| Published at | `2026-12-14 16:36 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `538d9d2` (PIX direct deposit; Privy removed from the live site — see ARCHITECTURE.md and PIX-DEPOSIT.md) |
