@@ -1251,6 +1251,19 @@ export default {
       h.set('cache-control', 'no-store');
       return new Response(shell.body, { status: shell.status, headers: h });
     }
+    /* ---- removed embedded-wallet surfaces --------------------------------
+       The files are gone from the build, but Cloudflare still had the old
+       /admin/privy page and the 5.7 MB wallet bundle in its 7-day edge cache.
+       Answer those exact paths at the edge (no-store) so a stale cache entry or
+       an old installed PWA can never load them again. */
+    if (url.pathname === '/admin/privy' || url.pathname === '/admin/privy.html'
+      || url.pathname === '/assets/privy-app.js' || url.pathname === '/assets/privy-admin.js'
+      || url.pathname === '/assets/privy.css' || url.pathname.startsWith('/assets/privy-')) {
+      return new Response('Gone — this page was removed from AssetPulse.', {
+        status: 410,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
     if (env && env.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
   },
