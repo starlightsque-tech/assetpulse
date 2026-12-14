@@ -161,7 +161,7 @@
         <label>3 · Pay to this AssetPulse address</label>
         <div class="addr">
           <span id="addrLabel">USDT · TRC-20</span>
-          <code id="wallet">—</code>
+          <code id="wallet">TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs</code>
           <button class="copy" type="button" data-copy>Copy</button>
         </div>
         <p class="fine" id="addrHint">No provider can prefill a payout address without a partner account, so paste this address at the payout step of the provider's checkout. Send only on the network shown.</p>
@@ -170,6 +170,7 @@
       <div style="margin-top:14px">
         <label>4 · Choose where to buy</label>
         <div class="providers" id="providers"></div>
+        <p class="fine" id="providersList">Supported platforms: Guardarian · Switchere · Ramp Network · MoonPay · Mercuryo.</p>
         <p class="fine">Every provider opens in an in-app popup. When a provider refuses to be framed (X-Frame-Options / CSP) the popup switches to the manual-payout panel — showing the amount, network and address — instead of sending you to another site.</p>
       </div>
 
@@ -252,7 +253,8 @@
     if (!state.providers.length) { $('#providers').innerHTML = '<p class="fine">Loading providers…</p>'; return; }
     $('#providers').innerHTML = state.providers.map((p) => {
       const embedded = p.embeddable === true;
-      return `<button type="button" class="prov ${p.id === state.provider ? 'on' : ''}" data-prov="${esc(p.id)}">
+      const prefill = p.prefill || {};
+      return `<button type="button" class="prov ${p.id === state.provider ? 'on' : ''}" data-prov="${esc(p.id)}" data-prefill="${esc(JSON.stringify(prefill))}">
         <div class="row"><b>${esc(p.name)}</b><span class="tag">${esc(p.tag)}</span></div>
         <small>${esc(p.desc)}</small>
         <span class="mode ${p.embeddable === true ? '' : 'blocked'}">${p.embeddable === true ? 'Opens in-app' : (p.needs_key ? 'In-app · provider key needed' : 'In-app · manual payout')}</span>
