@@ -112,3 +112,11 @@ select.pv-input { appearance: none; background-image: linear-gradient(45deg, tra
 .pv-status { border-radius: 999px; padding: 3px 8px; font-size: 9.5px; text-transform: uppercase; letter-spacing: .04em; background: rgba(240,180,41,.12); color: #f0cf6a; }
 .pv-status.sent, .pv-status.approved { background: rgba(16,185,129,.12); color: #7fe2b7; }
 .pv-status.declined { background: rgba(239,68,68,.12); color: #ff9d9d; }
+
+/* Deposit status trail: Pending → Waiting admin approval → Approved */
+.pv-trail { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
+.pv-trail-step { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; letter-spacing: .03em; text-transform: uppercase; color: #6f747e; border: 1px solid rgba(255,255,255,.1); border-radius: 999px; padding: 5px 10px; background: #0a0c10; }
+.pv-trail-step i { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: rgba(255,255,255,.08); font-size: 9px; font-style: normal; color: #9aa0aa; }
+.pv-trail-step.is-on { color: var(--pv-gold-soft); border-color: rgba(212,175,55,.45); background: rgba(212,175,55,.08); }
+.pv-trail-step.is-on i { background: var(--pv-gold); color: #0b0c0f; font-weight: 800; }
+.pv-trail-step.is-pending { color: #f0cf6a; border-style: dashed; }

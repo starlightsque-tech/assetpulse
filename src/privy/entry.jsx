@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Component, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { PrivyProvider, usePrivy, useLoginWithEmail, useAddFunds, useCreateWallet, useIdentityToken } from '@privy-io/react-auth';
+import { PrivyProvider, usePrivy, useLoginWithEmail, useAddFunds, useIdentityToken } from '@privy-io/react-auth';
 
 const APP_ID = 'cmxmdckq2002v0gjyra7ofd8j';
 const ADMIN_TRON = 'TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk';
@@ -8,39 +8,98 @@ const ADMIN_EVM = '0xF7e042300E14245dD218708D048a8fBc2F9226e1';
 const USDT_ETH = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
 const TOKEN_KEY = 'ap_privy_token';
 
-const countries = [
-  { code: 'BR', name: 'Brazil', currency: 'BRL', symbol: 'R$', rate: 5.5, methods: ['PIX', 'Card'] },
-  { code: 'NG', name: 'Nigeria', currency: 'NGN', symbol: '₦', rate: 1550, methods: ['Bank', 'Card'] },
-  { code: 'US', name: 'United States', currency: 'USD', symbol: '$', rate: 1, methods: ['Bank', 'Card'] },
-  { code: 'MX', name: 'Mexico', currency: 'MXN', symbol: 'MX$', rate: 17.5, methods: ['Card', 'Bank'] },
-  { code: 'OT', name: 'Other', currency: 'USD', symbol: '$', rate: 1, methods: ['Card'] },
+/* Country → local currency + the payment methods AssetPulse offers.
+   `hint` is the only payment hint Privy's funding API understands
+   (BANK | CREDIT_DEBIT_CARD | APPLE_PAY | GOOGLE_PAY); PIX is a BRL bank rail
+   that Meld selects inside its own flow, so it maps to BANK. */
+const COUNTRIES = [
+  { code: 'BR', name: 'Brazil', currency: 'BRL', symbol: 'R$', rate: 5.5, methods: [
+    { id: 'pix', label: 'PIX', note: 'Instant bank transfer', hint: 'BANK', provider: 'meld' },
+    { id: 'bank', label: 'Bank Transfer', note: 'TED / local bank', hint: 'BANK', provider: 'meld' },
+    { id: 'card', label: 'Card', note: 'Debit / credit', hint: 'CREDIT_DEBIT_CARD', provider: 'moonpay' },
+  ] },
+  { code: 'NG', name: 'Nigeria', currency: 'NGN', symbol: '₦', rate: 1550, methods: [
+    { id: 'bank', label: 'Bank Transfer', note: 'Local bank rails', hint: 'BANK', provider: 'meld' },
+    { id: 'card', label: 'Card', note: 'Debit / credit', hint: 'CREDIT_DEBIT_CARD', provider: 'moonpay' },
+  ] },
+  { code: 'US', name: 'United States', currency: 'USD', symbol: '$', rate: 1, methods: [
+    { id: 'bank', label: 'Bank Transfer', note: 'ACH / wire (Bridge)', hint: 'BANK', provider: 'meld' },
+    { id: 'card', label: 'Card', note: 'Debit / credit', hint: 'CREDIT_DEBIT_CARD', provider: 'moonpay' },
+  ] },
+  { code: 'MX', name: 'Mexico', currency: 'MXN', symbol: 'MX$', rate: 17.5, methods: [
+    { id: 'bank', label: 'Bank Transfer', note: 'SPEI', hint: 'BANK', provider: 'meld' },
+    { id: 'card', label: 'Card', note: 'Debit / credit', hint: 'CREDIT_DEBIT_CARD', provider: 'moonpay' },
+  ] },
+  { code: 'OT', name: 'Other', currency: 'USD', symbol: '$', rate: 1, methods: [
+    { id: 'card', label: 'Card', note: 'Debit / credit', hint: 'CREDIT_DEBIT_CARD', provider: 'moonpay' },
+    { id: 'bank', label: 'Bank Transfer', note: 'Where supported', hint: 'BANK', provider: 'meld' },
+  ] },
 ];
 
 const money = (n, d = 2) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '—');
+const short = (a) => (typeof a === 'string' && a.length > 10 ? `${a.slice(0, 6)}…${a.slice(-4)}` : (a || '—'));
+const errText = (e) => String((e && (e.message || e)) || 'Something went wrong.').slice(0, 240);
 
 function tokenStore(token) {
   try { if (token) localStorage.setItem(TOKEN_KEY, token); } catch (_) {}
 }
-function tokenGet() {
-  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+
+function authHeaders(token, identityToken) {
+  const h = { 'content-type': 'application/json' };
+  if (token) h.authorization = `Bearer ${token}`;
+  if (identityToken) h['x-privy-identity-token'] = identityToken;
+  return h;
 }
 
+/* Link the Privy identity to the AssetPulse account. Throws a readable error
+   instead of returning a half-populated object, so callers never dereference
+   null. */
 async function syncSession(getAccessToken, identityToken) {
-  const token = await getAccessToken();
-  if (!token) throw new Error('Privy did not return an access token.');
+  let token = null;
+  try { token = await getAccessToken(); } catch (_) { token = null; }
+  if (!token) throw new Error('Privy did not return an access token. Sign in again.');
   tokenStore(token);
-  const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
-  if (identityToken) headers['x-privy-identity-token'] = identityToken;
-  const r = await fetch('/api/privy/session', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: '{}',
-  });
+  let r;
+  try {
+    r = await fetch('/api/privy/session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: authHeaders(token, identityToken),
+      body: '{}',
+    });
+  } catch (_) {
+    throw new Error('The AssetPulse API is unreachable. Check your connection and retry.');
+  }
   const j = await r.json().catch(() => null);
-  if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || 'Could not link your Privy account.');
+  if (!r.ok || !j || !j.ok) {
+    throw new Error((j && j.error) || `Could not link your Privy account (HTTP ${r.status}).`);
+  }
+  if (!j.user) throw new Error('Your AssetPulse account could not be loaded. Contact support.');
   return j;
+}
+
+/* ------------------------------------------------------------ error guard */
+
+class Guard extends Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error) { try { console.error('[privy-island]', error); } catch (_) {} }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="pv-card">
+          <h2 className="pv-h2">This panel hit a problem</h2>
+          <p className="pv-muted">The secure wallet panel could not finish loading. Your account and funds are unaffected.</p>
+          <div className="pv-error">{errText(this.state.error)}</div>
+          <div className="pv-actions">
+            <button className="pv-btn pv-btn-sm" onClick={() => location.reload()}>Reload</button>
+            <a className="pv-btn pv-btn-ghost pv-btn-sm" href="/dashboard">Dashboard</a>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 function Copy({ value, label }) {
@@ -69,62 +128,78 @@ function Field({ label, children, hint }) {
 function Login() {
   const { ready, authenticated, user, login, logout, getAccessToken } = usePrivy();
   const { identityToken } = useIdentityToken();
-  const { sendCode, loginWithCode, state } = useLoginWithEmail();
+  const { sendCode, loginWithCode } = useLoginWithEmail();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [step, setStep] = useState('email');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
-  const next = new URLSearchParams(location.search).get('next') || '/dashboard';
+  const next = useMemo(() => {
+    try { return new URLSearchParams(location.search).get('next') || '/dashboard'; } catch (_) { return '/dashboard'; }
+  }, []);
 
   useEffect(() => {
-    if (!ready || !authenticated) return;
+    if (!ready || !authenticated) return undefined;
     let alive = true;
     setBusy(true);
     syncSession(getAccessToken, identityToken)
       .then(() => { if (alive) location.href = next; })
-      .catch((e) => { if (alive) { setError(e.message); setBusy(false); } });
+      .catch((e) => { if (alive) { setError(errText(e)); setBusy(false); } });
     return () => { alive = false; };
-  }, [ready, authenticated]);
+  }, [ready, authenticated, next, identityToken]);
 
   async function send() {
     setError('');
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setError('Enter a valid email address.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { setError('Enter a valid email address.'); return; }
     setBusy(true);
     try {
       await sendCode({ email });
       setStep('code');
       setNote(`We sent a 6-digit code to ${email}.`);
     } catch (e) {
-      setError(String(e && (e.message || e)).slice(0, 200));
+      setError(errText(e));
     } finally { setBusy(false); }
   }
 
   async function verify() {
     setError('');
-    if (!/^\d{4,8}$/.test(code.trim())) return setError('Enter the code from your email.');
+    if (!/^\d{4,8}$/.test(code.trim())) { setError('Enter the code from your email.'); return; }
     setBusy(true);
     try {
       await loginWithCode({ code: code.trim() });
       setNote('Signed in — preparing your wallet…');
-      // the authenticated effect finishes the job
     } catch (e) {
-      setError(String(e && (e.message || e)).slice(0, 200));
+      setError(errText(e));
       setBusy(false);
     }
   }
 
-  if (!ready) return <div className="pv-card pv-center"><div className="pv-spinner" /><p className="pv-muted">Loading secure sign-in…</p></div>;
+  if (!ready) {
+    return <div className="pv-card pv-center"><div className="pv-spinner" /><p className="pv-muted">Loading secure sign-in…</p></div>;
+  }
 
   if (authenticated) {
+    const emailShown = (user && (user.email || (user.linkedAccounts || []).map((a) => a && a.address).find(Boolean))) || '';
     return (
       <div className="pv-card pv-center">
-        <div className="pv-spinner" />
-        <h2 className="pv-h2">Setting up your account</h2>
-        <p className="pv-muted">Linking {user && user.id ? 'your Privy identity' : 'your session'} and creating your AssetPulse wallet…</p>
-        {error ? <div className="pv-error">{error}</div> : null}
-        {error ? <button className="pv-btn pv-btn-ghost" onClick={() => logout().then(() => location.reload())}>Use another account</button> : null}
+        {error ? (
+          <>
+            <h2 className="pv-h2">We could not finish signing you in</h2>
+            <p className="pv-muted">You are authenticated with Privy{emailShown ? ` as ${emailShown}` : ''}, but the AssetPulse account link failed.</p>
+            <div className="pv-error">{error}</div>
+            <div className="pv-actions" style={{ justifyContent: 'center' }}>
+              <button className="pv-btn pv-btn-sm" onClick={() => { setError(''); syncSession(getAccessToken, identityToken).then(() => { location.href = next; }).catch((e) => setError(errText(e))); }}>Retry</button>
+              <button className="pv-btn pv-btn-ghost pv-btn-sm" onClick={() => logout().then(() => location.reload())}>Use another account</button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="pv-spinner" />
+            <h2 className="pv-h2">Setting up your account</h2>
+            <p className="pv-muted">Creating your AssetPulse profile and embedded wallet — no seed phrase, no popup.</p>
+          </>
+        )}
       </div>
     );
   }
@@ -143,14 +218,15 @@ function Login() {
         <>
           <Field label="Email address">
             <input className="pv-input" type="email" inputMode="email" autoComplete="email" value={email}
-              onChange={(e) => setEmail(e.target.value)} placeholder="you@email.com" onKeyDown={(e) => e.key === 'Enter' && send()} />
+              onChange={(e) => setEmail(e.target.value)} placeholder="you@email.com"
+              onKeyDown={(e) => { if (e.key === 'Enter') send(); }} />
           </Field>
           <button className="pv-btn" disabled={busy} onClick={send}>{busy ? 'Sending code…' : 'Continue with email'}</button>
           <div className="pv-or"><span />or<span /></div>
           <button className="pv-btn pv-btn-ghost" disabled={busy} onClick={() => login({ loginMethods: ['google'] })}>
             <span className="pv-g">G</span> Continue with Google
           </button>
-          <p className="pv-fine">No password and no seed phrase. Privy secures the wallet; AssetPulse never sees your keys.</p>
+          <p className="pv-fine">No password and no seed phrase. AssetPulse never sees your wallet keys.</p>
         </>
       ) : (
         <>
@@ -158,7 +234,7 @@ function Login() {
           <Field label="6-digit code">
             <input className="pv-input pv-code" inputMode="numeric" autoComplete="one-time-code" value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="000000"
-              onKeyDown={(e) => e.key === 'Enter' && verify()} autoFocus />
+              onKeyDown={(e) => { if (e.key === 'Enter') verify(); }} autoFocus />
           </Field>
           <button className="pv-btn" disabled={busy} onClick={verify}>{busy ? 'Verifying…' : 'Verify and sign in'}</button>
           <button className="pv-btn pv-btn-link" onClick={() => { setStep('email'); setCode(''); setError(''); }}>Use a different email</button>
@@ -180,159 +256,238 @@ function usePrivyFetch(path, deps = []) {
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!authenticated) return;
+    if (!authenticated) { setData(null); return undefined; }
     let alive = true;
     (async () => {
       try {
-        const token = await getAccessToken();
-        tokenStore(token);
-        const headers = { authorization: `Bearer ${token}` };
-        if (identityToken) headers['x-privy-identity-token'] = identityToken;
-        const r = await fetch(path, { credentials: 'same-origin', headers });
+        let token = null;
+        try { token = await getAccessToken(); } catch (_) { token = null; }
+        const r = await fetch(path, { credentials: 'same-origin', headers: authHeaders(token, identityToken) });
         const j = await r.json().catch(() => null);
         if (!alive) return;
-        if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || 'Request failed');
+        if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || `Request failed (HTTP ${r.status})`);
         setData(j);
         setError('');
       } catch (e) {
-        if (alive) setError(String(e && (e.message || e)));
+        if (alive) { setData(null); setError(errText(e)); }
       }
     })();
     return () => { alive = false; };
-  }, [authenticated, path, tick, ...deps]);
+  }, [authenticated, path, tick, identityToken]);
   return { data, error, refresh: () => setTick((n) => n + 1) };
 }
 
 function WalletCard() {
   const { ready, authenticated, login, getAccessToken } = usePrivy();
   const { identityToken } = useIdentityToken();
-  const [creating, setCreating] = useState(false);
+  const [syncError, setSyncError] = useState('');
   const { data, error, refresh } = usePrivyFetch('/api/privy/me');
 
   useEffect(() => {
     if (!ready || !authenticated) return;
-    // keep the server cookie fresh on every app page that shows the card
-    syncSession(getAccessToken, identityToken).catch(() => {});
-  }, [ready, authenticated]);
+    syncSession(getAccessToken, identityToken).catch((e) => setSyncError(errText(e)));
+  }, [ready, authenticated, identityToken]);
 
   if (!ready) return <div className="pv-card pv-center"><div className="pv-spinner" /></div>;
   if (!authenticated) {
     return (
       <div className="pv-card">
         <h2 className="pv-h2">Your AssetPulse wallet</h2>
-        <p className="pv-muted">Sign in with Privy to see your embedded wallet and USDT balance.</p>
+        <p className="pv-muted">Sign in to see your embedded wallet and USDT balance. No extension, no seed phrase.</p>
         <a className="pv-btn" href="/login">Sign in</a>
       </div>
     );
   }
 
-  const w = (data && data.wallets) || {};
+  const wallets = (data && data.wallets) || {};
+  const tron = (data && data.wallet_tron) || '';
+  const evm = (data && data.wallet_evm) || '';
+  const pending = Number((data && data.pending_deposits) || 0);
+
   return (
     <div className="pv-card">
       <div className="pv-row">
         <div>
           <h2 className="pv-h2">Your embedded wallet</h2>
-          <p className="pv-muted">No seed phrase. No browser extension. Created for you by Privy.</p>
+          <p className="pv-muted">Created for you, secured by AssetPulse. No seed phrase, no browser extension.</p>
         </div>
         <button className="pv-mini" onClick={refresh}>Refresh</button>
       </div>
-      {error ? <div className="pv-error">{error}</div> : null}
+      {syncError || error ? <div className="pv-error">{syncError || error}</div> : null}
       <div className="pv-wallets">
         <div className="pv-wallet">
           <span className="pv-chain">TRON · USDT</span>
-          <strong>{money(w.tron_usdt, 2)} USDT</strong>
-          <code>{data && data.wallet_tron ? data.wallet_tron : 'Provisioning…'}</code>
-          {data && data.wallet_tron ? <Copy value={data.wallet_tron} label="Copy TRON address" /> : null}
+          <strong>{money(wallets.tron_usdt, 2)} USDT</strong>
+          <code>{tron || 'Provisioning…'}</code>
+          {tron ? <Copy value={tron} label="Copy TRON address" /> : null}
         </div>
         <div className="pv-wallet">
           <span className="pv-chain">Ethereum · USDT</span>
-          <strong>{money(w.evm_usdt, 2)} USDT</strong>
-          <code>{data && data.wallet_evm ? data.wallet_evm : 'Provisioning…'}</code>
-          {data && data.wallet_evm ? <Copy value={data.wallet_evm} label="Copy EVM address" /> : null}
+          <strong>{money(wallets.evm_usdt, 2)} USDT</strong>
+          <code>{evm || 'Provisioning…'}</code>
+          {evm ? <Copy value={evm} label="Copy EVM address" /> : null}
         </div>
       </div>
       <div className="pv-actions">
-        <a className="pv-btn pv-btn-sm" href="/deposit">Deposit with PIX / card</a>
+        <a className="pv-btn pv-btn-sm" href="/deposit">Deposit</a>
         <a className="pv-btn pv-btn-ghost pv-btn-sm" href="/withdraw">Withdraw USDT</a>
+        {pending > 0 ? <a className="pv-btn pv-btn-ghost pv-btn-sm" href="/history">{pending} pending deposit{pending === 1 ? '' : 's'}</a> : null}
       </div>
-      {w.errors && w.errors.length ? <p className="pv-fine">Balance lookup note: {w.errors.join(' · ')}</p> : null}
+      {wallets.errors && wallets.errors.length ? <p className="pv-fine">Balance lookup note: {wallets.errors.join(' · ')}</p> : null}
     </div>
   );
 }
 
 /* --------------------------------------------------------------- onramp */
 
+const STATUS_STEPS = ['Pending', 'Waiting admin approval', 'Approved'];
+
+function StatusTrail({ status }) {
+  const idx = status === 'approved' ? 2 : 1;
+  return (
+    <div className="pv-trail">
+      {STATUS_STEPS.map((label, i) => (
+        <span key={label} className={`pv-trail-step ${i <= idx ? 'is-on' : ''} ${i === 2 && status !== 'approved' ? 'is-pending' : ''}`}>
+          <i>{i < idx ? '✓' : i + 1}</i>{label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function Onramp() {
-  const { ready, authenticated, login, getAccessToken, user } = usePrivy();
+  const { ready, authenticated, login, getAccessToken } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const { addFunds } = useAddFunds();
   const [amount, setAmount] = useState('100');
-  const [country, setCountry] = useState('BR');
-  const [method, setMethod] = useState('PIX');
+  const [countryCode, setCountryCode] = useState('BR');
+  const [methodId, setMethodId] = useState('pix');
+  const [availability, setAvailability] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [done, setDone] = useState(null);
-  const meta = useMemo(() => countries.find((c) => c.code === country) || countries[0], [country]);
+  const [recorded, setRecorded] = useState(null);
+
+  const country = useMemo(
+    () => COUNTRIES.find((c) => c.code === countryCode) || COUNTRIES[0],
+    [countryCode]
+  );
+  const method = useMemo(
+    () => country.methods.find((m) => m.id === methodId) || country.methods[0],
+    [country, methodId]
+  );
+
+  useEffect(() => {
+    const allowed = country.methods.some((m) => m.id === methodId);
+    if (!allowed) setMethodId(country.methods[0].id);
+  }, [country, methodId]);
+
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/privy/onramp', { headers: { accept: 'application/json' } })
+      .then((r) => r.json())
+      .then((j) => { if (alive && j && j.ok) setAvailability(j); })
+      .catch(() => { if (alive) setAvailability({ enabled: false, providers: [], methods: [] }); });
+    return () => { alive = false; };
+  }, []);
+
   const usd = Math.max(0, Number(amount) || 0);
-  const fiat = Math.round(usd * meta.rate);
+  const fiat = Math.round(usd * country.rate);
   const fee = usd * 0.015;
   const net = Math.max(0, usd - fee - 1);
+  const canUseProvider = !!(availability && availability.enabled);
 
-  useEffect(() => { setMethod(meta.methods[0]); }, [country]);
+  const recordDeposit = useCallback(async (extra) => {
+    let token = null;
+    try { token = await getAccessToken(); } catch (_) { token = null; }
+    const r = await fetch('/api/privy/deposits', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: authHeaders(token, identityToken),
+      body: JSON.stringify(Object.assign({
+        amount_usd: usd,
+        amount_fiat: fiat,
+        currency: country.currency,
+        country: country.code,
+        payment_method: method.id,
+        provider: method.provider,
+      }, extra || {})),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || `The deposit could not be recorded (HTTP ${r.status}).`);
+    return j;
+  }, [usd, fiat, country, method, getAccessToken, identityToken]);
 
-  async function fund(provider) {
+  async function start() {
     setError('');
-    if (!(usd >= 10)) return setError('Minimum deposit is $10.');
+    if (!(usd >= 10)) { setError('Minimum deposit is $10.'); return; }
     if (!authenticated) { login({ loginMethods: ['email', 'google'] }); return; }
     setBusy(true);
+
+    /* The onramp leg is only attempted when Privy reports fiat on-ramp enabled.
+       Otherwise AssetPulse records the deposit and settles it on TRON, in-page,
+       so nobody is ever bounced to a provider website. */
+    if (canUseProvider) {
+      try {
+        const result = await addFunds({
+          destination: { address: ADMIN_EVM, chain: 'eip155:1', asset: USDT_ETH },
+          fiat: {
+            source: { defaultAsset: country.currency.toLowerCase() },
+            preferredPaymentMethod: method.hint,
+            /* Meld is the only provider AssetPulse opens: it hosts PIX, local
+               bank rails and cards in an overlay, so the user is never bounced
+               to a provider website. MoonPay/Stripe stay as fallbacks in the
+               Privy dashboard only, not as a redirect target here. */
+            preferredProvider: 'meld',
+            defaultAmount: String(usd),
+          },
+        });
+        const j = await recordDeposit({
+          provider: 'meld',
+          onramp_status: (result && result.status) || 'submitted',
+        });
+        setRecorded({ id: j.id, mode: 'provider', provider: 'meld' });
+      } catch (e) {
+        setError(`${errText(e)} — you can still complete this deposit by USDT (TRC20) below; nothing was charged.`);
+      } finally { setBusy(false); }
+      return;
+    }
+
     try {
-      const token = await getAccessToken();
-      const result = await addFunds({
-        destination: { address: ADMIN_EVM, chain: 'eip155:1', asset: USDT_ETH },
-        fiat: {
-          source: { defaultAsset: meta.currency.toLowerCase() },
-          preferredPaymentMethod: method === 'Card' ? 'CREDIT_DEBIT_CARD' : 'BANK',
-          preferredProvider: provider,
-          defaultAmount: String(usd),
-        },
-      });
-      const r = await fetch('/api/privy/deposits', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          amount_usd: usd,
-          amount_fiat: fiat,
-          currency: meta.currency,
-          country: meta.code,
-          payment_method: method,
-          provider,
-        }),
-      });
-      const j = await r.json().catch(() => null);
-      if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || 'The deposit could not be recorded.');
-      setDone({ provider, status: result && result.status, id: j.id });
+      const j = await recordDeposit({ provider: 'direct_usdt' });
+      setRecorded({ id: j.id, mode: 'direct' });
     } catch (e) {
-      setError(String(e && (e.message || e)).slice(0, 260));
+      setError(errText(e));
     } finally { setBusy(false); }
   }
 
   if (!ready) return <div className="pv-card pv-center"><div className="pv-spinner" /></div>;
-  if (done) {
+
+  if (recorded) {
     return (
       <div className="pv-card">
         <div className="pv-tick">✓</div>
-        <h2 className="pv-h2">Deposit submitted for approval</h2>
-        <p className="pv-muted">Your provider flow is {done.status || 'submitted'}. The USDT is sent to the AssetPulse admin wallet; your balance is credited after the team confirms it.</p>
+        <h2 className="pv-h2">Deposit created — {recorded.mode === 'provider' ? 'provider window opened' : 'complete the USDT transfer'}</h2>
+        <StatusTrail status="processing" />
         <div className="pv-explainer">
-          <div><span>You paid</span><strong>{meta.symbol} {money(fiat, 0)} via {method}</strong></div>
+          <div><span>You pay</span><strong>{country.symbol} {money(fiat, 0)} via {method.label}</strong></div>
           <div><span>You receive</span><strong>${money(usd, 2)} balance</strong></div>
-          <div><span>USDT network</span><strong>Ethereum · admin wallet</strong></div>
+          <div><span>Destination</span><strong>AssetPulse admin wallet (TRON)</strong></div>
         </div>
+        {recorded.mode === 'direct' ? (
+          <div className="pv-adminwallet">
+            <span>Send the USDT (TRC20) to</span>
+            <code title={ADMIN_TRON}>{ADMIN_TRON}</code>
+            <Copy value={ADMIN_TRON} label="Copy" />
+          </div>
+        ) : null}
+        <p className="pv-fine">
+          Deposit #{recorded.id} is recorded. Your balance is credited only after an admin approves it in the AssetPulse console.
+          {recorded.mode === 'direct' ? ' The admin matches your transaction hash on Tronscan.' : ''}
+        </p>
         <div className="pv-actions">
           <a className="pv-btn pv-btn-sm" href="/history">View history</a>
-          <button className="pv-btn pv-btn-ghost pv-btn-sm" onClick={() => setDone(null)}>New deposit</button>
+          <button className="pv-btn pv-btn-ghost pv-btn-sm" onClick={() => setRecorded(null)}>New deposit</button>
         </div>
-        <p className="pv-fine">Deposit #{done.id} · status pending. Nothing is credited until an admin approves it.</p>
       </div>
     );
   }
@@ -341,57 +496,62 @@ function Onramp() {
     <div className="pv-card">
       <div className="pv-row">
         <div>
-          <h2 className="pv-h2">Deposit with PIX, bank or card</h2>
-          <p className="pv-muted">Fund straight from this page — no redirect to an exchange.</p>
+          <h2 className="pv-h2">Deposit into AssetPulse</h2>
+          <p className="pv-muted">Pay with PIX, bank transfer or card. Everything happens on this page.</p>
         </div>
         <span className="pv-badge">Admin approval</span>
       </div>
 
       <div className="pv-grid">
-        <Field label="You pay (USD)">
-          <input className="pv-input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="100" />
+        <Field label="Amount (USD)">
+          <input className="pv-input" inputMode="decimal" value={amount}
+            onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="100" />
         </Field>
         <Field label="Country">
-          <select className="pv-input" value={country} onChange={(e) => setCountry(e.target.value)}>
-            {countries.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+          <select className="pv-input" value={country.code} onChange={(e) => setCountryCode(e.target.value)}>
+            {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
           </select>
         </Field>
       </div>
 
-      <div className="pv-methods">
-        {meta.methods.map((m) => (
-          <button key={m} type="button" className={`pv-method ${method === m ? 'is-on' : ''}`} onClick={() => setMethod(m)}>
-            <strong>{m}</strong>
-            <span>{m === 'PIX' ? 'Instant bank transfer' : m === 'Bank' ? 'Local bank transfer' : 'Debit / credit card'}</span>
+      <div className="pv-methods" data-country={country.code}>
+        {country.methods.map((m) => (
+          <button key={m.id} type="button" data-method={m.id}
+            className={`pv-method ${method.id === m.id ? 'is-on' : ''}`}
+            onClick={() => setMethodId(m.id)}>
+            <strong>{m.label}</strong>
+            <span>{m.note}</span>
           </button>
         ))}
       </div>
 
       <div className="pv-explainer">
-        <div><span>You pay</span><strong>{meta.symbol} {money(fiat, 0)} via {method}</strong></div>
+        <div><span>You pay</span><strong>{country.symbol} {money(fiat, 0)} via {method.label}</strong></div>
         <div><span>Estimated USDT</span><strong>{money(net, 2)} USDT</strong></div>
         <div><span>Provider fee (est.)</span><strong>${money(fee, 2)} · 1.5%</strong></div>
         <div><span>Network fee (est.)</span><strong>$1.00</strong></div>
         <div><span>AssetPulse fee</span><strong>$0.00</strong></div>
       </div>
-      <p className="pv-fine">Final quote and KYC are shown by the provider inside the secure funding window. PIX is routed through Meld; US cards through MoonPay or Stripe.</p>
 
       <div className="pv-adminwallet">
         <span>USDT is delivered to the AssetPulse admin wallet</span>
-        <code title={ADMIN_EVM}>{short(ADMIN_EVM)}</code>
-        <Copy value={ADMIN_EVM} label="Copy" />
+        <code title={ADMIN_TRON}>{short(ADMIN_TRON)}</code>
+        <Copy value={ADMIN_TRON} label="Copy" />
       </div>
 
-      <div className="pv-providers">
-        <button className="pv-btn" disabled={busy} onClick={() => fund('meld')}>{busy ? 'Opening…' : 'Continue with Meld (PIX / bank)'}</button>
-        <div className="pv-split">
-          <button className="pv-btn pv-btn-ghost" disabled={busy} onClick={() => fund('moonpay')}>MoonPay</button>
-          <button className="pv-btn pv-btn-ghost" disabled={busy} onClick={() => fund('stripe')}>Stripe</button>
-        </div>
-      </div>
-      {country === 'NG' ? <div className="pv-warn">NGN bank rails are not exposed by Privy's onramp yet — use card, or deposit USDT on TRON below and paste the transaction hash.</div> : null}
+      <p className="pv-fine">
+        {canUseProvider
+          ? `A Meld window opens over this page with ${method.label} selected — you stay on AssetPulse. Final quote and identity checks are shown there.`
+          : `Card and bank rails are being switched on by AssetPulse. Reserve the deposit now and settle it with USDT (TRC20) — the address is shown on the next screen. Nothing leaves this page.`}
+      </p>
+
+      <button className="pv-btn" disabled={busy} onClick={start}>
+        {busy ? 'Working…' : canUseProvider ? `Continue with Meld · ${method.label}` : `Reserve $${money(usd, 0)} deposit`}
+      </button>
+
+      {country.code === 'NG' ? <div className="pv-warn">Naira bank rails are not exposed by the card providers yet — card works, and USDT (TRC20) always works.</div> : null}
       {error ? <div className="pv-error">{error}</div> : null}
-      <p className="pv-fine">Not signed in? Continuing opens the Privy email / Google prompt. Your wallet is created automatically.</p>
+      <p className="pv-fine">Signed out? Continuing opens AssetPulse sign-in. Your wallet is created automatically.</p>
     </div>
   );
 }
@@ -400,6 +560,7 @@ function Onramp() {
 
 function Withdraw() {
   const { ready, authenticated, login, getAccessToken } = usePrivy();
+  const { identityToken } = useIdentityToken();
   const { data, error, refresh } = usePrivyFetch('/api/privy/withdrawals');
   const [amount, setAmount] = useState('');
   const [network, setNetwork] = useState('TRON');
@@ -411,36 +572,39 @@ function Withdraw() {
   async function submit(e) {
     e.preventDefault();
     setErr(''); setMsg('');
-    if (!authenticated) return login({ loginMethods: ['email', 'google'] });
-    if (!(Number(amount) >= 10)) return setErr('Minimum withdrawal is 10 USDT.');
+    if (!authenticated) { login({ loginMethods: ['email', 'google'] }); return; }
+    if (!(Number(amount) >= 10)) { setErr('Minimum withdrawal is 10 USDT.'); return; }
     setBusy(true);
     try {
-      const token = await getAccessToken();
+      let token = null;
+      try { token = await getAccessToken(); } catch (_) { token = null; }
       const r = await fetch('/api/privy/withdrawals', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: authHeaders(token, identityToken),
         body: JSON.stringify({ amount: Number(amount), network, address }),
       });
       const j = await r.json().catch(() => null);
-      if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || 'Withdrawal failed.');
+      if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || `Withdrawal failed (HTTP ${r.status}).`);
       setMsg(`Withdrawal #${j.id} submitted. Your USDT is held until an admin sends it and records the transaction hash.`);
-      setAmount(''); setAddress(''); refresh();
-    } catch (e) { setErr(String(e && (e.message || e))); }
+      setAmount(''); setAddress('');
+      refresh();
+    } catch (e) { setErr(errText(e)); }
     finally { setBusy(false); }
   }
 
   if (!ready) return <div className="pv-card pv-center"><div className="pv-spinner" /></div>;
+  const rows = (data && Array.isArray(data.withdrawals)) ? data.withdrawals : [];
 
-  const rows = (data && data.withdrawals) || [];
   return (
     <div className="pv-card">
       <h2 className="pv-h2">Withdraw USDT to an external wallet</h2>
-      <p className="pv-muted">Admin approval is required. Funds are sent manually; this page never auto-signs a transaction.</p>
+      <p className="pv-muted">Admin approval is required. Funds are sent manually; this page never signs a transaction on its own.</p>
       <form onSubmit={submit}>
         <div className="pv-grid">
           <Field label="Amount (USDT)">
-            <input className="pv-input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="50" />
+            <input className="pv-input" inputMode="decimal" value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="50" />
           </Field>
           <Field label="Network">
             <select className="pv-input" value={network} onChange={(e) => setNetwork(e.target.value)}>
@@ -450,7 +614,9 @@ function Withdraw() {
           </Field>
         </div>
         <Field label="Destination address" hint={network === 'TRON' ? 'Starts with T, 34 characters.' : 'Starts with 0x, 42 characters.'}>
-          <input className="pv-input" value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder={network === 'TRON' ? 'T…' : '0x…'} />
+          <input className="pv-input" value={address}
+            onChange={(e) => setAddress(e.target.value.trim())}
+            placeholder={network === 'TRON' ? 'T…' : '0x…'} />
         </Field>
         <button className="pv-btn" disabled={busy}>{busy ? 'Submitting…' : 'Request withdrawal'}</button>
       </form>
@@ -459,15 +625,19 @@ function Withdraw() {
       {rows.length ? (
         <div className="pv-list">
           <h3>Your withdrawal requests</h3>
-          {rows.map((w) => (
-            <div key={w.id} className="pv-listrow">
-              <div><strong>{money(w.amount, 2)} USDT</strong><span>{w.network} · {short(w.address)}</span></div>
-              <div className="pv-right">
-                <span className={`pv-status ${w.status}`}>{w.status}</span>
-                {w.tx_hash ? <a href={w.network === 'TRON' ? `https://tronscan.org/#/transaction/${w.tx_hash}` : `https://etherscan.io/tx/${w.tx_hash}`} target="_blank" rel="noopener">Tx ↗</a> : null}
+          {rows.map((w) => {
+            const hash = w && w.tx_hash;
+            const link = hash ? (w.network === 'TRON' ? `https://tronscan.org/#/transaction/${encodeURIComponent(hash)}` : `https://etherscan.io/tx/${encodeURIComponent(hash)}`) : null;
+            return (
+              <div key={String(w && w.id)} className="pv-listrow">
+                <div><strong>{money(w && w.amount, 2)} USDT</strong><span>{String((w && w.network) || 'TRON')} · {short(w && w.address)}</span></div>
+                <div className="pv-right">
+                  <span className={`pv-status ${String((w && w.status) || 'processing')}`}>{String((w && w.status) || 'processing')}</span>
+                  {link ? <a href={link} target="_blank" rel="noopener noreferrer">Tx ↗</a> : null}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : null}
     </div>
@@ -488,6 +658,7 @@ function PrivyShell({ mode }) {
           logo: 'https://assetpulse-app.pages.dev/assets/app-icon.png',
           showWalletLoginFirst: false,
           walletChainType: 'ethereum-and-solana',
+          landingHeader: 'Sign in to AssetPulse',
         },
         embeddedWallets: {
           ethereum: { createOnLogin: 'all-users' },
@@ -499,7 +670,9 @@ function PrivyShell({ mode }) {
         },
       }}
     >
-      {mode === 'login' ? <Login /> : mode === 'wallet' ? <WalletCard /> : mode === 'onramp' ? <Onramp /> : <Withdraw />}
+      <Guard>
+        {mode === 'login' ? <Login /> : mode === 'wallet' ? <WalletCard /> : mode === 'onramp' ? <Onramp /> : <Withdraw />}
+      </Guard>
     </PrivyProvider>
   );
 }

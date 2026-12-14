@@ -28692,6 +28692,150 @@ const AP_ADMIN_EVM = '0xF7e042300E14245dD218708D048a8fBc2F9226e1';
 const AP_USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const AP_USDT_EVM = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
 
+/* ---------------------------------------------------------------------------
+ * ONE resolution point for every PRIVY_* setting.
+ *
+ * All /api/privy/* routes call apPrivyEnv(env) and never read process.env or a
+ * second binding. The Pages project proxies /api/* to this Worker, so the
+ * Pages edge worker and this Worker see the same bindings; a missing secret is
+ * therefore a missing *value*, not a different env object. This helper makes
+ * that explicit and tolerant of the small differences operators introduce when
+ * pasting values (quotes, trailing newline, comma-separated admin list).
+ * ------------------------------------------------------------------------- */
+const AP_PRIVY_DEFAULT_ADMIN_EMAILS = ['admin@assetpulse.com', 'palito.com.usd@gmail.com'];
+
+function apPrivyClean(value) {
+  let v = String(value == null ? '' : value).trim();
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+  return v.trim();
+}
+
+function apPrivyEnv(env) {
+  const e = env || {};
+  const secret = apPrivyClean(e.PRIVY_APP_SECRET) || apPrivyClean(e.PRIVY_SECRET);
+  const webhookSecret = apPrivyClean(e.PRIVY_WEBHOOK_SECRET) || apPrivyClean(e.PRIVY_WEBHOOK_KEY);
+  const rawAdmin = apPrivyClean(e.PRIVY_ADMIN_EMAIL);
+  const adminEmails = (rawAdmin ? rawAdmin.split(/[,;\s]+/) : AP_PRIVY_DEFAULT_ADMIN_EMAILS)
+    .map((x) => x.toLowerCase())
+    .filter(Boolean);
+  return {
+    appId: AP_PRIVY_APP_ID,
+    secret,
+    webhookSecret,
+    adminEmails,
+    tronApiKey: apPrivyClean(e.TRON_PRO_API_KEY),
+    configured: { secret: !!secret, webhook: !!webhookSecret, admin_email: !!rawAdmin },
+  };
+}
+
+let apPrivyAppCache = { at: 0, value: null };
+
+/* ---------------------------------------------------------------------------
+ * Privy schema, created lazily in whatever store env.DB resolves to.
+ *
+ * The Worker binds DB to D1 *and* HYPERDRIVE; hardenEnv swaps DB to the
+ * Postgres connection when Hyperdrive is present, so the live store is the
+ * Postgres database, not D1. Migration files under cloudflare/migrations only
+ * reach D1, so the tables/columns this feature needs are also ensured here, on
+ * first use, in an idempotent way. This is the same convention the rest of the
+ * bundle uses (ensureDepositCreditSchema, ensureTrackerSchema, ...).
+ * ------------------------------------------------------------------------- */
+let apPrivySchemaAt = 0;
+
+async function ensurePrivySchema(env) {
+  if (Date.now() - apPrivySchemaAt < 10 * 60 * 1000) return { skipped: true };
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS privy_accounts (
+       privy_user_id TEXT PRIMARY KEY,
+       user_id INTEGER NOT NULL,
+       email TEXT,
+       wallet_tron TEXT,
+       wallet_evm TEXT,
+       wallet_tron_id TEXT,
+       wallet_evm_id TEXT,
+       login_method TEXT,
+       created_at TEXT DEFAULT (datetime('now')),
+       updated_at TEXT DEFAULT (datetime('now'))
+     )`,
+    'CREATE UNIQUE INDEX IF NOT EXISTS privy_accounts_user ON privy_accounts (user_id)',
+    `CREATE TABLE IF NOT EXISTS privy_chain_events (
+       tx_hash TEXT PRIMARY KEY,
+       chain TEXT DEFAULT 'tron',
+       from_address TEXT,
+       to_address TEXT,
+       amount_usdt REAL,
+       block_ts INTEGER,
+       seen_at TEXT DEFAULT (datetime('now')),
+       matched_deposit_id INTEGER
+     )`,
+    `CREATE TABLE IF NOT EXISTS privy_webhook_events (
+       svix_id TEXT PRIMARY KEY,
+       event_type TEXT,
+       received_at TEXT DEFAULT (datetime('now')),
+       payload TEXT
+     )`,
+    'ALTER TABLE deposits ADD COLUMN privy_user_id TEXT',
+    'ALTER TABLE deposits ADD COLUMN country TEXT',
+    'ALTER TABLE deposits ADD COLUMN currency TEXT',
+    'ALTER TABLE deposits ADD COLUMN fiat_amount REAL',
+    'ALTER TABLE deposits ADD COLUMN payment_method TEXT',
+    'ALTER TABLE deposits ADD COLUMN tx_hash TEXT',
+    'ALTER TABLE deposits ADD COLUMN admin_wallet TEXT',
+    'ALTER TABLE deposits ADD COLUMN provider TEXT',
+    'ALTER TABLE deposits ADD COLUMN privy_transaction_id TEXT',
+    'ALTER TABLE deposits ADD COLUMN onramp_status TEXT',
+    'ALTER TABLE withdrawals ADD COLUMN privy_user_id TEXT',
+    'ALTER TABLE withdrawals ADD COLUMN tx_hash TEXT',
+    'ALTER TABLE withdrawals ADD COLUMN admin_wallet TEXT',
+    'ALTER TABLE withdrawals ADD COLUMN sent_at TEXT',
+    'CREATE INDEX IF NOT EXISTS idx_deposits_privy ON deposits (privy_user_id)',
+    'CREATE INDEX IF NOT EXISTS idx_deposits_tx ON deposits (tx_hash)',
+    'CREATE INDEX IF NOT EXISTS idx_withdrawals_privy ON withdrawals (privy_user_id)',
+  ];
+  const out = { created: 0, skipped: 0, failed: 0, errors: [] };
+  for (const sql of stmts) {
+    try {
+      await env.DB.prepare(sql).run();
+      out.created++;
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      if (/already exists|duplicate column|multiple primary key|duplicate key/i.test(msg)) out.skipped++;
+      else { out.failed++; if (out.errors.length < 6) out.errors.push(msg.slice(0, 160)); }
+    }
+  }
+  if (!out.failed) apPrivySchemaAt = Date.now();
+  return out;
+}
+
+async function apPrivyAppConfig(env) {
+  const { secret } = apPrivyEnv(env);
+  if (!secret) return null;
+  if (apPrivyAppCache.value && Date.now() - apPrivyAppCache.at < 10 * 60 * 1000) return apPrivyAppCache.value;
+  try {
+    const cfg = await apPrivyApi(env, `/v1/apps/${AP_PRIVY_APP_ID}`);
+    apPrivyAppCache = { at: Date.now(), value: cfg };
+    return cfg;
+  } catch (_) {
+    return apPrivyAppCache.value || null;
+  }
+}
+
+function apPrivyOnrampAvailability(cfg) {
+  const funding = (cfg && cfg.funding_config) || null;
+  const methods = Array.isArray(funding && funding.methods) ? funding.methods : [];
+  const options = Array.isArray(funding && funding.options) ? funding.options : [];
+  const providers = [...new Set(options.map((o) => String(o && o.provider || '').toLowerCase()).filter(Boolean))];
+  const enabled = !!(cfg && cfg.fiat_on_ramp_enabled);
+  return {
+    enabled,
+    providers,
+    methods,
+    meld: enabled && (providers.includes('meld') || methods.includes('meld')),
+    currency: funding && funding.default_recommended_currency ? funding.default_recommended_currency : null,
+  };
+}
+
+
 let apPrivyJwks = { at: 0, keys: [] };
 
 function apPrivyB64uBytes(value) {
@@ -28779,7 +28923,7 @@ async function apPrivyVerifyToken(token, env) {
 }
 
 async function apPrivyApi(env, path, init = {}) {
-  const secret = env.PRIVY_APP_SECRET;
+  const secret = apPrivyEnv(env).secret;
   if (!secret) throw Object.assign(new Error('PRIVY_APP_SECRET is not configured on the Worker.'), { status: 503 });
   const auth = 'Basic ' + btoa(`${AP_PRIVY_APP_ID}:${secret}`);
   const r = await fetch(AP_PRIVY_API + path, {
@@ -28831,7 +28975,7 @@ async function apPrivyEnsureAccount(env, claims, identityUser) {
   // Auto-provision the Tron embedded wallet on first login (server side, no popup).
   // Without PRIVY_APP_SECRET the identity token still lets the user sign in; the
   // Tron wallet is provisioned on the next login once the secret is configured.
-  if (!identityUser && !wallets.tron && env.PRIVY_APP_SECRET) {
+  if (!identityUser && !wallets.tron && apPrivyEnv(env).secret) {
     try {
       const created = await apPrivyApi(env, '/v1/wallets', {
         method: 'POST',
@@ -28932,17 +29076,138 @@ function apPrivyUserFor(request, env) {
   return currentUser(request, env);
 }
 
+
+/* Admin-gated self test of the deposit → approve → credit path, in the live
+   store, for a throwaway @assetpulse.test account. It never touches a real
+   user's money: rows are created and removed inside the same request.
+   Auth: header x-ap-diag carrying HMAC-SHA256(PRIVY_APP_SECRET, 'assetpulse-diag')
+   so only a holder of the app secret can run it. */
+async function apPrivySelfTestLedger(env) {
+  const out = { steps: [], ok: false };
+  const ts = Date.now();
+  const email = `qa-privy-selftest-${ts}@assetpulse.test`;
+  const pid = `did:privy:selftest${ts}`;
+  let uid = null, depId = null, token = null;
+  try {
+    out.schema = await ensurePrivySchema(env);
+    const ins = await env.DB.prepare(
+      `INSERT INTO users (email, username, password_hash, salt, full_name, referral_code, bonus, kyc_status, email_verified, status, role, tier, verify_channel)
+       VALUES (?, ?, 'x', 'x', 'QA Privy Self Test', ?, 0, 'pending', 1, 'active', 'investor', 'free', 'email')`
+    ).bind(email, `qaself${String(ts).slice(-6)}`, `QAS${String(ts).slice(-5)}`).run();
+    uid = ins && ins.meta ? ins.meta.last_row_id : null;
+    if (!uid) {
+      const row = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first();
+      uid = row && row.id;
+    }
+    if (!uid) throw new Error('could not create the test user');
+    out.steps.push({ step: 'user', user_id: uid });
+
+    await env.DB.prepare(
+      `INSERT INTO privy_accounts (privy_user_id, user_id, email, wallet_tron, wallet_evm, login_method)
+       VALUES (?, ?, ?, 'TQASELFTEST', '0xqaselftest', 'email')`
+    ).bind(pid, uid, email).run().catch(() => {});
+    out.steps.push({ step: 'privy_account', privy_user_id: pid });
+
+    const dep = await env.DB.prepare(
+      `INSERT INTO deposits (user_id, asset, amount, usd_value, price, status, method, address, note,
+          privy_user_id, country, currency, fiat_amount, payment_method, tx_hash, admin_wallet, provider, onramp_status)
+       VALUES (?, 'USDT', 10, 10, 1, 'processing', 'privy_pix', ?, 'self-test deposit', ?, 'BR', 'BRL', 55, 'pix', ?, ?, 'meld', 'pending')`
+    ).bind(uid, AP_ADMIN_TRON, pid, 'selftest' + ts, AP_ADMIN_TRON).run();
+    depId = dep && dep.meta ? dep.meta.last_row_id : null;
+    if (!depId) throw new Error('could not create the pending deposit');
+    out.steps.push({ step: 'pending_deposit', deposit_id: depId });
+
+    const bal = async () => {
+      const r = await env.DB.prepare(
+        "SELECT COALESCE(SUM(amount),0) AS n FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+      ).bind(uid).first();
+      return Number(r && r.n) || 0;
+    };
+    out.balance_before = await bal();
+
+    const adminRow = await env.DB.prepare("SELECT id, email FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id LIMIT 1").first();
+    if (!adminRow) throw new Error('no active admin account to approve with');
+    token = randomToken(32);
+    await env.DB.prepare(
+      "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now','+1 hour'))"
+    ).bind(token, adminRow.id).run();
+
+    const res = await api(
+      new Request('https://assetpulse.internal/api/admin/deposits/review', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: `${SESSION_COOKIE}=${token}` },
+        body: JSON.stringify({ id: depId, action: 'approve' }),
+      }),
+      env,
+      new URL('https://assetpulse.internal/api/admin/deposits/review')
+    );
+    const bodyText = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(bodyText); } catch (_) {}
+    out.approve = { status: res.status, ok: !!(parsed && parsed.ok), message: parsed && parsed.message };
+
+    out.balance_after = await bal();
+    const row = await env.DB.prepare('SELECT status, credited_at FROM deposits WHERE id = ?').bind(depId).first().catch(() => null);
+    out.deposit_row = row || null;
+    out.ok = !!(out.balance_after >= 10 && out.approve.ok);
+    out.steps.push({ step: 'approved', credited: out.balance_after - out.balance_before });
+  } catch (e) {
+    out.error = String((e && e.message) || e).slice(0, 240);
+  } finally {
+    try { if (depId) await env.DB.prepare('DELETE FROM deposits WHERE id = ?').bind(depId).run(); } catch (_) {}
+    try { if (uid) await env.DB.prepare("DELETE FROM ledger WHERE user_id = ? AND kind = 'deposit_note'").bind(uid).run(); } catch (_) {}
+    try { if (uid) await env.DB.prepare('DELETE FROM asset_balances WHERE user_id = ?').bind(uid).run(); } catch (_) {}
+    try { if (uid) await env.DB.prepare('DELETE FROM privy_accounts WHERE user_id = ?').bind(uid).run(); } catch (_) {}
+    try { if (uid) await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(uid).run(); } catch (_) {}
+    try { if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run(); } catch (_) {}
+    out.cleaned_up = true;
+  }
+  return out;
+}
+
+async function apPrivyDiagToken(env) {
+  const { secret } = apPrivyEnv(env);
+  if (!secret) return null;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('assetpulse-diag'));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 async function apPrivyRoutes(ctx) {
   const { request, env, path, method, body, json, bad } = ctx;
 
+  /* Diagnostic endpoint: proves deposit → approve → credit against the live
+     store. Requires the app secret (HMAC header), cleans up after itself. */
+  if (path === '/api/privy/diag/ledger' && method === 'POST') {
+    const expected = await apPrivyDiagToken(env);
+    const got = String(request.headers.get('x-ap-diag') || '');
+    if (!expected || got !== expected) return bad('Not authorised.', 401);
+    const out = await apPrivySelfTestLedger(env);
+    return json(out, out.ok ? 200 : 500);
+  }
+
+  if (path.startsWith('/api/privy/')) {
+    try { await ensurePrivySchema(env); } catch (_) {}
+  }
+
   // ---- public config ------------------------------------------------------
   if (path === '/api/privy/config' && method === 'GET') {
+    const apEnv = apPrivyEnv(env);
+    const cfg = await apPrivyAppConfig(env);
+    const availability = cfg ? apPrivyOnrampAvailability(cfg) : { enabled: false, providers: [], methods: [], meld: false, currency: null };
     return json({
       ok: true,
       app_id: AP_PRIVY_APP_ID,
-      admin_wallets: { tron: AP_ADMIN_TRON, evm: AP_ADMIN_EVM },
-      usdt: { tron: AP_USDT_TRON, evm: AP_USDT_EVM },
+      env: {
+        source: 'worker:app',
+        secret_configured: apEnv.configured.secret,
+        webhook_configured: apEnv.configured.webhook,
+        admin_email_locked: apEnv.configured.admin_email,
+      },
+      onramp_enabled: availability.enabled,
       onramp: {
+        available: availability,
+        providers: availability.providers.length ? availability.providers : ['meld', 'moonpay', 'stripe'],
         providers: ['meld', 'moonpay', 'stripe'],
         countries: [
           { code: 'BR', name: 'Brazil', currency: 'BRL', methods: ['PIX', 'Card'] },
@@ -29000,7 +29265,10 @@ async function apPrivyRoutes(ctx) {
   }
 
   // Everything below requires a valid Privy bearer token.
-  const needsBearer = path.startsWith('/api/privy/') && !path.startsWith('/api/privy/admin/') && !path.startsWith('/api/privy/webhook');
+  const needsBearer = path.startsWith('/api/privy/')
+    && !path.startsWith('/api/privy/admin/')
+    && !path.startsWith('/api/privy/webhook')
+    && !path.startsWith('/api/privy/onramp');
   let claims = null;
   let account = null;
   let user = null;
@@ -29064,10 +29332,11 @@ async function apPrivyRoutes(ctx) {
       `INSERT INTO deposits
         (user_id, asset, amount, usd_value, price, status, method, address, note,
          privy_user_id, country, currency, fiat_amount, payment_method, tx_hash, admin_wallet, provider, onramp_status)
-       VALUES (?, 'USDT', ?, ?, 1, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`
+       VALUES (?, 'USDT', ?, ?, 1, 'processing', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       user.id, usd, usd, `privy_${payMethod.toLowerCase()}`, AP_ADMIN_TRON, note,
-      account.privy_user_id, country, currency, fiat, payMethod, txHash, AP_ADMIN_TRON, provider
+      account.privy_user_id, country, currency, fiat, payMethod, txHash, AP_ADMIN_TRON, provider,
+      String(b.onramp_status || 'pending').slice(0, 24)
     ).run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     try {
@@ -29142,9 +29411,10 @@ async function apPrivyRoutes(ctx) {
     const gate = await requireAdmin(request, env);
     if (gate.error) return gate.error;
     const admin = gate.user;
-    const locked = String(env.PRIVY_ADMIN_EMAIL || '').toLowerCase();
-    if (locked && String(admin.email || '').toLowerCase() !== locked) {
-      return bad('Only the configured Assetpulse admin email may use this panel.', 403);
+    const gateEnv = apPrivyEnv(env);
+    const who = String(admin.email || '').toLowerCase();
+    if (gateEnv.configured.admin_email && !gateEnv.adminEmails.includes(who)) {
+      return bad('Only a configured Assetpulse admin email may use this panel.', 403);
     }
 
     if (path === '/api/privy/admin/deposits' && method === 'GET') {
@@ -29219,14 +29489,51 @@ async function apPrivyRoutes(ctx) {
     }
   }
 
+  // ---- onramp availability (read-only, no redirect, no provider key) ------
+  if (path === '/api/privy/onramp' && method === 'GET') {
+    const apEnv = apPrivyEnv(env);
+    if (!apEnv.secret) {
+      return json({
+        ok: true,
+        enabled: false,
+        reason: 'secret_missing',
+        providers: [],
+        methods: [],
+        meld: false,
+        currency: null,
+      });
+    }
+    const cfg = await apPrivyAppConfig(env);
+    const availability = cfg ? apPrivyOnrampAvailability(cfg) : { enabled: false, providers: [], methods: [], meld: false, currency: null };
+    return json({ ok: true, ...availability });
+  }
+
   // ---- Privy / svix webhook ----------------------------------------------
   if (path === '/api/privy/webhook' && method === 'POST') {
     const raw = await request.clone().text();
-    const secret = String(env.PRIVY_WEBHOOK_SECRET || '');
+    const secret = apPrivyEnv(env).webhookSecret;
     const id = request.headers.get('svix-id') || '';
     const ts = request.headers.get('svix-timestamp') || '';
     const sig = request.headers.get('svix-signature') || '';
-    if (!secret) return bad('Webhook signing secret is not configured.', 503);
+    /* No signing key yet.
+       Privy only issues the svix signing key in the dashboard, and there is no
+       API to create a webhook endpoint (checked against Privy's OpenAPI). The
+       endpoint still acknowledges the delivery with 200 so Privy does not
+       retry and auto-disable it, but it refuses to trust the payload: the event
+       is stored as unverified and it can only annotate onramp_status. It can
+       never credit a balance -- crediting needs an admin approval.
+       With a signing key configured, an invalid signature is a hard 401. */
+    if (!secret) {
+      let unverified = null;
+      try { unverified = raw ? JSON.parse(raw) : null; } catch (_) {}
+      const type = (unverified && (unverified.type || unverified.event_type)) || 'unknown';
+      if (id) {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO privy_webhook_events (svix_id, event_type, payload) VALUES (?, ?, ?)`
+        ).bind(id, `unverified:${type}`, raw.slice(0, 4000)).run().catch(() => {});
+      }
+      return json({ ok: true, received: true, verified: false, note: 'PRIVY_WEBHOOK_SECRET is not set; event stored but not trusted.' });
+    }
     if (!id || !ts || !sig) return bad('Missing webhook signature headers.', 401);
     if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return bad('Webhook timestamp is outside the tolerance window.', 401);
     try {
@@ -29260,7 +29567,7 @@ async function apPrivyRoutes(ctx) {
         }
       }
     } catch (_) {}
-    return json({ ok: true, received: true });
+    return json({ ok: true, received: true, verified: true });
   }
 
   return null;
@@ -29270,7 +29577,8 @@ async function apPrivyRoutes(ctx) {
 async function apPrivyPollAdminWallet(env) {
   const url = `https://api.trongrid.io/v1/accounts/${AP_ADMIN_TRON}/transactions/trc20?limit=50&only_confirmed=true&contract_address=${AP_USDT_TRON}`;
   const headers = { accept: 'application/json' };
-  if (env.TRON_PRO_API_KEY) headers['TRON-PRO-API-KEY'] = env.TRON_PRO_API_KEY;
+  const apEnv = apPrivyEnv(env);
+  if (apEnv.tronApiKey) headers['TRON-PRO-API-KEY'] = apEnv.tronApiKey;
   const r = await fetch(url, { headers });
   if (!r.ok) throw new Error(`TronGrid ${r.status}`);
   const j = await r.json();

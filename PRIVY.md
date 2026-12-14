@@ -24,12 +24,36 @@ npm install
 npm run build:privy      # writes assets/privy-app.js
 ```
 
+## Where the Privy settings live (one env, one helper)
+
+`apPrivyEnv(env)` is the single resolution point for `PRIVY_APP_SECRET`,
+`PRIVY_WEBHOOK_SECRET` and `PRIVY_ADMIN_EMAIL`; every `/api/privy/*` route calls
+it and nothing reads a second binding. The Pages project proxies `/api/*` to the
+Worker `app`, and `hardenEnv` shallow-copies the env, so both layers see the same
+values — the earlier "session says PRIVY_APP_SECRET is not configured" was a
+*missing value*, not a different env object. `/api/privy/config` now reports
+`env.secret_configured` / `env.webhook_configured` so that is checkable.
+
+Values are normalised (quotes, trailing newline) and `PRIVY_ADMIN_EMAIL` accepts a
+comma-separated list; unset falls back to `admin@assetpulse.com` and
+`palito.com.usd@gmail.com`.
+
+## Storage: the live database is Postgres, not D1
+
+The Worker binds both D1 (`DB`) and Hyperdrive; `hardenEnv` swaps `env.DB` to the
+Postgres connection when Hyperdrive is configured, so the live store for users,
+deposits and balances is Postgres. `cloudflare/migrations/*.sql` only reach D1.
+
+Because of that, the Privy tables and columns are also created lazily in whatever
+store `env.DB` resolves to by `ensurePrivySchema(env)`, which runs on the first
+`/api/privy/*` call and is idempotent. Keep both paths when adding columns.
+
 ## Worker secrets (Cloudflare → Worker `app` → Settings → Variables)
 
 | Name | Required | Purpose |
 |---|---|---|
 | `PRIVY_APP_SECRET` | **yes** | Server-side Privy API calls (user lookup, Tron wallet creation, balances). Never shipped to the browser. |
-| `PRIVY_WEBHOOK_SECRET` | recommended | `whsec_…` svix signing key. The webhook returns 503 until it is set. |
+| `PRIVY_WEBHOOK_SECRET` | recommended | `whsec_…` svix signing key from the Privy dashboard. Without it the webhook answers **200 `verified:false`** and stores the event untrusted (it can only annotate `onramp_status`, never credit). With it, a bad signature is a hard 401. |
 | `PRIVY_ADMIN_EMAIL` | optional | Locks `/api/privy/admin/*` to one admin email. Unset = any `role = admin` account. |
 | `TRON_PRO_API_KEY` | optional | Higher TronGrid rate limits for the admin-wallet poll. |
 
@@ -93,6 +117,26 @@ also poll TronGrid for USDT transfers into
    `POST /v1/wallets` on first login. If your Privy plan/app has Tron disabled,
    the account still works with the EVM wallet and the Worker logs the failure.
 
+## Onramp: stays inside AssetPulse
+
+`/api/privy/onramp` reports whether Privy has fiat on-ramp enabled and which
+providers are configured. When it is enabled, the deposit page calls
+`addFunds()` with `preferredProvider: 'meld'` and the payment hint for the method
+the user picked in the AssetPulse selector (PIX → `BANK`, bank → `BANK`,
+card → `CREDIT_DEBIT_CARD`), so the provider overlay renders over the page.
+When it is not enabled (today: `fiat_on_ramp_enabled: false`, only MoonPay card
+configured) the page never calls a provider: it records the pending deposit and
+shows the admin TRC20 address so the user can settle by USDT on the same screen.
+There is no `window.open`, no redirect and no provider website in that path.
+
+## Diagnostics
+
+`POST /api/privy/diag/ledger` with header `x-ap-diag:
+HMAC-SHA256(PRIVY_APP_SECRET, "assetpulse-diag")` runs the deposit → approve →
+credit path against the live store using a throwaway `@assetpulse.test` account,
+returns the before/after balance, and deletes everything it created. It returns
+401 without the header.
+
 ## Known API limits / spec deltas
 
 - **Onramp destination**: Privy's onramp can deliver directly to an arbitrary
@@ -103,8 +147,21 @@ also poll TronGrid for USDT transfers into
 - **NGN**: Privy's fiat-currency list has no NGN, so a Naira bank onramp is not
   possible through this API. The UI says so and offers card / TRON USDT.
 - **Provider order**: one call cannot cascade Meld → MoonPay → Stripe. The UI
-  defaults to Meld (PIX/bank) and exposes MoonPay and Stripe buttons. Each
-  provider must be enabled in the Privy dashboard first.
+  always pins `preferredProvider: 'meld'`; if Meld has no quote the call fails and
+  the user is offered the in-page USDT path instead of a redirect. Each provider
+  must still be enabled in the Privy dashboard.
+- **No country parameter.** Privy's funding API accepts `source.defaultAsset`
+  (fiat currency), `preferredPaymentMethod` (`BANK | CREDIT_DEBIT_CARD |
+  APPLE_PAY | GOOGLE_PAY`), `preferredProvider` and `defaultAmount` — there is no
+  `country` and no `PIX` payment hint. PIX is a BRL rail Meld selects internally
+  once `brl` is the source currency.
+- **No webhook API.** Privy exposes no endpoint to register webhooks or read the
+  svix signing key (`POST /v1/apps/{id}/webhooks` and `/v1/webhooks` both 404).
+  That part is dashboard-only; see the click path above.
+- **De-branding limit.** Privy's own overlay is an iframe served from privy.io and
+  its footer cannot be removed by configuration on this plan. AssetPulse avoids it
+  entirely while fiat on-ramp is disabled, and sets `theme`, `accentColor`, `logo`
+  and `landingHeader` so the parts it does render are AssetPulse dark/gold.
 - **Fees**: the provider's final quote is only available inside the funding
   window. The on-page breakdown is explicitly labelled an estimate (1.5%
   provider, $1 network, $0 AssetPulse).
