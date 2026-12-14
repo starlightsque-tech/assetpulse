@@ -2,8 +2,8 @@ import './video-controls.js?v=41';
 
 /* Assetpulse — investor portal + admin views */
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=61';
-import { renderInvestCard, injectStyles as injectInvestStyles } from './invest-card.js?v=38';
-import { renderPortal } from './portal-admin.js?v=31';
+import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
+import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=32';
 import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=63';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
@@ -316,6 +316,9 @@ VIEWS.dashboard = async () => {
         <div class="mt-0.5 text-[11px] text-muted">Live earnings today · pool rate ${pct((d.poolRate || 0) * 100, 3)}${d.poolDay ? ' · ' + dateShort(d.poolDay) : ''}</div>
       </div>
     </div>
+
+    <!-- investor pool results by day (capital source visible) -->
+    <div id="ap-pool-results"><div class="card p-4"><div class="h-[120px] skeleton"></div></div></div>
 
     <!-- company revenue + live earnings ledger -->
     <div id="ap-ledger"><div class="card p-4"><div class="h-[208px] skeleton"></div></div></div>
@@ -1012,6 +1015,7 @@ VIEWS['active-plans'] = async () => {
       <a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a>
       <h1 class="display text-[18px] font-bold">Active plans</h1>
     </div>
+    <div id="ap-pool-results"><div class="card p-4"><div class="h-[120px] skeleton"></div></div></div>
     <div id="ap-ledger"><div class="card p-4"><div class="h-[208px] skeleton"></div></div></div>
 
     <div class="card p-4">
@@ -1091,6 +1095,10 @@ VIEWS['active-plans'] = async () => {
     if (box) box.innerHTML = '<div class="py-2 text-[11.5px] text-muted">Slot history is unavailable right now.</div>';
   });
 
+  injectInvestStyles();
+  renderPoolResultsCard($('#ap-pool-results'));
+  injectInvestStyles();
+  renderPoolResultsCard($('#ap-pool-results'));
   renderLedgerCard($('#ap-ledger'), { days: 30 }).catch((err) => {
     const el = $('#ap-ledger');
     if (el) el.innerHTML = `<div class="card p-4 text-[11.5px] text-muted">The revenue ledger is unavailable right now — ${esc(err.message)}</div>`;
@@ -2239,7 +2247,7 @@ VIEWS.admin = async () => {
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['rules', 'Worker rules'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
-    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
+    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['capitalsources', 'Capital sources'], ['indexfee', 'Index funding fee'], ['traderesults', 'Trade results'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
     ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email studio'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
   ];
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
@@ -4046,6 +4054,9 @@ ADMIN_TABS.homestats = async (panel) => {
 
 ADMIN_TABS.book = async (panel) => renderBook(panel, 'desk');
 ADMIN_TABS.portal = async (panel) => renderPortal(panel);
+ADMIN_TABS.capitalsources = async (panel) => renderCapitalSourcesCard(panel);
+ADMIN_TABS.indexfee = async (panel) => renderIndexFeeCard(panel);
+ADMIN_TABS.traderesults = async (panel) => renderTradeResultsCard(panel);
 
 /* ------------------------------------------------------- v5 view wiring */
 

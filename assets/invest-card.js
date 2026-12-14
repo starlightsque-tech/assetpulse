@@ -48,8 +48,9 @@ export function poolHistoryHtml(history, today) {
       ${rows.map((r) => {
         const isToday = dayKey(r.day) === dayKey(todayStr);
         const live = isToday && Number(r.distributed) === 0;
+        const company = r.capital_source === 'company';
         return `<div class="ap-pool-row${isToday ? ' is-today' : ''}">
-          <span class="ap-pool-day">${fmtDay(r.day)}${live ? ' · live' : isToday ? ' · today' : ''}</span>
+          <span class="ap-pool-day">${fmtDay(r.day)}${live ? ' · live' : isToday ? ' · today' : ''}${company ? '<span class="ap-pool-src">company desk</span>' : ''}</span>
           <span class="ap-pool-amt numeric">${money(r.investor_pool)}</span>
           <span class="ap-pool-active numeric">${money(r.active_capital)}</span>
           <span class="ap-pool-pnl numeric ${pnlClass(r.net_pnl)}">${pnlText(r.net_pnl)}</span>
@@ -57,7 +58,8 @@ export function poolHistoryHtml(history, today) {
         </div>`;
       }).join('')}
     </div>
-    <div class="ap-pool-legend"><span>date</span><span>investor pool</span><span>active cap.</span><span>daily P&amp;L</span><span>rate</span></div>
+    <div class="ap-pool-legend"><span>date</span><span>pool</span><span>active cap.</span><span>daily P&amp;L</span><span>rate</span></div>
+    <div class="ap-pool-formula">Daily profit = pool × (your capital ÷ total active capital) × plan %</div>
     ${hasToday ? '' : `<div class="ap-pool-open">Today ${fmtDay(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
 }
 
@@ -172,7 +174,30 @@ export function planSelectHtml(plans) {
 
 export function planMeta(p) {
   const days = Number(p.duration_days) || 0;
-  return `${days} day${days === 1 ? '' : 's'} · min ${money(p.min_deposit, 0)}${p.max_deposit ? ' · max ' + money(p.max_deposit, 0) : ''} · pool-based returns`;
+  const fee = Number.isFinite(Number(p.index_funding_fee)) ? Number(p.index_funding_fee) : 15;
+  return `${days} day${days === 1 ? '' : 's'} · min ${money(p.min_deposit, 0)}${p.max_deposit ? ' · max ' + money(p.max_deposit, 0) : ''} · ${fee}% index funding fee on profit at maturity — capital returned in full`;
+}
+
+/**
+ * The pool-results card on its own: mounted on the dashboard and on the active
+ * plans page, with one 15-second refresh timer. Re-mounting clears the previous
+ * timer, so leaving and returning to a view can never stack intervals.
+ */
+export async function renderPoolResultsCard(host) {
+  if (!host) return;
+  if (host._apPoolTimer) clearInterval(host._apPoolTimer);
+  host.innerHTML = '<div class="card p-4"><div class="h-[120px] skeleton"></div></div>';
+  const paint = async () => {
+    if (!document.body.contains(host)) { clearInterval(host._apPoolTimer); return; }
+    try {
+      const s = await api('/api/invest/engine');
+      host.innerHTML = `<div class="card p-4"><div class="ap-pool-hist" data-pool-card-inner>${poolHistoryHtml(s.poolHistory, s.today)}</div></div>`;
+    } catch (e) {
+      host.innerHTML = `<div class="card p-4"><div class="ap-pool-hist"><div class="ap-pool-empty">Pool results are unavailable right now.</div></div></div>`;
+    }
+  };
+  await paint();
+  host._apPoolTimer = setInterval(paint, 15000);
 }
 
 /** The whole account investment screen. */
@@ -223,7 +248,7 @@ export async function renderInvestCard(host, { onActivated } = {}) {
     <div class="mt-2 flex flex-wrap gap-1.5" data-quick-row></div>
 
     <button class="btn btn-dark mt-4 w-full" data-activate ${blocked ? 'disabled' : ''}>Activate plan</button>
-    <p class="mt-2 text-[10.5px] leading-relaxed text-muted">Returns are not fixed: every day the platform's verified profit is split 70% to investors (20% Safety Reserve, 10% Company Operations). The investor pool divided by total active capital gives the pool rate, and your daily profit is the plan's trade multiplier applied to your pro-rata share of that pool. Daily profits accumulate for the plan duration and are paid with your capital when it matures${slots.total ? `, and auto-reinvest can use up to ${slots.total} slot${slots.total === 1 ? '' : 's'}` : ''}.</p>
+    <p class="mt-2 text-[10.5px] leading-relaxed text-muted">Returns are not fixed: every day the platform's verified profit is split 70% to investors (20% Safety Reserve, 10% Company Operations). The investor pool divided by total active capital gives the pool rate, and your daily profit is the plan's trade multiplier applied to your pro-rata share of that pool. Daily profits accumulate for the plan duration and are paid with your capital when it matures. A <b>15% index funding fee</b> (set per plan by the desk) is deducted from profit only at maturity \u2014 capital is returned in full${slots.total ? `, and auto-reinvest can use up to ${slots.total} slot${slots.total === 1 ? '' : 's'}` : ''}.</p>
   </div>
 
   <div class="card p-4 mt-3">
@@ -451,6 +476,8 @@ export function injectStyles() {
   .ap-pool-open{margin-top:6px;font-size:9.5px;line-height:1.45;color:#6b7280;background:#f7faff;border:1px dashed #cfe0ff;border-radius:7px;padding:5px 7px}
   .ap-pool-legend{display:grid;grid-template-columns:1.05fr 1fr 1fr 1fr .64fr;gap:3px;padding-top:4px;font-size:7px;letter-spacing:.01em;text-transform:uppercase;color:#9aa1ad}
   .ap-pool-legend span:nth-child(n+2){text-align:right}
+  .ap-pool-src{display:block;font-size:7.5px;letter-spacing:.02em;color:#8a6d1f;background:#fdf3d7;border-radius:4px;padding:0 3px;margin-top:1px;font-weight:700;white-space:nowrap}
+  .ap-pool-formula{margin-top:5px;font-size:8.5px;line-height:1.4;color:#8b93a1;border-top:1px dashed #edf0f5;padding-top:5px}
   .ap-pool-empty{border:1px dashed #dbe1ea;border-radius:10px;padding:10px 12px;font-size:11px;color:#6b7280;background:#fbfcfe}
   `;
   document.head.appendChild(st);

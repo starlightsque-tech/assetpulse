@@ -322,3 +322,229 @@ function cycleReport(r) {
     </div>
   </div>`;
 }
+
+/* =========================================================================
+   2026-12-14 — index funding fee, capital sources, trade-centre results
+   Three admin cards. Every figure is read from the API exactly as returned;
+   a missing field hides its cell instead of printing undefined / NaN.
+   ========================================================================= */
+
+const numOrNull = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const signedMoney = (v) => {
+  const n = numOrNull(v);
+  if (n === null) return '—';
+  return `${n > 0 ? '+' : n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+const pnlTone = (v) => { const n = numOrNull(v); return n === null ? 'text-muted' : n < 0 ? 'text-red-600' : n > 0 ? 'text-green' : 'text-muted'; };
+const sourceBadge = (src) => (src === 'company'
+  ? '<span class="pill y">Company desk</span>'
+  : '<span class="pill g">Real users</span>');
+
+/* ------------------------------------------------ (A) capital sources */
+export async function renderCapitalSourcesCard(host) {
+  host.innerHTML = '<div class="h-40 skeleton"></div>';
+  let data;
+  try {
+    data = await api('/api/admin/capital-sources?days=30');
+  } catch (err) {
+    host.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">How each day's active capital was sourced</h2>
+      <p class="mt-1 text-[12px] text-red-600">${esc(err.message)}</p></div>`;
+    return;
+  }
+  const days = data.days || [];
+  const company = data.company_capital || {};
+  const companyDays = days.filter((d) => d.capital_source === 'company').length;
+  host.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h2 class="display text-[13.5px] font-bold">How each day's active capital was sourced</h2>
+        <p class="mt-0.5 text-[11px] text-muted">The investor pool is sized on real investors' active plan principal. Only when no real plan is running does the company desk's own capital size it — and the day is tagged so it can never be mistaken for investor money.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5">
+        ${companyDays ? `<span class="pill y">${companyDays} company-desk day${companyDays === 1 ? '' : 's'}</span>` : '<span class="pill g">all real-user days</span>'}
+      </div>
+    </div>
+    ${numOrNull(company.amount) !== null ? `<div class="mt-2 rounded-lg bg-page p-2.5 text-[10.5px] text-muted">
+      Company desk capital available today: <b class="text-ink">${money(company.amount)}</b>${company.note ? ` · ${esc(company.note)}` : ''}
+    </div>` : ''}
+    <div class="mt-3 space-y-2" data-cap-days>
+      ${days.length ? days.map((d) => {
+        const isCompany = d.capital_source === 'company';
+        const contrib = Array.isArray(d.contributions) ? d.contributions : [];
+        return `<div class="rounded-xl border ${isCompany ? 'border-[#f0e0b0] bg-[#fffdf5]' : 'border-line'} p-2.5" data-cap-day="${esc(d.day || '')}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <b class="text-[11.5px]">${esc(d.day || '—')}</b>
+              ${sourceBadge(d.capital_source)}
+              ${numOrNull(d.net_pnl) !== null && Number(d.net_pnl) < 0 ? '<span class="pill" style="background:#fde8e8;color:#b42318">loss day</span>' : ''}
+            </div>
+            <div class="text-[10.5px] text-muted">
+              ${numOrNull(d.total_active_capital) !== null ? `total capital <b class="text-ink">${money(d.total_active_capital)}</b>` : ''}
+              ${numOrNull(d.investor_pool) !== null ? ` · pool ${money(d.investor_pool)}` : ''}
+              ${numOrNull(d.pool_rate) !== null ? ` · rate ${pct(Number(d.pool_rate) * 100, 3)}` : ''}
+              ${numOrNull(d.net_pnl) !== null ? ` · net <b class="${pnlTone(d.net_pnl)}">${signedMoney(d.net_pnl)}</b>` : ''}
+            </div>
+          </div>
+          <div class="mt-2 grid grid-cols-2 gap-2 text-[10.5px] sm:grid-cols-4">
+            <div><span class="text-[9px] uppercase tracking-wide text-muted font-bold block">Real users</span><b class="${isCompany ? 'text-muted' : 'text-green'}">${numOrNull(d.capital_users) === null ? '—' : money(d.capital_users)}</b></div>
+            <div><span class="text-[9px] uppercase tracking-wide text-muted font-bold block">Company desk</span><b class="${isCompany ? 'text-[#8a6d1f]' : 'text-muted'}">${numOrNull(d.capital_company) === null ? '—' : money(d.capital_company)}</b></div>
+            <div><span class="text-[9px] uppercase tracking-wide text-muted font-bold block">Distributed</span><b>${d.distributed === true ? 'yes' : d.distributed === false ? 'pending' : '—'}</b></div>
+            <div><span class="text-[9px] uppercase tracking-wide text-muted font-bold block">Carried in</span><b class="${pnlTone(d.carried_in)}">${numOrNull(d.carried_in) === null ? '—' : signedMoney(d.carried_in)}</b></div>
+          </div>
+          ${d.note ? `<div class="mt-1 text-[10px] text-muted">${esc(d.note)}</div>` : ''}
+          ${contrib.length ? `<details class="mt-1.5">
+            <summary class="cursor-pointer text-[10.5px] text-blue font-semibold">${contrib.length} active plan${contrib.length === 1 ? '' : 's'}${numOrNull(d.contributions_total) !== null ? ` · ${money(d.contributions_total)}` : ''}</summary>
+            <div class="mt-1.5 divide-y divide-line/60">
+              ${contrib.map((c) => `<div class="flex items-center justify-between gap-2 py-1 text-[10.5px]">
+                <span>@${esc(c.handle || ('user ' + c.user_id))} <span class="text-muted">· ${esc(c.plan || '')}</span></span>
+                <b class="numeric">${numOrNull(c.principal) === null ? '—' : money(c.principal)}</b>
+              </div>`).join('')}
+            </div>
+          </details>` : (isCompany ? '<div class="mt-1 text-[10px] text-[#8a6d1f]">No real investor plans were active — the pool was sized on company desk capital.</div>' : '')}
+        </div>`;
+      }).join('') : '<div class="rounded-xl border border-line p-3 text-[11.5px] text-muted">No pool days recorded yet.</div>'}
+    </div>
+  </div>`;
+}
+
+/* ------------------------------------------------ (B) index funding fee */
+export async function renderIndexFeeCard(host) {
+  host.innerHTML = '<div class="h-40 skeleton"></div>';
+  const load = async () => {
+    let data;
+    try {
+      data = await api('/api/admin/index-funding');
+    } catch (err) {
+      host.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Index funding fee</h2>
+        <p class="mt-1 text-[12px] text-red-600">${esc(err.message)}</p></div>`;
+      return;
+    }
+    paint(data);
+  };
+  const paint = (data) => {
+    const plans = data.plans || [];
+    const def = numOrNull(data.default_fee);
+    const t = data.totals || {};
+    host.innerHTML = `<div class="card p-4" data-index-fee>
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">Index funding fee</h2>
+          <p class="mt-0.5 text-[11px] text-muted">Deducted from profit only when a plan matures; capital is returned in full. Applied to new and running plans.</p>
+        </div>
+        <span class="pill ${def === 0 ? 'y' : 'g'}">default ${def === null ? '—' : def + '%'}</span>
+      </div>
+      <div class="mt-3 flex flex-wrap items-end gap-2">
+        <div>
+          <label class="text-[9.5px] uppercase tracking-wide text-muted font-bold block">Default fee (%)</label>
+          <input class="field numeric" data-fee-default type="number" min="0" max="100" step="0.5" value="${def === null ? '' : def}" style="max-width:110px" />
+        </div>
+        <span class="text-[10px] text-muted pb-2">0 = waived · blank on a plan = inherit the default</span>
+      </div>
+      <div class="mt-3 overflow-x-auto">
+        <table class="tbl w-full text-[11.5px]">
+          <thead><tr><th class="text-left">Plan</th><th class="text-right">Override (%)</th><th class="text-right">Effective</th><th class="text-left">Source</th></tr></thead>
+          <tbody>
+            ${plans.length ? plans.map((p) => `<tr data-plan-fee="${esc(String(p.id || ''))}">
+              <td>${esc(p.name || p.slug || ('Plan ' + p.id))}<div class="text-[10px] text-muted">${esc(p.slug || '')}</div></td>
+              <td class="text-right"><input class="field numeric" data-fee-plan="${esc(String(p.id || ''))}" data-fee-slug="${esc(p.slug || '')}" type="number" min="0" max="100" step="0.5" value="${numOrNull(p.index_funding_fee) === null ? '' : p.index_funding_fee}" placeholder="inherit" style="max-width:100px;margin-left:auto" /></td>
+              <td class="text-right numeric font-semibold">${numOrNull(p.effective_fee) === null ? '—' : p.effective_fee + '%'}</td>
+              <td class="text-[10px] ${p.fee_source === 'plan' ? 'text-blue' : 'text-muted'}">${p.fee_source === 'plan' ? 'plan override' : 'default'}</td>
+            </tr>`).join('') : '<tr><td colspan="4" class="text-muted">No plans yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <div class="mt-3 flex flex-wrap items-center gap-2">
+        <button class="btn btn-dark btn-sm" data-fee-save>Save fees</button>
+        <span class="text-[10px] text-muted">Settlement totals: ${numOrNull(t.settlements) ?? 0} plan(s) · gross profit ${money(t.gross_profit || 0)} · fee ${money(t.fee_amount || 0)} · capital ${money(t.capital || 0)} · net credited ${money(t.net_credited || 0)}</span>
+      </div>
+      ${(data.recent || []).length ? `<details class="mt-2">
+        <summary class="cursor-pointer text-[10.5px] text-blue font-semibold">Recent settlements</summary>
+        <div class="mt-1 divide-y divide-line/60">
+          ${data.recent.slice(0, 12).map((r) => `<div class="flex flex-wrap items-center justify-between gap-2 py-1 text-[10.5px]">
+            <span>${esc(r.plan_name || ('Investment #' + r.investment_id))} <span class="text-muted">· ${esc(r.day || '')}${r.reinvested ? ' · reinvested' : ''}</span></span>
+            <span class="numeric">profit ${money(r.gross_profit)} → fee <b>${money(r.fee_amount)}</b> (${numOrNull(r.fee_pct) ?? 0}%) → net ${money(r.net_credited)}</span>
+          </div>`).join('')}
+        </div>
+      </details>` : ''}
+    </div>`;
+
+    const save = host.querySelector('[data-fee-save]');
+    if (save) save.onclick = async () => {
+      const defEl = host.querySelector('[data-fee-default]');
+      const defVal = defEl && defEl.value !== '' ? Number(defEl.value) : null;
+      if (defVal !== null && (!Number.isFinite(defVal) || defVal < 0 || defVal > 100)) return toast('Default fee must be between 0 and 100.', 'err');
+      const plans = [];
+      host.querySelectorAll('[data-fee-plan]').forEach((el) => {
+        const raw = String(el.value || '').trim();
+        if (raw === '') return; // leave the plan inheriting the default
+        const v = Number(raw);
+        if (!Number.isFinite(v) || v < 0 || v > 100) { toast('Every plan fee must be between 0 and 100.', 'err'); return; }
+        plans.push({ id: Number(el.dataset.feePlan) || null, slug: el.dataset.feeSlug || null, index_funding_fee: v });
+      });
+      if ([...host.querySelectorAll('[data-fee-plan]')].some((el) => String(el.value || '').trim() !== '' && !(Number(el.value) >= 0 && Number(el.value) <= 100))) return;
+      save.disabled = true;
+      try {
+        await api('/api/admin/index-funding', { method: 'POST', body: JSON.stringify({ default_fee: defVal, plans }) });
+        toast('Fees saved.');
+        await load();
+      } catch (err) {
+        toast(err.message, 'err');
+        save.disabled = false;
+      }
+    };
+  };
+  await load();
+}
+
+/* ------------------------------------------------ (C) trade results */
+export async function renderTradeResultsCard(host) {
+  host.innerHTML = '<div class="h-40 skeleton"></div>';
+  let data;
+  try {
+    data = await api('/api/admin/trade-results?days=30');
+  } catch (err) {
+    host.innerHTML = `<div class="card p-4"><h2 class="display text-[13.5px] font-bold">Trade centre deals &amp; results</h2>
+      <p class="mt-1 text-[12px] text-red-600">${esc(err.message)}</p></div>`;
+    return;
+  }
+  const days = data.days || [];
+  const t = data.totals || {};
+  host.innerHTML = `<div class="card p-4">
+    <div class="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <h2 class="display text-[13.5px] font-bold">Trade centre deals &amp; results</h2>
+        <p class="mt-0.5 text-[11px] text-muted">Every settled deal, its segment and its signed result. Losses are real: a day's net P&amp;L can close negative and is carried by the desk.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+        <span class="pill g">${numOrNull(t.wins) ?? 0} won</span>
+        <span class="pill" style="background:#fde8e8;color:#b42318">${numOrNull(t.losses) ?? 0} lost</span>
+        <span class="pill">${numOrNull(t.flats) ?? 0} flat</span>
+        <span class="text-muted">win rate ${numOrNull(t.win_rate) === null ? '—' : pct(t.win_rate, 1)} · net <b class="${pnlTone(t.net_pnl)}">${signedMoney(t.net_pnl)}</b></span>
+      </div>
+    </div>
+    <div class="mt-3 space-y-2">
+      ${days.length ? days.map((d) => `<div class="rounded-xl border border-line p-2.5" data-trade-day="${esc(d.day || '')}">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <b class="text-[11.5px]">${esc(d.day || '—')}</b>
+          <div class="text-[10.5px] text-muted">
+            ${numOrNull(d.wins) === null ? '' : `${d.wins}W / ${d.losses || 0}L / ${d.flats || 0}F`}
+            ${numOrNull(d.win_rate) === null ? '' : ` · ${pct(d.win_rate, 1)} win rate`}
+            ${numOrNull(d.net_pnl) === null ? '' : ` · net <b class="${pnlTone(d.net_pnl)}">${signedMoney(d.net_pnl)}</b>`}
+            ${numOrNull(d.pnl) === null ? '' : ` · deals ${signedMoney(d.pnl)}`}
+          </div>
+        </div>
+        ${(d.deals || []).length ? `<div class="mt-1.5 divide-y divide-line/60">
+          ${d.deals.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 py-1 text-[10.5px]">
+            <span class="min-w-0">${esc(x.label || 'Deal')} <span class="text-muted">· ${esc(x.segment || '—')}</span></span>
+            <span class="flex items-center gap-2">
+              <span class="numeric text-muted">${numOrNull(x.capital) === null ? '' : money(x.capital)}</span>
+              <b class="numeric ${pnlTone(x.pnl)}">${signedMoney(x.pnl)}</b>
+              <span class="pill ${x.status === 'loss' ? '' : x.status === 'win' ? 'g' : ''}" ${x.status === 'loss' ? 'style="background:#fde8e8;color:#b42318"' : ''}>${x.status === 'loss' ? 'LOST' : x.status === 'win' ? 'WON' : 'FLAT'}</span>
+            </span>
+          </div>`).join('')}
+        </div>` : '<div class="mt-1 text-[10.5px] text-muted">No settled deals this day.</div>'}
+      </div>`).join('') : '<div class="rounded-xl border border-line p-3 text-[11.5px] text-muted">No settled deals in the last 30 days.</div>'}
+    </div>
+    ${data.error ? `<div class="mt-2 text-[10.5px] text-red-600">${esc(data.error)}</div>` : ''}
+  </div>`;
+}

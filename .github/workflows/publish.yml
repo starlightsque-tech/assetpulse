@@ -54,6 +54,20 @@ jobs:
           cat version.json
           echo "VERSION=$(node -p "require('./version.json').version")" >> "$GITHUB_ENV"
 
+      - name: Apply D1 migrations (guarded, idempotent)
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-14-index-fee-and-capital-source.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_book \
+            --file cloudflare/migrations/2026-12-14-book-deal-labels.sql
+
       - name: Deploy to Cloudflare Pages
         if: env.CF_TOKEN != ''
         env:
