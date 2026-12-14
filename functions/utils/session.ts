@@ -10,6 +10,8 @@
 export interface Env {
   DB: D1Database;
   ADMIN_TRON_WALLET: string;
+  ADMIN_BTC_WALLET?: string;
+  BLOCKSTREAM_API_URL?: string;
   TRONGRID_API_KEY?: string;
   GUARDARIAN_WIDGET_TOKEN?: string;
   ADMIN_EMAILS?: string;
@@ -120,27 +122,48 @@ export const asNumber = (v: unknown, fallback = NaN): number => {
  * checkout — this flow shows it, with a copy button and a "double-check" step,
  * before opening it.
  */
-export function guardarianCheckoutUrl(env: Env, brl: number): { url: string; mode: string; prefill: boolean } {
-  const amount = Math.max(1, Math.round(Number(brl) || 0));
+export const PIX_ASSETS = [
+  { ticker: 'BTC', network: 'BTC', kind: 'btc', page: 'buy-btc' },
+  { ticker: 'USDT', network: 'TRON', kind: 'trc20', page: 'buy-usdt' },
+] as const;
+
+export type PixAssetKey = 'BTC' | 'USDT';
+
+export function pixAsset(key: unknown) {
+  const want = String(key || 'USDT').trim().toUpperCase();
+  return PIX_ASSETS.find((a) => a.ticker === want) || null;
+}
+
+export function pixAssetWallet(env: Env, ticker: 'BTC' | 'USDT'): string {
+  return String(ticker === 'BTC' ? env.ADMIN_BTC_WALLET || '' : env.ADMIN_TRON_WALLET || '').trim();
+}
+
+/**
+ * Hosted Guardarian URL for one of exactly two crypto assets: BTC (on-chain)
+ * and USDT (TRC-20 on TRON). `default_*` preselects the asset the customer
+ * chose; the fiat rail list is deliberately not restricted, so Guardarian's
+ * bank transfer / card / PIX / ACH / SEPA / Google Pay rails stay available.
+ */
+export function guardarianCheckoutUrl(
+  env: Env,
+  brl: number,
+  assetKey: PixAssetKey = 'USDT',
+): { url: string; mode: string; prefill: boolean } {
+  const asset = pixAsset(assetKey) || PIX_ASSETS[1];
+  const amount = String(Math.max(1, Math.round(Number(brl) || 0)));
   const params = new URLSearchParams({
     default_fiat_currency: 'BRL',
-    default_crypto_currency: 'USDT',
-    default_crypto_network: 'TRON',
-    default_from_amount: String(amount),
-    from_amount: String(amount),
-    // Guardarian ignores parameters it does not know; these are the documented
-    // widget names for the same prefill, so whichever page serves the request
-    // picks up what it supports.
-    fiat_currencies_list: JSON.stringify([{ ticker: 'BRL', network: 'BRL' }]),
-    crypto_currencies_list: JSON.stringify([{ ticker: 'USDT', network: 'TRON' }]),
+    default_crypto_currency: asset.ticker,
+    default_crypto_network: asset.network,
+    default_from_amount: amount,
+    from_amount: amount,
+    crypto_currencies_list: JSON.stringify(PIX_ASSETS.map((a) => ({ ticker: a.ticker, network: a.network }))),
     redirects_successful: 'https://assetpulse-app.pages.dev/pix-deposit?paid=1',
     redirects_cancelled: 'https://assetpulse-app.pages.dev/pix-deposit?cancelled=1',
   });
 
   const token = String(env.GUARDARIAN_WIDGET_TOKEN || '').trim();
   if (token.includes(':')) {
-    // "partner_id:signature" — the documented partner widget, which Guardarian
-    // requires for a fully prefilled hosted checkout.
     const idx = token.indexOf(':');
     params.set('partner_id', token.slice(0, idx));
     params.set('signature', token.slice(idx + 1));
@@ -152,5 +175,5 @@ export function guardarianCheckoutUrl(env: Env, brl: number): { url: string; mod
     params.set('create_nav_behaviour', 'new_tab');
     return { url: `https://guardarian.com/calculator/v2?${params.toString()}`, mode: 'partner-widget-unsigned', prefill: false };
   }
-  return { url: `https://guardarian.com/buy-usdt?${params.toString()}`, mode: 'public-zero-kyb', prefill: false };
+  return { url: `https://guardarian.com/${asset.page}?${params.toString()}`, mode: 'public-zero-kyb', prefill: false };
 }

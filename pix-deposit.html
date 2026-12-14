@@ -65,6 +65,12 @@
   .hide{display:none!important}
   .fine{font-size:10.5px;color:#64748b;margin-top:10px;line-height:1.5}
   .gate{max-width:520px;margin:8vh auto;text-align:center}
+  .assets{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .asset{display:block;text-align:left;background:#0a1220;border:1px solid rgba(255,255,255,.12);border-radius:11px;padding:11px 12px;cursor:pointer;color:var(--text);font-family:inherit}
+  .asset b{display:block;font-family:Poppins,Inter,sans-serif;font-size:14px}
+  .asset span{display:block;font-size:10.5px;color:var(--muted);margin-top:2px}
+  .asset.on{border-color:var(--emerald);background:rgba(16,185,129,.1);box-shadow:0 0 0 3px rgba(16,185,129,.12)}
+  .asset.on b{color:var(--emerald-soft)}
 </style>
 </head>
 <body>
@@ -87,7 +93,7 @@
   <div id="app" class="hide">
     <section class="card">
       <h1>Deposit with PIX</h1>
-      <p>Pay in Brazilian reais through Guardarian. The USDT is delivered on TRON (TRC-20) straight to the AssetPulse wallet and credited after our team approves it.</p>
+      <p>Pay in Brazilian reais through Guardarian and receive <b>Bitcoin (on-chain)</b> or <b>USDT (TRC-20)</b> straight to the AssetPulse wallet. Your balance is credited after our team approves the on-chain payment.</p>
 
       <div class="steps" id="steps">
         <div class="step on" data-step="1"><b>Step 1</b>Create deposit</div>
@@ -104,8 +110,17 @@
     </section>
 
     <section class="card" id="step1">
-      <h2>1 · Choose your amount</h2>
-      <div class="grid">
+      <h2>1 · Choose your asset and amount</h2>
+      <label>Asset you receive</label>
+      <div class="assets" id="assets">
+        <button type="button" class="asset on" data-asset="USDT">
+          <b>USDT</b><span>TRC-20 · TRON</span>
+        </button>
+        <button type="button" class="asset" data-asset="BTC">
+          <b>BTC</b><span>Bitcoin · on-chain</span>
+        </button>
+      </div>
+      <div class="grid" style="margin-top:12px">
         <div>
           <label for="brl">Amount in BRL</label>
           <input id="brl" inputmode="decimal" value="550" placeholder="550" />
@@ -116,32 +131,34 @@
         </div>
       </div>
       <div style="margin-top:12px">
-        <div class="row"><span>Exchange rate (indicative)</span><strong id="rate">R$ 5.50 = 1 USDT</strong></div>
+        <div class="row"><span>Exchange rate (indicative)</span><strong id="rate">R$ 5.50 = 1 USD</strong></div>
         <div class="row"><span>AssetPulse fee</span><strong>R$ 0.00</strong></div>
-        <div class="row"><span>Network</span><strong>TRON · TRC-20 · USDT</strong></div>
+        <div class="row"><span>Network</span><strong id="network">TRON · TRC-20 · USDT</strong></div>
+        <div class="row"><span>Fiat payment rails</span><strong>PIX · card · bank transfer</strong></div>
       </div>
+      <p class="fine" style="margin-top:8px">Guardarian also offers ACH, SEPA and Google Pay where your account and country support them — the fiat list is not restricted by AssetPulse.</p>
       <div class="addr">
-        <span>Payout wallet</span>
+        <span id="walletLabel">Payout wallet (USDT · TRC-20)</span>
         <code id="wallet">—</code>
         <button class="copy" type="button" data-copy>Copy</button>
       </div>
-      <p class="fine">Guardarian has no keyless way to prefill a payout address, so when its checkout opens, paste this exact wallet. Deposits sent to any other address cannot be credited.</p>
+      <p class="fine">Guardarian has no keyless way to prefill a payout address, so when its checkout opens, paste this exact wallet for the asset you chose. Deposits sent to the wrong address or the wrong chain cannot be credited.</p>
       <button class="btn" id="create" style="margin-top:12px">Continue to Guardarian</button>
       <div id="createMsg"></div>
     </section>
 
     <section class="card hide" id="step2">
       <h2>2 · Pay in Guardarian</h2>
-      <p>Complete the payment in the Guardarian window. Choose <b>PIX</b> when it asks for the payment method, and check the payout wallet is exactly:</p>
-      <div class="addr"><span>AssetPulse wallet</span><code id="wallet2">—</code><button class="copy" type="button" data-copy>Copy</button></div>
+      <p>Complete the payment in the Guardarian window. Choose any fiat rail your account supports — <b>PIX</b>, card, bank transfer, ACH, SEPA or Google Pay — and check the payout wallet is exactly:</p>
+      <div class="addr"><span id="wallet2Label">AssetPulse wallet</span><code id="wallet2">—</code><button class="copy" type="button" data-copy>Copy</button></div>
       <button class="btn ghost" id="reopen" type="button">Reopen Guardarian checkout</button>
       <p class="fine">Guardarian runs its own identity checks for the card/bank rails it provides. AssetPulse never sees your card or bank details.</p>
     </section>
 
     <section class="card hide" id="step3">
-      <h2>3 · Paste the TRON transaction ID</h2>
-      <p>After Guardarian sends the USDT, it shows a TRON transaction hash (TXID). Paste it here and we verify it on-chain.</p>
-      <label for="tx" style="margin-top:10px">TRON TXID</label>
+      <h2>3 · Paste the transaction ID</h2>
+      <p id="txHelp">After Guardarian sends the USDT, it shows a TRON transaction hash (TXID). Paste it here and we verify it on-chain.</p>
+      <label for="tx" style="margin-top:10px" id="txLabel">TRON TXID</label>
       <input id="tx" placeholder="64-character transaction hash" autocomplete="off" spellcheck="false" />
       <button class="btn" id="verify" style="margin-top:12px">Verify payment</button>
       <div id="verifyMsg"></div>
@@ -166,7 +183,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const money = (n, d = 2) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   const BRL_PER_USD = 5.5;
-  const state = { depositId: null, checkoutUrl: null, status: null };
+  const state = { depositId: null, checkoutUrl: null, status: null, asset: 'USDT', assets: [], wallet: '' };
 
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -179,6 +196,10 @@
     let j = null;
     try { j = await r.json(); } catch (_) {}
     return { status: r.status, body: j || {} };
+  }
+
+  function assetMeta(key) {
+    return state.assets.find((a) => a.ticker === key) || { ticker: key, network: key === 'BTC' ? 'BTC' : 'TRON', kind: key === 'BTC' ? 'btc' : 'trc20', address: '', label: key };
   }
 
   function setStep(n) {
@@ -200,10 +221,33 @@
 
   function paintAmount() {
     const brl = Math.max(0, Number($('#brl').value.replace(',', '.')) || 0);
-    $('#usd').value = '$ ' + money(brl / BRL_PER_USD, 2);
+    const usd = brl / BRL_PER_USD;
+    $('#usd').value = state.asset === 'BTC' ? '$ ' + money(usd, 2) + ' in BTC' : '$ ' + money(usd, 2);
+  }
+
+  function paintAsset() {
+    const meta = assetMeta(state.asset);
+    const isBtc = state.asset === 'BTC';
+    document.querySelectorAll('[data-asset]').forEach((el) => el.classList.toggle('on', el.dataset.asset === state.asset));
+    $('#network').textContent = isBtc ? 'Bitcoin · on-chain · BTC' : 'TRON · TRC-20 · USDT';
+    $('#walletLabel').textContent = isBtc ? 'Payout wallet (BTC · on-chain)' : 'Payout wallet (USDT · TRC-20)';
+    $('#wallet2Label').textContent = isBtc ? 'AssetPulse Bitcoin wallet' : 'AssetPulse TRON wallet';
+    $('#txHelp').textContent = isBtc
+      ? 'After Guardarian sends the BTC, open the transaction and copy its TXID. We check it is confirmed and pays the AssetPulse Bitcoin wallet.'
+      : 'After Guardarian sends the USDT, it shows a TRON transaction hash (TXID). Paste it here and we verify it on-chain.';
+    $('#txLabel').textContent = isBtc ? 'Bitcoin TXID' : 'TRON TXID';
+    $('#wallet').textContent = meta.address || 'Not configured';
+    $('#wallet2').textContent = meta.address || 'Not configured';
+    paintAmount();
   }
 
   document.addEventListener('click', async (e) => {
+    const assetBtn = e.target.closest('[data-asset]');
+    if (assetBtn) {
+      state.asset = assetBtn.dataset.asset;
+      paintAsset();
+      return;
+    }
     if (e.target.closest('[data-copy]')) {
       const btn = e.target.closest('[data-copy]');
       const code = btn.parentElement.querySelector('code');
@@ -215,20 +259,26 @@
 
   async function loadConfig() {
     const { body } = await api('/api/pix/config');
-    const w = body.admin_wallet || '';
-    $('#wallet').textContent = w || 'Not configured';
-    $('#wallet2').textContent = w || 'Not configured';
+    state.assets = Array.isArray(body.assets) ? body.assets : [];
+    if (!state.assets.length && body.admin_wallet) {
+      state.assets = [{ ticker: 'USDT', network: 'TRON', kind: 'trc20', address: body.admin_wallet }];
+    }
+    state.wallet = body.admin_wallet || '';
+    paintAsset();
   }
 
   async function loadHistory() {
     const { body } = await api('/api/deposits/pix/mine');
     const rows = body.deposits || [];
-    if (!rows.length) { $('#history').innerHTML = '<p>No PIX deposits yet.</p>'; return; }
+    if (!rows.length) { $('#history').innerHTML = '<p>No deposits yet.</p>'; return; }
     $('#history').innerHTML = rows.map((r) => {
-      const link = r.payout_hash ? `https://tronscan.org/#/transaction/${encodeURIComponent(r.payout_hash)}` : null;
-      const badge = r.status === 'approved' ? 'ok' : r.status === 'ready_to_approve' ? 'note' : 'fine';
+      const isBtc = String(r.asset || 'USDT').toUpperCase() === 'BTC';
+      const unit = isBtc ? 'BTC' : 'USDT';
+      const link = r.payout_hash
+        ? (isBtc ? `https://mempool.space/tx/${encodeURIComponent(r.payout_hash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(r.payout_hash)}`)
+        : null;
       return `<div class="row">
-        <span>#${esc(r.id)} · R$ ${money(r.fiat_amount_brl)}${r.usdt_received ? ' · ' + money(r.usdt_received) + ' USDT' : ''}<br><small style="color:#64748b">${esc(String(r.created_at || '').slice(0, 16))}</small></span>
+        <span>#${esc(r.id)} · R$ ${money(r.fiat_amount_brl)} · ${esc(unit)}${r.usdt_received ? ' · ' + money(r.usdt_received, isBtc ? 8 : 2) + ' ' + esc(unit) : ''}<br><small style="color:#64748b">${esc(String(r.created_at || '').slice(0, 16))}${Number(r.reconciled) ? ' · reconciled' : ''}</small></span>
         <strong>${esc(String(r.status || '').replace(/_/g, ' '))}${link ? ` · <a href="${link}" target="_blank" rel="noopener noreferrer">Tx ↗</a>` : ''}</strong>
       </div>`;
     }).join('');
@@ -240,7 +290,7 @@
     if (!(brl >= 50)) { $('#createMsg').innerHTML = '<div class="err">Minimum deposit is R$ 50.</div>'; return; }
     const btn = $('#create');
     btn.disabled = true; btn.textContent = 'Creating…';
-    const { status, body } = await api('/api/deposits/pix/create', { method: 'POST', body: JSON.stringify({ fiat_amount_brl: brl }) });
+    const { status, body } = await api('/api/deposits/pix/create', { method: 'POST', body: JSON.stringify({ fiat_amount_brl: brl, asset: state.asset }) });
     btn.disabled = false; btn.textContent = 'Continue to Guardarian';
     if (status !== 200 || !body.ok) {
       $('#createMsg').innerHTML = `<div class="err">${esc(body.error || 'Could not create the deposit.')}</div>`;
@@ -249,6 +299,7 @@
     state.depositId = body.deposit_id;
     state.checkoutUrl = body.checkout_url;
     state.status = 'pending';
+    state.asset = body.asset || state.asset;
     $('#wallet2').textContent = body.admin_wallet || $('#wallet').textContent;
     setStep(2); setTrail('pending');
     show('step2'); show('step3');
@@ -266,9 +317,10 @@
 
   $('#verify').addEventListener('click', async () => {
     const tx = $('#tx').value.trim();
+    const isBtc = state.asset === 'BTC';
     $('#verifyMsg').innerHTML = '';
     if (!/^[0-9a-fA-F]{64}$/.test(tx)) {
-      $('#verifyMsg').innerHTML = '<div class="err">A TRON transaction ID is 64 hexadecimal characters.</div>';
+      $('#verifyMsg').innerHTML = `<div class="err">A ${isBtc ? 'Bitcoin' : 'TRON'} transaction ID is 64 hexadecimal characters.</div>`;
       return;
     }
     if (!state.depositId) {
@@ -285,11 +337,12 @@
     if (status !== 200 || !body.ok) {
       const map = {
         replay: 'That transaction ID was already used for another deposit.',
-        recipient: 'That payment went to a different wallet, not the AssetPulse wallet.',
+        recipient: isBtc ? 'That transaction does not pay the AssetPulse Bitcoin wallet.' : 'That payment went to a different wallet, not the AssetPulse wallet.',
         confirmed: 'That transaction is not confirmed yet. Wait a minute and retry.',
         token: 'That transaction is not a USDT (TRC-20) transfer.',
-        amount: 'That transfer carries no USDT.',
+        amount: 'That transfer carries no crypto value.',
         trongrid: 'TronGrid is rate limited right now. Retry in a minute.',
+        explorer: 'The Bitcoin explorer is busy right now. Retry in a minute.',
       };
       const hint = map[body.check] ? map[body.check] + ' ' : '';
       $('#verifyMsg').innerHTML = `<div class="err">${esc(hint + (body.error || 'Verification failed.'))}</div>`;
@@ -298,16 +351,17 @@
     state.status = body.status;
     setStep(3); setTrail(body.status);
     hide('step1'); hide('step2'); hide('step3');
+    const unit = body.unit || (isBtc ? 'BTC' : 'USDT');
+    const explorer = unit === 'BTC' ? `https://mempool.space/tx/${encodeURIComponent(body.tx_hash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(body.tx_hash)}`;
     $('#doneTitle').textContent = 'Payment verified';
     $('#doneBody').innerHTML = `
-      <div class="row"><span>Deposit</span><strong>#${esc(body.deposit_id)}</strong></div>
-      <div class="row"><span>USDT received</span><strong>${money(body.usdt_received)} USDT</strong></div>
+      <div class="row"><span>Deposit</span><strong>#${esc(body.deposit_id)} · ${esc(unit)}</strong></div>
+      <div class="row"><span>Received</span><strong>${money(body.usdt_received, unit === 'BTC' ? 8 : 2)} ${esc(unit)}</strong></div>
       <div class="row"><span>Paid to</span><strong style="word-break:break-all">${esc(body.to)}</strong></div>
-      <div class="row"><span>Transaction</span><strong><a href="https://tronscan.org/#/transaction/${encodeURIComponent(body.tx_hash)}" target="_blank" rel="noopener noreferrer">View on Tronscan ↗</a></strong></div>
-      ${body.amount_warning ? '<div class="note">The USDT amount differs from the declared BRL. An admin will confirm the final credit.</div>' : ''}
+      <div class="row"><span>Transaction</span><strong><a href="${explorer}" target="_blank" rel="noopener noreferrer">View on explorer ↗</a></strong></div>
+      ${body.amount_warning ? '<div class="note">The amount received differs from the declared BRL. An admin will confirm the final credit.</div>' : ''}
       <div class="ok">Payment verified on-chain. An AssetPulse admin will approve it and credit your balance, usually within a few minutes.</div>`;
     setTrail('ready_to_approve');
-    document.querySelectorAll('#doneTrail').forEach(() => {});
     show('done');
     $('#done').scrollIntoView({ behavior: 'smooth', block: 'center' });
     loadHistory();
@@ -321,7 +375,7 @@
     }
     $('#app').classList.remove('hide');
     paintAmount();
-    loadConfig();
+    await loadConfig();
     loadHistory();
     setTrail('pending');
   })();

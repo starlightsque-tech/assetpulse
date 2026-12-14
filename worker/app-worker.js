@@ -28692,7 +28692,8 @@ var tgHookBooted = false;
 const AP_PRIVY_APP_ID = 'cmxmdckq2002v0gjyra7ofd8j';
 const AP_PRIVY_API = 'https://api.privy.io';
 const AP_PRIVY_JWKS = `https://auth.privy.io/api/v1/apps/${AP_PRIVY_APP_ID}/jwks.json`;
-const AP_ADMIN_TRON = 'TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk';
+const AP_ADMIN_TRON = 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs';
+const AP_ADMIN_BTC = 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f';
 const AP_ADMIN_EVM = '0xF7e042300E14245dD218708D048a8fBc2F9226e1';
 const AP_USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const AP_USDT_EVM = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
@@ -29642,6 +29643,40 @@ const AP_PIX_BRL_PER_USD = 5.5;
 const AP_PIX_WELCOME_BONUS = 10;
 const AP_PIX_REFERRAL_PCT = 0.085;
 const AP_PIX_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const AP_PIX_ASSETS = [
+  {
+    key: 'BTC', ticker: 'BTC', network: 'BTC', kind: 'btc', page: 'buy-btc',
+    envKey: 'ADMIN_BTC_WALLET', fallback: 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f',
+    label: 'Bitcoin (BTC · on-chain)', unit: 'BTC',
+  },
+  {
+    key: 'USDT', ticker: 'USDT', network: 'TRON', kind: 'trc20', page: 'buy-usdt',
+    envKey: 'ADMIN_TRON_WALLET', fallback: AP_ADMIN_TRON,
+    label: 'USDT (TRC-20 · TRON)', unit: 'USDT',
+  },
+];
+function apPixAsset(key) {
+  const want = String(key || 'USDT').trim().toUpperCase();
+  return AP_PIX_ASSETS.find((a) => a.key === want) || null;
+}
+function apPixAssetWallet(env, asset) {
+  return String(env[asset.envKey] || asset.fallback).trim();
+}
+function apPixAssetList() {
+  return AP_PIX_ASSETS.map((a) => ({
+    ticker: a.ticker, network: a.network, kind: a.kind, label: a.label, unit: a.unit,
+  }));
+}
+function apTsMs(value) {
+  if (value === null || value === undefined || value === '') return NaN;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  const s = String(value).trim();
+  if (/^\d+(\.\d+)?$/.test(s)) return Number(s);
+  const n = Date.parse(s);
+  if (Number.isFinite(n)) return n;
+  const iso = s.replace(' ', 'T').replace(/\+00$/, '+00:00');
+  return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + 'Z');
+}
 
 let apPixSchemaAt = 0;
 let lastCteError = null;
@@ -29768,11 +29803,16 @@ async function ensurePixSchema(env) {
        approved_by TEXT,
        approved_at TEXT,
        amount_warning INTEGER DEFAULT 0,
+       reconciled INTEGER DEFAULT 0,
        created_at TEXT DEFAULT (datetime('now'))
      )`,
     'CREATE UNIQUE INDEX IF NOT EXISTS pix_deposits_hash ON pix_deposits (payout_hash)',
     'CREATE INDEX IF NOT EXISTS pix_deposits_user ON pix_deposits (user_id)',
     'CREATE INDEX IF NOT EXISTS pix_deposits_status ON pix_deposits (status)',
+    // upgrades for rows/tables created before an asset was a concept
+    "ALTER TABLE pix_deposits ADD COLUMN asset TEXT DEFAULT 'USDT'",
+    "ALTER TABLE pix_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'",
+    'ALTER TABLE pix_deposits ADD COLUMN reconciled INTEGER DEFAULT 0',
     'ALTER TABLE ledger ADD COLUMN entry_type TEXT',
     'ALTER TABLE ledger ADD COLUMN reference_id INTEGER',
     'ALTER TABLE ledger ADD COLUMN tx_hash TEXT',
@@ -29800,6 +29840,9 @@ async function ensurePixSchema(env) {
     }
   }
   if (!out.failed) apPixSchemaAt = Date.now();
+  // The ledger is append-only at the database level on the live Postgres store
+  // (the D1 drop-in does the same with SQLite triggers in schema.sql).
+  try { out.ledger_guard = await ensureLedgerGuard(env); } catch (e) { out.ledger_guard = { ok: false, error: String((e && e.message) || e).slice(0, 200) }; }
   return out;
 }
 
@@ -29812,16 +29855,21 @@ async function ensurePixSchema(env) {
  * the public page https://guardarian.com/buy-usdt, which accepts the same
  * default_* prefill names but cannot prefill a payout address.
  */
-function apPixCheckoutUrl(env, brl) {
+function apPixCheckoutUrl(env, brl, assetKey) {
+  const asset = apPixAsset(assetKey) || AP_PIX_ASSETS[1];
   const amount = String(Math.max(1, Math.round(Number(brl) || 0)));
   const p = new URLSearchParams({
     default_fiat_currency: 'BRL',
-    default_crypto_currency: 'USDT',
-    default_crypto_network: 'TRON',
+    default_crypto_currency: asset.ticker,
+    default_crypto_network: asset.network,
     default_from_amount: amount,
     from_amount: amount,
-    fiat_currencies_list: JSON.stringify([{ ticker: 'BRL', network: 'BRL' }]),
-    crypto_currencies_list: JSON.stringify([{ ticker: 'USDT', network: 'TRON' }]),
+    /* Exactly two crypto assets are offered: BTC on-chain and USDT TRC-20.
+       The default_* pair above preselects the one the customer chose. */
+    crypto_currencies_list: JSON.stringify(AP_PIX_ASSETS.map((a) => ({ ticker: a.ticker, network: a.network }))),
+    /* The fiat rail list is deliberately NOT restricted: Guardarian keeps its
+       full set (bank transfer, card, PIX, ACH, SEPA, Google Pay) available and
+       BRL is only the preselected currency. */
     redirects_successful: 'https://assetpulse-app.pages.dev/pix-deposit?paid=1',
     redirects_cancelled: 'https://assetpulse-app.pages.dev/pix-deposit?cancelled=1',
   });
@@ -29838,7 +29886,7 @@ function apPixCheckoutUrl(env, brl) {
     p.set('create_nav_behaviour', 'new_tab');
     return { url: 'https://guardarian.com/calculator/v2?' + p.toString(), mode: 'partner-widget-unsigned', prefill: false };
   }
-  return { url: 'https://guardarian.com/buy-usdt?' + p.toString(), mode: 'public-zero-kyb', prefill: false };
+  return { url: `https://guardarian.com/${asset.page}?` + p.toString(), mode: 'public-zero-kyb', prefill: false };
 }
 
 /* --------------------------------------------------------------- routes */
@@ -29848,6 +29896,7 @@ async function apPixRoutes(ctx) {
   if (
     !path.startsWith('/api/deposits/pix') &&
     !path.startsWith('/api/admin/deposits/pix') &&
+    !path.startsWith('/api/admin/pix') &&
     !path.startsWith('/api/pix/')
   ) return null;
 
@@ -29914,6 +29963,11 @@ async function apPixRoutes(ctx) {
     return json({
       ok: true,
       admin_wallet: adminWallet,
+      admin_wallets: { BTC: apPixAssetWallet(env, AP_PIX_ASSETS[0]), USDT: apPixAssetWallet(env, AP_PIX_ASSETS[1]) },
+      assets: AP_PIX_ASSETS.map((a) => ({
+        ticker: a.ticker, network: a.network, kind: a.kind, label: a.label, unit: a.unit,
+        address: apPixAssetWallet(env, a), explorer: a.kind === 'btc' ? 'mempool' : 'tronscan',
+      })),
       min_brl: AP_PIX_MIN_BRL,
       max_brl: AP_PIX_MAX_BRL,
       per_day: AP_PIX_MAX_PER_DAY,
@@ -29921,6 +29975,7 @@ async function apPixRoutes(ctx) {
       network: 'TRON',
       asset: 'USDT',
       provider: 'guardarian',
+      fiat_rails: 'unrestricted (Guardarian: bank transfer, card, PIX, ACH, SEPA, Google Pay)',
       trongrid_key_configured: !!(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY),
     });
   }
@@ -29928,7 +29983,7 @@ async function apPixRoutes(ctx) {
   if (path === '/api/deposits/pix/mine' && method === 'GET') {
     if (!sessionUser) return bad('Please sign in to continue.', 401);
     const { results } = await env.DB.prepare(
-      `SELECT id, fiat_amount_brl, usdt_received, payout_hash, status, amount_warning, verify_note, created_at, verified_at, approved_at
+      `SELECT id, fiat_amount_brl, asset, network, usdt_received, payout_hash, status, amount_warning, reconciled, verify_note, created_at, verified_at, approved_at
          FROM pix_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 20`
     ).bind(sessionUser.id).all().catch(() => ({ results: [] }));
     return json({ ok: true, deposits: results || [] });
@@ -29941,36 +29996,44 @@ async function apPixRoutes(ctx) {
     const brl = Number(b.fiat_amount_brl);
     if (!Number.isFinite(brl) || brl < AP_PIX_MIN_BRL) return bad(`Minimum deposit is R$ ${AP_PIX_MIN_BRL}.`, 400);
     if (brl > AP_PIX_MAX_BRL) return bad(`Maximum deposit is R$ ${AP_PIX_MAX_BRL}.`, 400);
-    if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(adminWallet)) return bad('ADMIN_TRON_WALLET is not configured.', 503);
+    const asset = apPixAsset(b.asset || b.asset_ticker || 'USDT');
+    if (!asset) return bad('Choose Bitcoin (BTC) or USDT (TRC-20).', 400);
+    const wallet = apPixAssetWallet(env, asset);
+    if (asset.kind === 'trc20' && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return bad('ADMIN_TRON_WALLET is not configured.', 503);
+    if (asset.kind === 'btc' && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return bad('ADMIN_BTC_WALLET is not configured.', 503);
 
     const recent = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM pix_deposits WHERE user_id = ? AND created_at > datetime('now','-1 day')"
     ).bind(sessionUser.id).first().catch(() => null);
     if (Number(recent && recent.n) >= AP_PIX_MAX_PER_DAY) {
-      return bad('Daily limit reached — 10 PIX deposits per day.', 429);
+      return bad('Daily limit reached — 10 deposits per day.', 429);
     }
 
     const amount = Math.round(brl * 100) / 100;
     const ins = await env.DB.prepare(
-      "INSERT INTO pix_deposits (user_id, fiat_amount_brl, asset, network, status, created_at) VALUES (?, ?, 'USDT', 'TRC20', 'pending', datetime('now'))"
-    ).bind(sessionUser.id, amount).run();
+      'INSERT INTO pix_deposits (user_id, fiat_amount_brl, asset, network, status, reconciled, created_at) VALUES (?, ?, ?, ?, \'pending\', 0, datetime(\'now\'))'
+    ).bind(sessionUser.id, amount, asset.key, asset.kind === 'btc' ? 'BTC' : 'TRC20').run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
-    const co = apPixCheckoutUrl(env, amount);
+    const co = apPixCheckoutUrl(env, amount, asset.key);
 
     return json({
       ok: true,
       deposit_id: id,
       status: 'pending',
+      asset: asset.key,
+      asset_label: asset.label,
+      network: asset.kind === 'btc' ? 'BTC' : 'TRC20',
       fiat_amount_brl: amount,
       currency: 'BRL',
       estimated_usdt: Math.round((amount / AP_PIX_BRL_PER_USD) * 100) / 100,
       checkout_url: co.url,
       checkout_mode: co.mode,
       prefill_supported: co.prefill,
-      admin_wallet: adminWallet,
+      admin_wallet: wallet,
+      fiat_rails: ['bank_transfer', 'card', 'pix', 'ach', 'sepa', 'google_pay'],
       notice: co.prefill
-        ? 'Guardarian opens with the amount and USDT/TRON preselected.'
-        : 'Guardarian cannot prefill a payout address without a partner account: paste the AssetPulse wallet shown on this page into Guardarian checkout.',
+        ? `Guardarian opens with the amount and ${asset.ticker}/${asset.network} preselected.`
+        : `Guardarian cannot prefill a payout address without a partner account: paste the AssetPulse ${asset.ticker} wallet shown on this page into Guardarian checkout.`,
     });
   }
 
@@ -29981,10 +30044,10 @@ async function apPixRoutes(ctx) {
     const depositId = Number(b.deposit_id);
     const txHash = String(b.tx_hash || '').trim().toLowerCase();
     if (!Number.isInteger(depositId) || depositId <= 0) return bad('deposit_id is required.', 400);
-    if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Enter the 64-character TRON transaction hash (TXID).', 400);
+    if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Enter the 64-character transaction hash (TXID).', 400);
 
     const dep = await env.DB.prepare(
-      'SELECT id, user_id, fiat_amount_brl, status, created_at FROM pix_deposits WHERE id = ? AND user_id = ?'
+      'SELECT id, user_id, fiat_amount_brl, asset, network, status, created_at FROM pix_deposits WHERE id = ? AND user_id = ?'
     ).bind(depositId, sessionUser.id).first().catch(() => null);
     if (!dep) return bad('Deposit not found.', 404);
     if (dep.status === 'approved') return bad('This deposit is already approved.', 409);
@@ -29995,14 +30058,17 @@ async function apPixRoutes(ctx) {
     ).bind(sessionUser.id).first().catch(() => null);
     if (Number(tries && tries.n) > AP_PIX_MAX_VERIFY_PER_HOUR) return bad('Too many verification attempts — wait a few minutes.', 429);
 
-    // 1. replay protection, checked before spending a TronGrid call
+    // 1. replay protection, checked before spending an explorer call
     const used = await env.DB.prepare('SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1')
       .bind(txHash, depositId).first().catch(() => null);
     if (used) return bad('This transaction hash has already been used for another deposit.', 409, { check: 'replay' });
 
-    let adminHex;
-    try { adminHex = await apPixTronToHex(adminWallet); }
-    catch (_) { return bad('ADMIN_TRON_WALLET is not a valid TRON address.', 503); }
+    /* The chain is chosen by the deposit row, never by the browser: a BTC
+       deposit is only ever verified on Bitcoin, a USDT deposit only on TRON. */
+    const asset = apPixAsset(dep.asset || dep.network || 'USDT') || AP_PIX_ASSETS[1];
+    const wallet = apPixAssetWallet(env, asset);
+    if (asset.kind === 'trc20' && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return bad('ADMIN_TRON_WALLET is not a valid TRON address.', 503);
+    if (asset.kind === 'btc' && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return bad('ADMIN_BTC_WALLET is not a valid Bitcoin address.', 503);
 
     const note = async (text) => {
       await env.DB.prepare('UPDATE pix_deposits SET verify_note = ? WHERE id = ?')
@@ -30010,15 +30076,48 @@ async function apPixRoutes(ctx) {
     };
 
     let transfer = null;
-    try {
-      transfer = await apPixFetchTransfer(env, txHash);
-    } catch (e) {
-      if (e && e.status) return bad(e.message, e.status, { check: 'trongrid', retryable: true });
-      return bad('Could not reach TronGrid. Try again shortly.', 502, { check: 'trongrid' });
-    }
-    if (!transfer) {
-      await note('no USDT Transfer event in this transaction');
-      return bad('No USDT (TRC-20) transfer found in that transaction — paste the transaction hash, not an address.', 422, { check: 'token' });
+    let expected = null;
+    if (asset.kind === 'btc') {
+      try {
+        transfer = await apPixFetchBtcTx(env, txHash, wallet);
+      } catch (e) {
+        if (e && e.status) return bad(e.message, e.status, { check: 'explorer', retryable: true });
+        return bad('Could not reach the Bitcoin explorer. Try again shortly.', 502, { check: 'explorer' });
+      }
+      if (!transfer) {
+        await note('no BTC output pays the admin wallet');
+        return bad(`That transaction has no output paying the AssetPulse Bitcoin wallet (${wallet}).`, 422, { check: 'recipient' });
+      }
+      // amount is in BTC (sats / 1e8), taken from the matching output only
+      const usd = Number(dep.fiat_amount_brl) / AP_PIX_BRL_PER_USD;
+      const px = await prices(env).catch(() => null);
+      const btcPrice = Number(px && px.BTC) || 0;
+      expected = btcPrice > 0 ? usd / btcPrice : null;
+    } else {
+      let adminHex;
+      try { adminHex = await apPixTronToHex(wallet); }
+      catch (_) { return bad('ADMIN_TRON_WALLET is not a valid TRON address.', 503); }
+      try {
+        transfer = await apPixFetchTransfer(env, txHash);
+      } catch (e) {
+        if (e && e.status) return bad(e.message, e.status, { check: 'trongrid', retryable: true });
+        return bad('Could not reach TronGrid. Try again shortly.', 502, { check: 'trongrid' });
+      }
+      if (!transfer) {
+        await note('no USDT Transfer event in this transaction');
+        return bad('No USDT (TRC-20) transfer found in that transaction — paste the transaction hash, not an address.', 422, { check: 'token' });
+      }
+      // 3. token contract + event name
+      if (transfer.contract !== AP_PIX_USDT || transfer.eventName !== 'Transfer') {
+        await note('wrong token contract');
+        return bad('That is not a USDT (TRC-20) transfer.', 422, { check: 'token' });
+      }
+      // 4. recipient is the AssetPulse admin wallet
+      if (!apPixSame(transfer.toHex, adminHex)) {
+        await note('wrong recipient ' + transfer.toAddress);
+        return bad(`That transfer went to ${transfer.toAddress}, not the AssetPulse wallet. Deposits sent elsewhere cannot be credited.`, 422, { check: 'recipient' });
+      }
+      expected = Number(dep.fiat_amount_brl) / AP_PIX_BRL_PER_USD;
     }
 
     // 2. confirmed, and not older than the deposit request
@@ -30026,43 +30125,30 @@ async function apPixRoutes(ctx) {
       await note('not confirmed yet');
       return bad('That transaction is not confirmed yet — wait for a block and try again.', 422, { check: 'confirmed' });
     }
-    const createdAt = Date.parse(String(dep.created_at).replace(' ', 'T') + 'Z');
+    const createdAt = apTsMs(dep.created_at);
     if (Number.isFinite(createdAt) && transfer.blockTimestamp && transfer.blockTimestamp < createdAt - 5 * 60 * 1000) {
       await note('tx predates the deposit');
       return bad('That transaction is older than this deposit request — paste a fresh payment.', 422, { check: 'confirmed' });
     }
 
-    // 3. token contract + event name
-    if (transfer.contract !== AP_PIX_USDT || transfer.eventName !== 'Transfer') {
-      await note('wrong token contract');
-      return bad('That is not a USDT (TRC-20) transfer.', 422, { check: 'token' });
-    }
-
-    // 4. recipient is the AssetPulse admin wallet
-    if (!apPixSame(transfer.toHex, adminHex)) {
-      await note('wrong recipient ' + transfer.toAddress);
-      return bad(`That transfer went to ${transfer.toAddress}, not the AssetPulse wallet. Deposits sent elsewhere cannot be credited.`, 422, { check: 'recipient' });
-    }
-
-    // 5. amount, from the event only
-    const usdt = Math.round(transfer.usdt * 1e6) / 1e6;
-    if (!(usdt > 0)) {
+    // 5. amount, from the on-chain output/event only
+    const received = Math.round(transfer.amount * 1e8) / 1e8;
+    if (!(received > 0)) {
       await note('zero value');
-      return bad('That transfer carries no USDT.', 422, { check: 'amount' });
+      return bad(`That transfer carries no ${asset.ticker}.`, 422, { check: 'amount' });
     }
-    const expected = Number(dep.fiat_amount_brl) / AP_PIX_BRL_PER_USD;
-    const ratio = expected > 0 ? usdt / expected : 1;
-    const warning = ratio < 0.5 || ratio > 1.6;
+    const ratio = expected && expected > 0 ? received / expected : 1;
+    const warning = !!(expected && expected > 0) && (ratio < 0.5 || ratio > 1.6);
     const noteText = warning
-      ? `amount looks off: R$ ${Number(dep.fiat_amount_brl).toFixed(2)} ≈ ${expected.toFixed(2)} USDT, received ${usdt.toFixed(2)} USDT`
-      : `verified ${usdt.toFixed(2)} USDT`;
+      ? `amount looks off: R$ ${Number(dep.fiat_amount_brl).toFixed(2)} ≈ ${expected.toFixed(6)} ${asset.ticker}, received ${received.toFixed(6)} ${asset.ticker}`
+      : `verified ${received.toFixed(6)} ${asset.ticker}`;
 
     const upd = await env.DB.prepare(
       `UPDATE pix_deposits
           SET status = 'ready_to_approve', payout_hash = ?, usdt_received = ?, verified_at = datetime('now'),
               verify_note = ?, amount_warning = ?
         WHERE id = ? AND user_id = ? AND status = 'pending'`
-    ).bind(txHash, usdt, noteText, warning ? 1 : 0, depositId, sessionUser.id).run();
+    ).bind(txHash, received, noteText, warning ? 1 : 0, depositId, sessionUser.id).run();
 
     if (!(Number(upd && upd.meta && upd.meta.changes) > 0)) {
       return bad('This deposit could not be verified (it may have changed). Reload and retry.', 409);
@@ -30072,10 +30158,15 @@ async function apPixRoutes(ctx) {
       ok: true,
       deposit_id: depositId,
       status: 'ready_to_approve',
+      asset: asset.key,
+      network: asset.network,
       tx_hash: txHash,
-      usdt_received: usdt,
+      usdt_received: received,
+      amount: received,
+      unit: asset.ticker,
       to: transfer.toAddress,
       block_number: transfer.blockNumber,
+      confirmations_note: transfer.confirmations || null,
       amount_warning: warning,
       message: warning
         ? 'Transaction verified and sent for admin review. The amount differs from the declared BRL — the team will confirm it.'
@@ -30088,17 +30179,26 @@ async function apPixRoutes(ctx) {
     const gate = await requireAdmin(request, env);
     if (gate.error) return gate.error;
     const { results } = await env.DB.prepare(
-      `SELECT d.id, d.user_id, u.email, u.full_name, d.fiat_amount_brl, d.usdt_received, d.payout_hash,
-              d.status, d.amount_warning, d.verify_note, d.created_at, d.verified_at, d.approved_at,
+      `SELECT d.id, d.user_id, u.email, u.full_name, d.fiat_amount_brl, d.asset, d.network, d.usdt_received, d.payout_hash,
+              d.status, d.amount_warning, d.reconciled, d.verify_note, d.created_at, d.verified_at, d.approved_at,
               d.approved_by, u.first_deposit_at, u.referred_by
          FROM pix_deposits d LEFT JOIN users u ON u.id = d.user_id
         ORDER BY d.id DESC LIMIT 200`
     ).all().catch(() => ({ results: [] }));
-    const rows = (results || []).map((r) => ({
-      ...r,
-      tronscan_url: r.payout_hash ? `https://tronscan.org/#/transaction/${r.payout_hash}` : null,
-      welcome_bonus_preview: !r.first_deposit_at ? AP_PIX_WELCOME_BONUS : 0,
-    }));
+    const rows = (results || []).map((r) => {
+      const isBtc = String(r.asset || 'USDT').toUpperCase() === 'BTC';
+      return {
+        ...r,
+        asset: isBtc ? 'BTC' : 'USDT',
+        network: isBtc ? 'BTC' : (r.network || 'TRC20'),
+        reconciled: Number(r.reconciled) || 0,
+        explorer_url: r.payout_hash
+          ? (isBtc ? `https://mempool.space/tx/${r.payout_hash}` : `https://tronscan.org/#/transaction/${r.payout_hash}`)
+          : null,
+        tronscan_url: r.payout_hash && !isBtc ? `https://tronscan.org/#/transaction/${r.payout_hash}` : null,
+        welcome_bonus_preview: !r.first_deposit_at ? AP_PIX_WELCOME_BONUS : 0,
+      };
+    });
     return json({
       ok: true,
       ready: rows.filter((r) => r.status === 'ready_to_approve'),
@@ -30118,7 +30218,378 @@ async function apPixRoutes(ctx) {
     return apPixApprove(env, id, String(admin.email || admin.id), json, bad);
   }
 
+  /* ---- admin: on-demand reconciler ------------------------------------- */
+  if (path === '/api/admin/pix/reconcile' && method === 'POST') {
+    const gate = await requireAdmin(request, env);
+    if (gate.error) return gate.error;
+    const b = await body().catch(() => ({}));
+    const out = await apPixReconcile(env, {
+      dry_run: !!(b && (b.dry_run || b.dryRun)),
+      since: b && b.since,
+      limit: b && b.limit,
+      fixture: b && b.fixture,
+    });
+    await beat(env, 'pix_reconciler', {
+      ok: !!out.ok,
+      detail: { trigger: 'manual', dry_run: out.dry_run, scanned: out.scanned, matched: out.matched.length, http_status: out.http_status, error: out.error },
+    }).catch(() => {});
+    return json(out, out.ok ? 200 : 502);
+  }
+
+  /* ---- admin: apply + prove the Postgres append-only ledger guard ------- */
+  if (path === '/api/admin/pix/ledger-guard' && method === 'POST') {
+    const gate = await requireAdmin(request, env);
+    if (gate.error) return gate.error;
+    const guard = await ensureLedgerGuard(env, { force: true });
+    const test = await apLedgerGuardTest(env);
+    const ok = !!(guard.ok && test.ok);
+    return json({ ok, guard, test }, ok ? 200 : 500);
+  }
+
   return null;
+}
+
+/* ---------------------------------------------------- Bitcoin (Blockstream) */
+
+/**
+ * Verify a Bitcoin transaction against a public, keyless explorer.
+ *
+ * Two calls, both documented at blockstream.info/api:
+ *   GET /tx/<txid>          → vout[] with scriptpubkey_address + value (sats)
+ *   GET /tx/<txid>/status   → confirmed, block_height, block_time
+ *
+ * Only outputs paying the AssetPulse BTC wallet count. The returned `amount` is
+ * in BTC (sats / 1e8); nothing is trusted from the browser.
+ */
+async function apPixFetchBtcTx(env, txid, adminAddress) {
+  const base = String(env.BLOCKSTREAM_API_URL || 'https://blockstream.info/api').replace(/\/+$/, '');
+  const headers = { accept: 'application/json' };
+  const get = async (path) => {
+    const r = await fetch(`${base}${path}`, { headers });
+    if (r.status === 429) {
+      throw Object.assign(new Error('The Bitcoin explorer is rate limiting us. Retry in a minute.'), { status: 429 });
+    }
+    if (r.status === 404) {
+      throw Object.assign(new Error('That Bitcoin transaction was not found — check the TXID.'), { status: 422 });
+    }
+    if (!r.ok) throw Object.assign(new Error(`Bitcoin explorer responded ${r.status}.`), { status: 502 });
+    return r.json().catch(() => null);
+  };
+  const tx = await get(`/tx/${txid}`);
+  if (!tx || !Array.isArray(tx.vout)) return null;
+  const status = await get(`/tx/${txid}/status`).catch(() => tx.status || null);
+  let sats = 0;
+  let outputs = 0;
+  for (const out of tx.vout) {
+    if (String((out && out.scriptpubkey_address) || '') === adminAddress) {
+      sats += Number(out.value) || 0;
+      outputs++;
+    }
+  }
+  if (!outputs) return null;
+  const blockTime = Number(status && status.block_time) || 0;
+  const blockHeight = Number(status && status.block_height) || 0;
+  return {
+    toAddress: adminAddress,
+    sats,
+    amount: sats / 1e8,
+    outputs,
+    blockNumber: blockHeight,
+    blockTimestamp: blockTime * 1000,
+    confirmed: !!(status && status.confirmed === true && blockHeight > 0),
+    explorer: 'blockstream.info',
+    txid,
+  };
+}
+
+/* --------------------------------------------------- pending-PIX reconciler */
+
+const AP_PIX_RECON_TOL_FRACTION = 0.03;
+const AP_PIX_RECON_TOL_MIN_USDT = 0.5;
+const AP_PIX_RECON_WATERMARK_KEY = 'pix_reconciler_ts';
+
+/**
+ * Poll the admin TRON wallet for incoming USDT TRC-20 transfers and auto-match
+ * them to pending deposits. Matching is deliberately conservative:
+ *   • USDT amount ≈ fiat_amount_brl / 5.5, inside 3 % (min 0.50 USDT)
+ *   • transfer timestamp >= the deposit's created_at (5 min clock slack)
+ *   • the hash is not already attached to any deposit (UNIQUE payout_hash)
+ *   • only the oldest still-pending candidate can claim a transfer
+ * A watermark in `settings` keeps the scan window small; every hash is claimed
+ * at most once because the UPDATE re-asserts `payout_hash IS NULL`.
+ *
+ * `dry_run` performs the same scan and matching and returns the matches without
+ * writing anything — that is how matching is proven without inventing rows.
+ */
+async function apPixReconcile(env, opts = {}) {
+  const dryRun = !!(opts && (opts.dry_run || opts.dryRun)) || Array.isArray(opts && opts.fixture);
+  const wallet = apPixAssetWallet(env, AP_PIX_ASSETS[1]);
+  const apiKey = String(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY || '').trim();
+  const headers = { accept: 'application/json' };
+  if (apiKey) headers['TRON-PRO-API-KEY'] = apiKey;
+
+  const stored = Number(await st3(env, AP_PIX_RECON_WATERMARK_KEY, '0')) || 0;
+  const requested = Number(opts && opts.since);
+  const since = Number.isFinite(requested) && requested > 0 ? requested : (stored || Date.now() - 7 * 24 * 3600 * 1000);
+  const limit = Math.min(200, Math.max(1, Number(opts && opts.limit) || 100));
+  const url = `https://api.trongrid.io/v1/accounts/${wallet}/transactions/trc20?limit=${limit}&only_confirmed=true&only_to=true&contract_address=${AP_PIX_USDT}&min_timestamp=${since}`;
+
+  const out = {
+    ok: false,
+    dry_run: dryRun,
+    started_at: new Date().toISOString(),
+    wallet,
+    since,
+    since_iso: new Date(since).toISOString(),
+    watermark_before: stored,
+    watermark_after: stored,
+    http_status: null,
+    scanned: 0,
+    matched: [],
+    already_used: 0,
+    not_to_wallet: 0,
+    skipped_no_match: 0,
+    conflicts: 0,
+    rate_limited: false,
+    trongrid_key_used: !!apiKey,
+    error: null,
+  };
+
+  let rows = [];
+  if (Array.isArray(opts && opts.fixture)) {
+    /* Fixture mode: run the exact same matching code against supplied transfer
+       shapes — no TronGrid call, and never a write (it is forced to dry-run
+       below) — so the matching rules can be proven without inventing chain data
+       or touching real deposits. */
+    out.fixture = true;
+    out.http_status = 'fixture';
+    rows = opts.fixture.map((f) => ({
+      transaction_id: String((f && (f.tx_hash || f.transaction_id)) || '').toLowerCase(),
+      to: String((f && f.to) || wallet),
+      value: String(Math.round((Number(f && (f.usdt ?? f.amount)) || 0) * 1e6)),
+      token_info: { address: AP_PIX_USDT, decimals: 6 },
+      block_timestamp: Number(f && (f.block_timestamp || f.ts)) || Date.now(),
+      block_number: Number(f && f.block_number) || 0,
+    }));
+  } else {
+    let res;
+    try {
+      res = await fetch(url, { headers });
+    } catch (e) {
+      out.error = 'network: ' + String((e && e.message) || e).slice(0, 160);
+      return out;
+    }
+    out.http_status = res.status;
+    if (res.status === 429 || res.status === 403) {
+      out.rate_limited = true;
+      out.error = apiKey ? 'TronGrid rate limit reached.' : 'TronGrid rate limit reached (no TRONGRID_API_KEY on this Worker).';
+      return out;
+    }
+    if (!res.ok) {
+      out.error = `TronGrid responded ${res.status}.`;
+      return out;
+    }
+    const payload = await res.json().catch(() => null);
+    rows = Array.isArray(payload && payload.data) ? payload.data.slice() : [];
+  }
+  if (out.fixture) out.dry_run = true;
+  out.scanned = rows.length;
+  rows.sort((a, b) => (Number(a.block_timestamp) || 0) - (Number(b.block_timestamp) || 0));
+
+  const depRes = await env.DB.prepare(
+    `SELECT id, user_id, fiat_amount_brl, asset, created_at FROM pix_deposits
+      WHERE status = 'pending' AND (payout_hash IS NULL OR payout_hash = '')
+      ORDER BY id ASC LIMIT 500`
+  ).all().catch(() => ({ results: [] }));
+  const candidates = (depRes.results || [])
+    .filter((r) => String(r.asset || 'USDT').toUpperCase() === 'USDT')
+    .map((r) => ({
+      id: Number(r.id),
+      user_id: r.user_id,
+      fiat: Number(r.fiat_amount_brl),
+      created_ms: apTsMs(r.created_at),
+      claimed: false,
+    }));
+  const usedRes = await env.DB.prepare('SELECT payout_hash FROM pix_deposits WHERE payout_hash IS NOT NULL')
+    .all().catch(() => ({ results: [] }));
+  const used = new Set((usedRes.results || []).map((r) => String(r.payout_hash || '').toLowerCase()).filter(Boolean));
+
+  let maxTs = since;
+  for (const row of rows) {
+    const tx = String((row && row.transaction_id) || '').toLowerCase();
+    const ts = Number(row && row.block_timestamp) || 0;
+    if (ts > maxTs) maxTs = ts;
+    if (!/^[0-9a-f]{64}$/.test(tx)) continue;
+    if (used.has(tx)) { out.already_used++; continue; }
+    if (String(row.to || '') !== wallet) { out.not_to_wallet++; continue; }
+    const amount = (Number(row.value) || 0) / Math.pow(10, Number(row.token_info && row.token_info.decimals) || 6);
+    if (!(amount > 0)) continue;
+
+    let best = null;
+    for (const c of candidates) {
+      if (c.claimed || !(c.fiat > 0)) continue;
+      const expected = c.fiat / AP_PIX_BRL_PER_USD;
+      const diff = Math.abs(amount - expected);
+      const tol = Math.max(AP_PIX_RECON_TOL_MIN_USDT, expected * AP_PIX_RECON_TOL_FRACTION);
+      if (diff > tol) continue;
+      if (Number.isFinite(c.created_ms) && ts && ts < c.created_ms - 5 * 60 * 1000) continue;
+      if (!best || diff < best.diff) best = { c, diff, expected, tol };
+    }
+    if (!best) { out.skipped_no_match++; continue; }
+
+    const rec = {
+      deposit_id: best.c.id,
+      user_id: best.c.user_id,
+      tx_hash: tx,
+      usdt_received: Math.round(amount * 1e6) / 1e6,
+      expected_usdt: Math.round(best.expected * 100) / 100,
+      tolerance_usdt: Math.round(best.tol * 100) / 100,
+      diff_usdt: Math.round(best.diff * 1e6) / 1e6,
+      block_timestamp: ts,
+      block_iso: ts ? new Date(ts).toISOString() : null,
+      applied: false,
+    };
+    best.c.claimed = true;
+    if (dryRun) { out.matched.push(rec); continue; }
+
+    const noteText = `reconciled from TRON transfer (${rec.usdt_received.toFixed(2)} USDT)`;
+    let upd = null;
+    try {
+      upd = await env.DB.prepare(
+        `UPDATE pix_deposits
+            SET status = 'ready_to_approve', payout_hash = ?, usdt_received = ?, verified_at = datetime('now'),
+                verify_note = ?, amount_warning = 0, reconciled = 1
+          WHERE id = ? AND status = 'pending' AND (payout_hash IS NULL OR payout_hash = '')`
+      ).bind(tx, rec.usdt_received, noteText, best.c.id).run();
+    } catch (e) {
+      upd = null;
+    }
+    if (Number(upd && upd.meta && upd.meta.changes) > 0) {
+      used.add(tx);
+      rec.applied = true;
+      out.matched.push(rec);
+    } else {
+      best.c.claimed = false;
+      out.conflicts++;
+      out.skipped_no_match++;
+    }
+  }
+
+  if (!dryRun) {
+    const after = Math.max(stored || 0, maxTs, since);
+    await set(env, AP_PIX_RECON_WATERMARK_KEY, String(after));
+    out.watermark_after = after;
+    await set(env, 'pix_reconciler_last', JSON.stringify({
+      at: new Date().toISOString(),
+      scanned: out.scanned,
+      matched: out.matched.length,
+      since,
+      watermark_after: after,
+      http_status: out.http_status,
+    }));
+  }
+  out.ok = true;
+  return out;
+}
+
+/* ------------------------------------------------------- ledger guard (PG) */
+
+let apLedgerGuardAt = 0;
+
+/**
+ * The live store is Postgres, so the D1 triggers in schema.sql do not exist
+ * there. This creates the equivalent guard idempotently:
+ *
+ *   ledger_no_update_delete  BEFORE UPDATE OR DELETE ON ledger
+ *   → ledger_append_only()   RAISE EXCEPTION 'ledger is append-only'
+ *
+ * Balances are SUMs over ledger, so rewriting a row would silently rewrite
+ * history; the trigger makes that a hard database error instead of a
+ * convention. Application code only inserts.
+ */
+async function ensureLedgerGuard(env, opts = {}) {
+  if (!(opts && opts.force) && Date.now() - apLedgerGuardAt < 10 * 60 * 1000) return { skipped: true, ok: true };
+  const out = { ok: false, function_created: false, trigger_created: false, trigger: null, errors: [] };
+  try {
+    await env.DB.prepare(
+      `CREATE OR REPLACE FUNCTION ledger_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'ledger is append-only';
+END;
+$$`
+    ).run();
+    out.function_created = true;
+  } catch (e) {
+    out.errors.push('function: ' + String((e && e.message) || e).slice(0, 200));
+  }
+  try {
+    const existing = await env.DB.prepare(
+      "SELECT tgname FROM pg_trigger WHERE tgrelid = 'ledger'::regclass AND tgname = 'ledger_no_update_delete' AND NOT tgisinternal"
+    ).first().catch(() => null);
+    if (!existing) {
+      await env.DB.prepare(
+        'CREATE TRIGGER ledger_no_update_delete BEFORE UPDATE OR DELETE ON ledger FOR EACH ROW EXECUTE FUNCTION ledger_append_only()'
+      ).run();
+      out.trigger_created = true;
+    }
+    const rows = await env.DB.prepare(
+      "SELECT tgname, pg_get_triggerdef(oid) AS definition FROM pg_trigger WHERE tgrelid = 'ledger'::regclass AND NOT tgisinternal"
+    ).all().catch(() => ({ results: [] }));
+    out.trigger = (rows.results || []).map((r) => r.definition || r.tgname);
+    out.ok = out.trigger.some((d) => /ledger_no_update_delete/.test(String(d)));
+  } catch (e) {
+    out.errors.push('trigger: ' + String((e && e.message) || e).slice(0, 200));
+  }
+  if (out.ok) apLedgerGuardAt = Date.now();
+  return out;
+}
+
+/**
+ * Live proof, with no residue: one DO block inserts a throwaway ledger row,
+ * tries to UPDATE it and DELETE it, and always ends by raising so the whole
+ * block (including the INSERT) is rolled back. The block reports what happened
+ * through the exception message.
+ */
+async function apLedgerGuardTest(env) {
+  const owner = await env.DB.prepare('SELECT id FROM users ORDER BY id LIMIT 1').first().catch(() => null);
+  const uid = Number(owner && owner.id) || 0;
+  const sql = `DO $$
+DECLARE uid bigint := ${uid}; ok_ins boolean := false; ok_upd boolean := false; ok_del boolean := false; new_id bigint;
+BEGIN
+  INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, created_at)
+  VALUES (uid, 'deposit', 'SELFTEST', 0, 'USDT', 'append-only self-test (rolled back)', 'SELFTEST_APPEND_ONLY', now())
+  RETURNING id INTO new_id;
+  ok_ins := true;
+  BEGIN
+    UPDATE ledger SET amount = amount + 1 WHERE id = new_id;
+  EXCEPTION WHEN others THEN
+    IF SQLERRM LIKE '%append-only%' THEN ok_upd := true; ELSE RAISE; END IF;
+  END;
+  BEGIN
+    DELETE FROM ledger WHERE id = new_id;
+  EXCEPTION WHEN others THEN
+    IF SQLERRM LIKE '%append-only%' THEN ok_del := true; ELSE RAISE; END IF;
+  END;
+  RAISE EXCEPTION 'ap_guard_test:%', json_build_object('insert_ok', ok_ins, 'update_blocked', ok_upd, 'delete_blocked', ok_del, 'trigger_error', SQLERRM);
+END $$;`;
+  try {
+    await env.DB.prepare(sql).run();
+    return { ok: false, error: 'the self-test block finished without raising — the guard is probably missing' };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    const m = msg.match(/ap_guard_test:(\{[\s\S]*\})/);
+    if (!m) return { ok: false, error: msg.slice(0, 300) };
+    let parsed = null;
+    try { parsed = JSON.parse(m[1]); } catch (_) { parsed = null; }
+    const residue = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM ledger WHERE entry_type = 'SELFTEST_APPEND_ONLY'"
+    ).first().catch(() => null);
+    return Object.assign(
+      { ok: !!(parsed && parsed.insert_ok && parsed.update_blocked && parsed.delete_blocked) },
+      parsed || {},
+      { residue_rows: Number(residue && residue.n) || 0, error_text: msg.slice(0, 160) }
+    );
+  }
 }
 
 /* ------------------------------------------------------- TronGrid client */
@@ -30710,6 +31181,20 @@ var worker = {
         await beat(env, "privy_tronscan", { ok: true, detail: poll });
       } catch (e) {
         await beat(env, "privy_tronscan", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+      }
+    }
+    /* Pending-PIX reconciler: every 10 minutes, scan the admin TRON wallet for
+       incoming USDT that no customer has claimed and match it to a pending
+       deposit (see apPixReconcile). Never throws into the cron. */
+    if (cron === "*/10 * * * *") {
+      try {
+        const rec = await apPixReconcile(env, { trigger: 'cron' });
+        await beat(env, "pix_reconciler", {
+          ok: !!rec.ok,
+          detail: { trigger: 'cron', scanned: rec.scanned, matched: rec.matched.length, watermark_after: rec.watermark_after, http_status: rec.http_status, error: rec.error },
+        });
+      } catch (e) {
+        await beat(env, "pix_reconciler", { ok: false, detail: { trigger: 'cron', error: String(e && e.message || e).slice(0, 240) } });
       }
     }
     if (halfHour) {

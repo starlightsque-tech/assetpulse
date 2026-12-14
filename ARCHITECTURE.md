@@ -46,17 +46,35 @@ add a second balance system:
 | `wab` | withdrawable balance |
 | `bonus` | reward credit, welcome bonus |
 
-`ledger` is never updated or deleted by application code. The D1 drop-in adds
-SQLite triggers that make `UPDATE`/`DELETE` on `ledger` abort outright; the
-Postgres side relies on convention (the app only ever inserts) — see
-"Known gaps".
+`ledger` is append-only in both stores. The D1 drop-in ships SQLite triggers
+that abort `UPDATE`/`DELETE` on `ledger`; the live Postgres store gets the same
+guarantee from `ledger_append_only()` + the `ledger_no_update_delete` trigger,
+created idempotently by the Worker (`ensureLedgerGuard`, run from the PIX
+ensure-schema path and by `POST /api/admin/pix/ledger-guard`).
 
-## PIX deposit flow (both implementations)
+Consequence to know before shipping: the few legacy code paths that rewrote a
+ledger row (admin `/api/admin/ledger` edits, the withdrawal-amount adjustment,
+and the two `diag` cleanup deletes) now hit the trigger. The withdrawal path
+already swallows the error (the request succeeds, the ledger note is not
+rewritten); the admin ledger-edit endpoint returns a 500 instead of silently
+rewriting history; diag cleanups leave `…@assetpulse.test` residue behind. That
+is the intended trade-off — record a correction as a new row.
 
-1. `POST /api/deposits/pix/create` `{fiat_amount_brl}` → pending `pix_deposits` row + Guardarian URL.
-2. Browser opens the URL with `window.open(url,'_blank','noopener')`; the page then reveals step 2, the TXID box.
-3. `POST /api/deposits/pix/verify-tx` `{deposit_id, tx_hash}` → five on-chain checks → `ready_to_approve`.
-4. `GET /api/admin/deposits/pix` → admin queue.
+## Deposit flow (both implementations)
+
+1. `POST /api/deposits/pix/create` `{fiat_amount_brl, asset}` where `asset` is
+   `BTC` or `USDT` → pending `pix_deposits` row (`asset`, `network`) + a
+   Guardarian URL whose `crypto_currencies_list` contains only those two assets
+   and whose fiat rail list is left unrestricted.
+2. Browser opens the URL with `window.open(url,'_blank','noopener')`; the page
+   then reveals step 2 with the wallet for the chosen asset (copy button) and the
+   TXID box.
+3. `POST /api/deposits/pix/verify-tx` `{deposit_id, tx_hash}` → five on-chain
+   checks on the chain named by the deposit row (TronGrid for USDT,
+   blockstream.info for BTC) → `ready_to_approve`.
+   The `*/10` cron also reconciles unclaimed incoming USDT into `pending` rows
+   (`POST /api/admin/pix/reconcile` for on-demand runs).
+4. `GET /api/admin/deposits/pix` → admin queue (asset, reconciled badge, explorer link).
 5. `POST /api/admin/deposits/<id>/approve` → one atomic statement: claim, deposit ledger row, USDT mirror, $10 welcome bonus (once), 8.5% referral bonus. Idempotent.
 
 See `PIX-DEPOSIT.md` for the provider URL details and the security checks.

@@ -55,7 +55,7 @@
 <body>
 <header class="top">
   <img src="/assets/app-icon.png" alt="AssetPulse" />
-  <div><h1>PIX deposits</h1><p>Guardarian · BRL → USDT TRC-20 · verified on-chain</p></div>
+  <div><h1>PIX deposits</h1><p>Guardarian · BRL → BTC / USDT (TRC-20) · verified on-chain</p></div>
   <div class="sp">
     <a class="mi" href="/admin">← Admin console</a>
     <a class="mi" href="/pix-deposit">Deposit page</a>
@@ -70,22 +70,24 @@
       <div class="stat"><span>Ready to approve</span><b id="n-ready">0</b></div>
       <div class="stat"><span>Approved today</span><b id="n-approved">0</b></div>
       <div class="stat"><span>Awaiting TXID</span><b id="n-pending">0</b></div>
-      <div class="stat"><span>Admin wallet</span><b style="font-size:11px;word-break:break-all" id="wallet">—</b></div>
+      <div class="stat"><span>Admin wallets</span><b style="font-size:10px;word-break:break-all;line-height:1.5" id="wallet">—</b></div>
     </div>
 
     <section class="card">
-      <h2>Verified, waiting for credit <span class="count" id="c-ready">0</span></h2>
+      <h2>Verified, waiting for credit <span class="count" id="c-ready">0</span>
+        <button class="btn" id="reconcile" type="button" style="margin-left:auto">Run reconciler</button>
+      </h2>
       <div class="tw"><table>
-        <thead><tr><th># / created</th><th>Investor</th><th>BRL</th><th>USDT verified</th><th>Transaction</th><th>Bonus</th><th>Action</th></tr></thead>
-        <tbody id="ready"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+        <thead><tr><th># / created</th><th>Investor</th><th>Asset</th><th>BRL</th><th>Verified amount</th><th>Transaction</th><th>Bonus</th><th>Action</th></tr></thead>
+        <tbody id="ready"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
       </table></div>
     </section>
 
     <section class="card">
       <h2>History</h2>
       <div class="tw"><table>
-        <thead><tr><th># / date</th><th>Investor</th><th>BRL</th><th>USDT</th><th>Status</th><th>Approved by</th><th>Transaction</th></tr></thead>
-        <tbody id="history"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+        <thead><tr><th># / date</th><th>Investor</th><th>Asset</th><th>BRL</th><th>Amount</th><th>Status</th><th>Approved by</th><th>Transaction</th></tr></thead>
+        <tbody id="history"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
       </table></div>
     </section>
   </div>
@@ -114,8 +116,19 @@
     return { status: r.status, body: j || {} };
   }
 
-  function txLink(h) {
-    return h ? `<a href="https://tronscan.org/#/transaction/${encodeURIComponent(h)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(short(h))} ↗</a>` : '<span class="dim">—</span>';
+  function txLink(h, asset) {
+    if (!h) return '<span class="dim">—</span>';
+    const base = String(asset || 'USDT').toUpperCase() === 'BTC' ? 'https://mempool.space/tx/' : 'https://tronscan.org/#/transaction/';
+    return `<a href="${base}${encodeURIComponent(h)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(short(h))} ↗</a>`;
+  }
+
+  function assetPill(r) {
+    const isBtc = String(r.asset || 'USDT').toUpperCase() === 'BTC';
+    return `<span class="badge">${isBtc ? 'BTC' : 'USDT'}</span><div class="dim">${isBtc ? 'Bitcoin on-chain' : 'TRC-20 · TRON'}</div>`;
+  }
+
+  function unitOf(r) {
+    return String(r.asset || 'USDT').toUpperCase() === 'BTC' ? 'BTC' : 'USDT';
   }
 
   function render(data) {
@@ -131,24 +144,26 @@
       <tr data-row="${esc(r.id)}">
         <td>#${esc(r.id)}<div class="dim">${esc(String(r.created_at || '').slice(0, 16))}</div></td>
         <td>${esc(r.email || '—')}<div class="dim">id ${esc(r.user_id)}${r.full_name ? ' · ' + esc(r.full_name) : ''}</div></td>
+        <td>${assetPill(r)}</td>
         <td><b>R$ ${money(r.fiat_amount_brl)}</b></td>
-        <td><b>${money(r.usdt_received)} USDT</b>${Number(r.amount_warning) ? '<div class="warn">amount off — review</div>' : ''}${r.verify_note ? `<div class="dim">${esc(r.verify_note)}</div>` : ''}</td>
-        <td>${txLink(r.payout_hash)}</td>
+        <td><b>${money(r.usdt_received, unitOf(r) === 'BTC' ? 8 : 2)} ${unitOf(r)}</b>${Number(r.amount_warning) ? '<div class="warn">amount off — review</div>' : ''}${Number(r.reconciled) ? '<div class="badge">reconciled</div>' : ''}${r.verify_note ? `<div class="dim">${esc(r.verify_note)}</div>` : ''}</td>
+        <td>${txLink(r.payout_hash, r.asset)}</td>
         <td>${Number(r.welcome_bonus_preview) ? `<span class="badge">+$10 first deposit</span>` : '<span class="dim">—</span>'}${r.referred_by ? '<div class="dim">referred · 8.5% to referrer</div>' : ''}</td>
         <td><button class="btn" data-approve="${esc(r.id)}">Approve</button></td>
-      </tr>`).join('') : '<tr><td colspan="7" class="empty">Nothing waiting. Verified PIX deposits appear here.</td></tr>';
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">Nothing waiting. Verified PIX deposits appear here.</td></tr>';
 
     const hist = [...approved, ...(data.rejected || [])];
     $('#history').innerHTML = hist.length ? hist.map((r) => `
       <tr>
         <td>#${esc(r.id)}<div class="dim">${esc(String(r.approved_at || r.created_at || '').slice(0, 16))}</div></td>
         <td>${esc(r.email || '—')}</td>
+        <td>${assetPill(r)}</td>
         <td>R$ ${money(r.fiat_amount_brl)}</td>
-        <td>${money(r.usdt_received)} USDT</td>
+        <td>${money(r.usdt_received, unitOf(r) === 'BTC' ? 8 : 2)} ${unitOf(r)}</td>
         <td><span class="pill ${r.status === 'approved' ? 'ok' : 'bad'}">${esc(r.status)}</span></td>
         <td>${esc(r.approved_by || '—')}</td>
-        <td>${txLink(r.payout_hash)}</td>
-      </tr>`).join('') : '<tr><td colspan="7" class="empty">No settled deposits yet.</td></tr>';
+        <td>${txLink(r.payout_hash, r.asset)}</td>
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">No settled deposits yet.</td></tr>';
   }
 
   async function load() {
@@ -160,7 +175,12 @@
     $('#console').style.display = 'block';
 
     const cfg = await api('/api/pix/config');
-    if (cfg.body && cfg.body.admin_wallet) $('#wallet').textContent = cfg.body.admin_wallet;
+    const w = (cfg.body && cfg.body.admin_wallets) || {};
+    if (w.BTC || w.USDT) {
+      $('#wallet').innerHTML = `BTC <span class="mono">${esc(w.BTC || '—')}</span><br>USDT <span class="mono">${esc(w.USDT || '—')}</span>`;
+    } else if (cfg.body && cfg.body.admin_wallet) {
+      $('#wallet').textContent = cfg.body.admin_wallet;
+    }
 
     const { status, body } = await api('/api/admin/deposits/pix');
     if (status !== 200 || !body.ok) {
@@ -169,6 +189,22 @@
     }
     render(body);
   }
+
+  const rec = $('#reconcile');
+  if (rec) rec.addEventListener('click', async () => {
+    rec.disabled = true;
+    const label = rec.textContent;
+    rec.textContent = 'Scanning…';
+    const { status, body } = await api('/api/admin/pix/reconcile', { method: 'POST', body: '{}' });
+    rec.disabled = false;
+    rec.textContent = label;
+    if (status !== 200 || !body.ok) {
+      toast(body.error || `Reconciler failed (HTTP ${status}).`, true);
+      return;
+    }
+    toast(`Reconciler scanned ${body.scanned} transfers, matched ${body.matched.length}${body.watermark_after ? ` · watermark ${new Date(Number(body.watermark_after)).toISOString().slice(0, 16)}Z` : ''}.`);
+    await load();
+  });
 
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-approve]');

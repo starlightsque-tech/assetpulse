@@ -26,9 +26,11 @@ database_id = "08a53751-ccd2-474f-ad81-e13ca059861c"  # existing assetpulse_data
 migrations_dir = "cloudflare/migrations"
 
 [vars]
-# Payout wallet for every PIX deposit. Public on purpose — it is printed on the
-# deposit page so the customer can copy it into Guardarian.
-ADMIN_TRON_WALLET = "TDU1sfxkTUP7KA1wcmks8BmbEA3nrHJsZk"
+# Payout wallets for deposits. Public on purpose — printed on the deposit page
+# so the customer can copy them into Guardarian. USDT is TRC-20 (TRON); BTC is
+# on-chain Bitcoin and is verified against blockstream.info.
+ADMIN_TRON_WALLET = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs"
+ADMIN_BTC_WALLET = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
 # Optional: names only. Put the real values in .dev.vars (local) or
 # `wrangler secret put` (deployed). Never commit them.
 #   TRONGRID_API_KEY        raises the TronGrid rate limit; the flow works

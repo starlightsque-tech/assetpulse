@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS pix_deposits (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   fiat_amount_brl   REAL    NOT NULL,
-  asset             TEXT    NOT NULL DEFAULT 'USDT',
+  -- 'USDT' (TRC-20, verified on TronGrid) or 'BTC' (Bitcoin on-chain,
+  -- verified on blockstream.info)
+  asset             TEXT    NOT NULL DEFAULT 'USDT' CHECK (asset IN ('USDT','BTC')),
   network           TEXT    NOT NULL DEFAULT 'TRC20',
   status            TEXT    NOT NULL DEFAULT 'pending'
                     CHECK (status IN ('pending','ready_to_approve','approved','rejected','expired')),
@@ -27,6 +29,9 @@ CREATE TABLE IF NOT EXISTS pix_deposits (
   approved_by       TEXT,
   approved_at       TEXT,
   amount_warning    INTEGER NOT NULL DEFAULT 0,
+  -- 1 when the pending-PIX reconciler matched this row from an on-chain
+  -- transfer instead of the customer pasting the TXID
+  reconciled        INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
