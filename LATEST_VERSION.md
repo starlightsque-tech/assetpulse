@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1344` |
-| Published at | `2026-12-14 13:46 UTC` |
+| Version | `2026.12.14-1348` |
+| Published at | `2026-12-14 13:50 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `dbbff54` (Privy login/embedded wallets/onramp deposits/USDT withdrawals; see PRIVY.md) |
