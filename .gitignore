@@ -1,2 +1,9 @@
 backups/
 files/
+.secrets/
+node_modules/
+.wrangler/
+.dev.vars
+work/
+*.log
+tools/sedJ8w9JE

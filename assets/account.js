@@ -2267,6 +2267,7 @@ VIEWS.admin = async () => {
       <div><h1 class="display text-[18px] font-bold">Admin console</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side · support build v4</p></div>
       <div class="flex items-center gap-1.5">
         <a class="btn btn-green btn-sm" href="/admin/tracker">Live visitor tracker</a>
+        <a class="btn btn-ghost btn-sm" href="/admin/privy">Privy deposits</a>
         <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
       </div>
     </div>

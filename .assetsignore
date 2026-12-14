@@ -1,3 +1,15 @@
 failover-worker/
 tools/
 backups/
+.secrets/
+src/
+work/
+node_modules/
+.github/
+cloudflare/
+worker/
+worker-patches/
+android/
+download/
+*.md
+.git/

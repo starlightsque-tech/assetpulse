@@ -1087,6 +1087,22 @@ export default {
         return new Response(page.body, { status: 200, headers: h });
       }
     }
+    /* Privy pages: /admin/privy has no extension and /signup is the same
+       Privy login (accounts are created on first login). */
+    if (url.pathname === '/admin/privy') {
+      const page = await env.ASSETS.fetch(new Request(new URL('/admin/privy.html', url.origin).toString(), request));
+      const h = new Headers(page.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'no-store');
+      return new Response(page.body, { status: page.status, headers: h });
+    }
+    if (url.pathname === '/signup') {
+      const page = await env.ASSETS.fetch(new Request(new URL('/login.html', url.origin).toString(), request));
+      const h = new Headers(page.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'no-store');
+      return new Response(page.body, { status: page.status, headers: h });
+    }
     /* /team/<slug> is a client-rendered profile, but Pages has no file with that
        extensionless name and would answer it as an octet-stream download. Serve
        the profile shell as HTML so the router can read the slug. */

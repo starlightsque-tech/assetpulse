@@ -16,7 +16,9 @@ trap 'rm -rf "$STAGE"' EXIT
 
 tar -C "$ROOT" \
   --exclude=.git --exclude=failover-worker --exclude=tools --exclude=backups \
-  --exclude='*.md' --exclude=.assetsignore -cf - . | tar -C "$STAGE" -xf -
+  --exclude=.secrets --exclude=src --exclude=work --exclude=.github \
+  --exclude=cloudflare --exclude=worker --exclude=worker-patches \
+  --exclude=node_modules --exclude='*.md' --exclude=.assetsignore -cf - . | tar -C "$STAGE" -xf -
 
 cd "$STAGE"
-npx --yes wrangler@3 pages deploy . --project-name assetpulse --branch main --commit-dirty=true
+npx --yes wrangler@3 pages deploy . --project-name "${PAGES_PROJECT:-assetpulse-app}" --branch main --commit-dirty=true

@@ -462,7 +462,12 @@ function appHeader(me, title) {
       <div class="flex h-14 items-center gap-2">
         <button class="grid h-9 w-9 place-items-center rounded-lg hover:bg-white/10" data-burger aria-label="Menu">${ICONS.menu}</button>
         <span class="display text-[15px] font-semibold">${esc(title)}</span>
+        ${me ? `<span class="ml-2 hidden min-w-0 items-center gap-1.5 rounded-lg bg-white/10 px-2 py-1 text-[10.5px] text-white/80 md:flex" title="${esc(me.email || '')} · ${esc(me.walletTron || me.walletEvm || '')}">
+          <span class="max-w-[160px] truncate">${esc(me.email || '')}</span>
+          ${me.walletTron || me.walletEvm ? `<span class="text-white/30">·</span><code class="text-[#f0cf6a]">${esc((me.walletTron || me.walletEvm).slice(0, 6))}…${esc((me.walletTron || me.walletEvm).slice(-4))}</code>` : ''}
+        </span>` : ''}
         <div class="ml-auto flex items-center gap-1">
+          ${me ? `<button class="hidden h-8 items-center rounded-lg px-2 text-[10.5px] text-white/70 hover:bg-white/10 hover:text-white sm:inline-flex" data-logout>Log out</button>` : ''}
           ${langSelect(true)}
           <a class="relative grid h-8 w-8 place-items-center rounded-lg hover:bg-white/10" href="/dashboard#notifications" title="${t('notifications')}">
             ${ICONS.bell}<span class="absolute right-1 top-1 hidden h-1.5 w-1.5 rounded-full bg-[#ff5b5b]" data-bell-dot></span>
