@@ -10,13 +10,13 @@
 | Published at | `2026-12-14 15:45 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `dbbff54` (Privy login/embedded wallets/onramp deposits/USDT withdrawals; see PRIVY.md) |
+| Build commit | `538d9d2` (PIX direct deposit; Privy removed from the live site — see ARCHITECTURE.md and PIX-DEPOSIT.md) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
 | Pages deployment | production alias assetpulse-app.pages.dev, live `/version.json` stamp `2026.12.14-1241` (2026-12-14 12:41 UTC) |
-| Worker (API) | `app` — content-only re-PUT 2026-12-14 12:41 UTC (bindings/crons preserved); migration `cloudflare/migrations/2026-12-14-privy-wallets-deposits.sql` (assetpulse_database) applied 23/23 statements 12:32 UTC |
+| Worker (API) | `app` — content-only re-PUT with the PIX module (bindings/crons preserved); secrets `ADMIN_TRON_WALLET` set, `PRIVY_APP_SECRET`/`PRIVY_ADMIN_EMAIL` left in place unused, no `TRONGRID_API_KEY` (public rate limit) |
 
 ## Rules for every future build
 
