@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.13-1841` |
-| Published at | `2026-12-13 18:41 UTC` |
+| Version | `2026.12.14-1124` |
+| Published at | `2026-12-14 11:25 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `4b23228` (Investor pool results by day: new "Active capital" column between investor pool and daily P&L; invest-card.js v=38, account.js v=113) |
