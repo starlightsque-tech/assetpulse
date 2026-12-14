@@ -1090,7 +1090,11 @@ export default {
     /* Privy pages: /admin/privy has no extension and /signup is the same
        Privy login (accounts are created on first login). */
     if (url.pathname === '/admin/privy') {
-      const page = await env.ASSETS.fetch(new Request(new URL('/admin/privy.html', url.origin).toString(), request));
+      /* Ask for the clean path: Pages 308s /x.html to /x, which would loop here. */
+      const page = await env.ASSETS.fetch(new Request(new URL('/admin/privy', url.origin).toString(), {
+        method: 'GET',
+        headers: { accept: 'text/html' },
+      }));
       const h = new Headers(page.headers);
       h.set('content-type', 'text/html; charset=utf-8');
       h.set('cache-control', 'no-store');
