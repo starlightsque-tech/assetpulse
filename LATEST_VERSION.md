@@ -10,13 +10,13 @@
 | Published at | `2026-12-14 12:42 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `f60accb` (Daily accrual audit: per-plan daily cap with recorded cap reason, idempotent per-investment/day accrual, only closed days auto-distributed, net-of-fee milestone and Completed ledger; account.js v=115, ledger-card.js v=38, app.js v=62) |
+| Build commit | `dbbff54` (Privy login/embedded wallets/onramp deposits/USDT withdrawals; see PRIVY.md) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | `b8c6c2d8` (2026-12-14 11:48 UTC, production alias assetpulse-app.pages.dev; live `/version.json` stamp `2026.12.14-1147`) |
-| Worker (API) | `app` — content-only re-PUT 2026-12-14 11:48 UTC (deployed bundle md5 `d47b680a2588241b3e9c2f110469174e`; bindings/crons preserved); migration `cloudflare/migrations/2026-12-14-accrual-audit.sql` (assetpulse_database) **applied** 11:45 UTC, and `2026-12-14-index-fee-and-capital-source.sql` + `2026-12-14-book-deal-labels.sql` from the prior build. Patch notes in `worker-patches/2026-12-14-accrual-audit.md` |
+| Pages deployment | production alias assetpulse-app.pages.dev, live `/version.json` stamp `2026.12.14-1241` (2026-12-14 12:41 UTC) |
+| Worker (API) | `app` — content-only re-PUT 2026-12-14 12:41 UTC (bindings/crons preserved); migration `cloudflare/migrations/2026-12-14-privy-wallets-deposits.sql` (assetpulse_database) applied 23/23 statements 12:32 UTC |
 
 ## Rules for every future build
 
