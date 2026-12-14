@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.14-1833` |
-| Published at | `2026-12-14 18:34 UTC` |
+| Version | `2026.12.14-2020` |
+| Published at | `2026-12-14 19:20 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `main` after “Recover live build 2026.12.14-1749” (Privy purged, single Fund account card, /buy-crypto in-app provider popups with frame_url + prefill) |
@@ -15,11 +15,37 @@
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-1833`, build `b0abe71` |
-| Worker (API) | `app` — content-only re-PUT, etag `e694dc83a5fe7198c4c2405bc55f14a379ce7419017e75a3ff19a29c140cc8a4`; **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
-| Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); fiat rails unrestricted on Guardarian |
+| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-2020` |
+| Worker (API) | `app` — content-only re-PUT 2026-12-14 19:24 UTC (Transak + fund-context); **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
+| Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); six on-ramp providers, Transak by default |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.14-2020
+
+- **Transak added as the sixth on-ramp provider and made the default** everywhere
+  (provider table order, `AP_ONRAMP_DEFAULT_PROVIDER`, `pix_deposits.provider`
+  default, create/providers routes, page default selection).
+  URL: `https://global.transak.com/?apiKey=&defaultFiatCurrency=&defaultFiatAmount=`
+  `&defaultCryptoCurrency=&networks=tron|bitcoin&walletAddress=`
+  `&disableWalletAddressForm=true&productsAvailed=buy&themeColor=10b981&hideMenu=true`.
+  Embeds only with `TRANSAK_API_KEY`; otherwise the in-app manual-payout panel.
+- **Provider picker is a single-select checkbox dropdown** (listbox/option roles,
+  one checked row, arrow keys + Enter + Escape, closes on outside click, works on
+  mobile). The closed control and the summary keep provider + amount + asset
+  visible.
+- **Worldwide fund page**: no Brazil-only framing, 29 fiat currencies, and the
+  default currency comes from the account's registered country
+  (`users.country` → `GET /api/pix/fund-context`), with a geo fallback and USD
+  for anything unknown. The page states the pre-selection and the user can
+  change it.
+- **Edge/Worker parity**: `_worker.js` answers `/api/pix/fund-context` itself and
+  always returns all six providers with `frame_url`, `embed_mode`, `needs_key`,
+  `key_env` and `prefill`; `worker/app-worker.js` carries the same logic and was
+  redeployed (40 bindings and 4 crons unchanged).
+- New placeholders only: `TRANSAK_API_KEY`, `TRANSAK_ACCESS_TOKEN`,
+  `TRANSAK_WEBHOOK_SECRET`.
+- Cache bump: `account.js` v118, `app.js` v66, `app-theme.css` v7.
 
 ## What changed in 2026.12.14-1900
 
