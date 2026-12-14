@@ -10,13 +10,13 @@
 | Published at | `2026-12-14 11:48 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `c3d96ed` (Index funding fee on profit, real-user capital pool with company fallback, trade-centre genuine losses; pool card on dashboard + active plans, three admin cards; invest-card.js v=39, account.js v=114, portal-admin.js v=32) |
+| Build commit | `f60accb` (Daily accrual audit: per-plan daily cap with recorded cap reason, idempotent per-investment/day accrual, only closed days auto-distributed, net-of-fee milestone and Completed ledger; account.js v=115, ledger-card.js v=38, app.js v=62) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | `0d52048c` / `82a7ab6c` (2026-12-14 11:25 UTC, production alias assetpulse-app.pages.dev; live `/version.json` stamp `2026.12.14-1124`) |
-| Worker (API) | `app` — content-only re-PUT 2026-12-14 11:25 UTC with the new engine (deployed bundle byte-identical to `worker/app-worker.js`, md5 `a9ad5d34ff0b5846f19952011978219d`; 35 bindings / crons preserved); migration `cloudflare/migrations/2026-12-14-index-fee-and-capital-source.sql` (assetpulse_database) and `2026-12-14-book-deal-labels.sql` (assetpulse_book) — **applied** 2026-12-14 11:1x UTC, worker self-heals the same columns on boot; patch notes in `worker-patches/2026-12-14-index-fee-capital-source.md` |
+| Pages deployment | `b8c6c2d8` (2026-12-14 11:48 UTC, production alias assetpulse-app.pages.dev; live `/version.json` stamp `2026.12.14-1147`) |
+| Worker (API) | `app` — content-only re-PUT 2026-12-14 11:48 UTC (deployed bundle md5 `d47b680a2588241b3e9c2f110469174e`; bindings/crons preserved); migration `cloudflare/migrations/2026-12-14-accrual-audit.sql` (assetpulse_database) **applied** 11:45 UTC, and `2026-12-14-index-fee-and-capital-source.sql` + `2026-12-14-book-deal-labels.sql` from the prior build. Patch notes in `worker-patches/2026-12-14-accrual-audit.md` |
 
 ## Rules for every future build
 
