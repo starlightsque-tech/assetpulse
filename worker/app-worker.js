@@ -17602,7 +17602,7 @@ var AP_FONT = {
   '(': [2,4,8,8,8,4,2], ')': [8,4,2,2,2,4,8], '#': [10,10,31,10,31,10,10],
   '!': [4,4,4,4,4,0,4], '?': [14,17,1,2,4,0,4], '&': [12,18,20,8,21,18,13],
   '*': [0,4,21,14,21,4,0], '=': [0,0,31,0,31,0,0], "'": [4,4,8,0,0,0,0],
-  '\u00B7': [0,0,0,12,12,0,0], '_': [0,0,0,0,0,0,31]
+  '\u00B7': [0,0,0,12,12,0,0], '_': [0,0,0,0,0,0,31], '"': [10,10,10,0,0,0,0]
 };
 function apCanvas(w, h, bg) {
   const px = new Uint8Array(w * h * 4);
@@ -17628,7 +17628,11 @@ function apCanvas(w, h, bg) {
     text(x, y, str, scale, col, spacing) {
       const sp = spacing == null ? 1 : spacing;
       let cx = x;
-      const s = String(str == null ? '' : str).toUpperCase();
+      const s = String(str == null ? '' : str)
+        .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+        .replace(/[\u201C\u201D\u201E]/g, '"')
+        .replace(/[\u2013\u2014]/g, '-')
+        .toUpperCase();
       for (const ch of s) {
         const g = AP_FONT[ch] || AP_FONT['?'];
         for (let row = 0; row < 7; row++) {
@@ -17680,7 +17684,12 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
     rate: (Number(r.pool_rate) || 0) * (Math.abs(Number(r.pool_rate) || 0) <= 1 ? 100 : 1),
     paid: Number(r.paid_amount) || 0
   })).slice(-7);
-  const maxRate = Math.max(1, ...series.map((s) => s.rate)) * 1.25;
+  const rates = series.map((s) => s.rate).filter((v) => v > 0).sort((a, b) => a - b);
+  const median = rates.length ? rates[Math.floor(rates.length / 2)] : 1;
+  const cap = Math.max(0.5, median * 4);
+  const peak = Math.min(Math.max(0.5, ...series.map((s) => s.rate)), cap);
+  const maxRate = peak * 1.15;
+  const capped = series.some((s) => s.rate > maxRate);
   c.text(chartX, chartY - 26, 'POOL RATE % (LAST 7 SETTLEMENTS)', 2, DIM);
   for (let g = 0; g <= 4; g++) {
     const y = chartY + chartH - (chartH * g / 4);
@@ -17693,17 +17702,18 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
     const slot = chartW / series.length;
     const bw = Math.min(58, slot * 0.55);
     series.forEach((s, i) => {
-      const bh = Math.max(3, Math.round(chartH * (s.rate / maxRate)));
+      const bh = Math.max(3, Math.round(chartH * Math.min(1, s.rate / maxRate)));
       const x = chartX + i * slot + (slot - bw) / 2;
       const y = chartY + chartH - bh;
       c.rect(x, y, bw, bh, s.rate >= 0 ? GREEN : RED);
       c.rect(x, y, bw, Math.min(6, bh), [110, 231, 183]);
-      const lbl = s.rate.toFixed(2) + '%';
+      const lbl = (s.rate > maxRate ? '+' : '') + s.rate.toFixed(2) + '%';
       c.text(x + bw / 2 - c.textWidth(lbl, 2) / 2, y - 22, lbl, 2, TEXT);
       const d = s.day ? s.day.slice(5) : '';
       c.text(x + bw / 2 - c.textWidth(d, 2) / 2, chartY + chartH + 14, d, 2, DIM);
     });
   }
+  if (capped) c.text(chartX + chartW - 210, chartY + 6, '+ = ABOVE SCALE', 2, DIM);
   c.hline(chartX, chartX + chartW, chartY + chartH, [70, 86, 112]);
   c.vline(chartX, chartY, chartY + chartH, [70, 86, 112]);
 
