@@ -24086,10 +24086,16 @@ function apTronscanTransfersFromInfo(info, adminWallet) {
       out.push({ amount: amt, to, contract });
     }
   };
-  if (info.tokenTransferInfo) push(info.tokenTransferInfo);
-  if (Array.isArray(info.trc20TransferInfo)) info.trc20TransferInfo.forEach(push);
-  if (Array.isArray(info.tokenTransferInfo)) info.tokenTransferInfo.forEach(push);
-  if (Array.isArray(info.trc20TransferInfoList)) info.trc20TransferInfoList.forEach(push);
+  /* Prefer the full trc20TransferInfo list when present so a transfer that
+     appears in both fields is never counted twice. */
+  if (Array.isArray(info.trc20TransferInfo) && info.trc20TransferInfo.length) {
+    info.trc20TransferInfo.forEach(push);
+  } else if (Array.isArray(info.tokenTransferInfo)) {
+    info.tokenTransferInfo.forEach(push);
+  } else if (info.tokenTransferInfo) {
+    push(info.tokenTransferInfo);
+  }
+  if (!out.length && Array.isArray(info.trc20TransferInfoList)) info.trc20TransferInfoList.forEach(push);
   return out;
 }
 async function apCheckTrc20Deposit(env, txHash, claimed, adminWallet) {
@@ -24142,17 +24148,19 @@ async function apTronscanIncoming(env, adminWallet, limit = 50) {
     seen.add(h);
     out.push({ tx_hash: h, amount, confirmed: !!confirmed, block_ts: Number(blockTs) || null });
   };
-  const u1 = 'https://apilist.tronscanapi.com/api/account/token_trc20/transfers?limit=' + limit +
-    '&start=0&toAddress=' + encodeURIComponent(wallet) +
-    '&contract_address=' + encodeURIComponent(AP_TRC20_USDT_CONTRACT) + '&confirm=true';
+  const u1 = 'https://apilist.tronscanapi.com/api/token_trc20/transfers?limit=' + limit +
+    '&start=0&sort=-timestamp&count=true&relatedAddress=' + encodeURIComponent(wallet) +
+    '&contract_address=' + encodeURIComponent(AP_TRC20_USDT_CONTRACT);
   const j1 = await apTronscanFetchJson(u1);
   if (j1) {
     const rows = j1.token_transfers || j1.data || j1.transfers || [];
     for (const r of Array.isArray(rows) ? rows : []) {
       const to = String(r.to_address || r.toAddress || '').trim();
-      if (to && to !== wallet) continue;
+      if (to !== wallet) continue;
       const contract = String(r.contract_address || (r.tokenInfo && r.tokenInfo.tokenId) || '').trim();
-      if (contract && contract !== AP_TRC20_USDT_CONTRACT) continue;
+      if (contract !== AP_TRC20_USDT_CONTRACT) continue;
+      if (String(r.event_type || 'Transfer') !== 'Transfer') continue;
+      if (String(r.contractRet || 'SUCCESS').toUpperCase() === 'REVERT') continue;
       const dec = Number(r.tokenInfo && r.tokenInfo.tokenDecimal) || Number(r.decimals) || 6;
       const raw = r.quant ?? r.amount_str ?? r.amount ?? '0';
       const amt = typeof raw === 'number' ? raw : apBigToNum(String(raw).replace(/[^0-9]/g, '') || '0', dec);
