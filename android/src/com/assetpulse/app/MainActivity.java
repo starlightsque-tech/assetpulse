@@ -56,8 +56,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612036;
-    private static final String VERSION_NAME = "1.2.2";
+    private static final int VERSION_CODE = 202612037;
+    private static final String VERSION_NAME = "1.2.3";
 
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 

@@ -10,6 +10,5 @@ cloudflare/
 worker/
 worker-patches/
 android/
-download/
 *.md
 .git/

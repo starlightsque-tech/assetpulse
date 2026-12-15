@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.assetpulse.app"
-    android:versionCode="202612036"
-    android:versionName="1.2.2">
+    android:versionCode="202612037"
+    android:versionName="1.2.3">
   <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
   <!-- lets the in-app update hand the downloaded APK to the system installer -->
