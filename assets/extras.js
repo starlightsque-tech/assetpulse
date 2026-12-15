@@ -1902,6 +1902,46 @@ export const EXTRA_ADMIN_TABS = {
         </div></td>
       </tr>`).join('')}
       </tbody></table></div></div>`;
+    /* Manual USDT deposits submitted from the Provider-Choice Directory */
+    try {
+      const mdRes = await api('/api/admin/manual-deposits');
+      const mds = (mdRes && mdRes.deposits) || [];
+      const wrap = document.createElement('div');
+      wrap.className = 'card p-4 mt-3';
+      wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (BSC / BEP20)</h2><span class="badge-on">${mds.length}</span></div>
+        <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Provider</th><th>Method</th><th>Amount</th><th>TX Hash</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        ${mds.map((d) => `<tr>
+          <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')}</div></td>
+          <td><b>${esc(d.provider || 'Other')}</b><div class="text-[10px] text-muted">${esc(dateShort(d.created_at))}</div></td>
+          <td class="text-[11px]">${esc(d.method || 'USDT BSC (BEP20)')}</td>
+          <td class="numeric">${Number(d.amount || 0).toFixed(2)} USDT</td>
+          <td><a class="font-mono text-[10.5px]" href="https://bscscan.com/tx/${esc(String(d.tx_hash || ''))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${String(d.status) === 'COMPLETED' ? 'badge-live' : String(d.status) === 'FAILED' || String(d.status) === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
+          <td><div class="flex flex-wrap gap-1">
+            <button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${esc(String(d.id))}">Verify on BSCScan</button>
+            <button type="button" class="btn btn-green btn-sm" data-md-approve="${esc(String(d.id))}">Approve</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${esc(String(d.id))}">Reject</button>
+          </div></td>
+        </tr>`).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}
+        </tbody></table></div>`;
+      panel.appendChild(wrap);
+      wrap.querySelectorAll('[data-md-recheck]').forEach((b) => (b.onclick = async () => {
+        b.disabled = true; b.textContent = 'Checking…';
+        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdRecheck}/recheck`, { method: 'POST', body: '{}' }); toast(r.message || 'Checked.'); EXTRA_ADMIN_TABS.deposits(panel); }
+        catch (err) { toast(err.message, 'err'); b.disabled = false; b.textContent = 'Verify on BSCScan'; }
+      }));
+      wrap.querySelectorAll('[data-md-approve]').forEach((b) => (b.onclick = async () => {
+        b.disabled = true;
+        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved.'); EXTRA_ADMIN_TABS.deposits(panel); }
+        catch (err) { toast(err.message, 'err'); b.disabled = false; }
+      }));
+      wrap.querySelectorAll('[data-md-reject]').forEach((b) => (b.onclick = async () => {
+        if (!confirm('Reject this manual deposit?')) return;
+        b.disabled = true;
+        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); EXTRA_ADMIN_TABS.deposits(panel); }
+        catch (err) { toast(err.message, 'err'); b.disabled = false; }
+      }));
+    } catch (_) {}
     panel.querySelectorAll('[data-slip]').forEach((b) => (b.onclick = () => {
       const row = deposits.find((d) => String(d.id) === String(b.dataset.slip));
       if (!row || !row.slip) return;

@@ -1,16 +1,20 @@
 package com.assetpulse.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -22,6 +26,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.AlphaAnimation;
+import android.webkit.JavascriptInterface;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
@@ -30,8 +35,11 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -63,8 +71,16 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private ImageView splash;
+    private FrameLayout rootView;
+    private FrameLayout internalOverlay;
+    private WebView internalWeb;
+    private String internalProviderName = "";
+    private String internalAddress = "";
+    private String internalNetwork = "";
+    private PermissionRequest pendingPermissionRequest;
     private ValueCallback<Uri[]> filePathCallback;
     private static final int FILE_CHOOSER = 1101;
+    private static final int CAMERA_PERMISSION_REQ = 1201;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean updateDialogOpen = false;
     private long pendingDownloadId = -1;
@@ -75,6 +91,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         root.setBackgroundColor(0xFFF6F7F9);
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(
@@ -98,6 +115,7 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setUserAgentString(s.getUserAgentString() + " AssetpulseApp/" + VERSION_NAME + " (" + VERSION_CODE + ")");
@@ -105,6 +123,8 @@ public class MainActivity extends Activity {
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         }
         CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().flush();
+        web.addJavascriptInterface(new InternalBrowserBridge(), "AssetPulseAndroid");
         web.setBackgroundColor(0xFFF6F7F9);
 
         web.setWebViewClient(new WebViewClient() {
@@ -145,7 +165,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
-                request.deny();
+                handlePermissionRequest(request);
             }
         });
 
@@ -161,6 +181,284 @@ public class MainActivity extends Activity {
 
         registerDownloadReceiver();
         checkForUpdate(false);
+    }
+
+    /* ------------------------------------------------- internal WebView tab */
+
+    private int dp(int v) {
+        return Math.round(getResources().getDisplayMetrics().density * v);
+    }
+
+    private Button makeBarButton(String label, int color, int textColor) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(11f);
+        b.setTextColor(textColor);
+        b.setAllCaps(false);
+        b.setBackgroundColor(color);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    public class InternalBrowserBridge {
+        @JavascriptInterface
+        public void openInternalBrowser(final String url, final String providerName, final String providerId,
+                                        final String bscWallet, final String solanaWallet, final String network) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    showInternalBrowser(url, providerName, providerId, bscWallet, solanaWallet, network);
+                }
+            });
+        }
+    }
+
+    private void showInternalBrowser(String url, String providerName, String providerId,
+                                     String bscWallet, String solanaWallet, String network) {
+        if (internalOverlay != null) closeInternalBrowser(null);
+        internalProviderName = providerName == null ? "Provider" : providerName;
+        boolean sol = "solana".equalsIgnoreCase(network) && solanaWallet != null && solanaWallet.length() > 0;
+        internalNetwork = sol ? "Solana (SOL)" : "BSC (BEP20)";
+        internalAddress = sol ? solanaWallet : (bscWallet == null ? "" : bscWallet);
+
+        final FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.WHITE);
+        overlay.setClickable(true);
+        internalOverlay = overlay;
+
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        overlay.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        /* top toolbar — #7c3aed */
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setBackgroundColor(Color.parseColor("#7c3aed"));
+        top.setPadding(dp(6), dp(4), dp(6), dp(4));
+        Button back = makeBarButton("←", Color.parseColor("#7c3aed"), Color.WHITE);
+        Button fwd = makeBarButton("→", Color.parseColor("#7c3aed"), Color.WHITE);
+        Button refresh = makeBarButton("↻", Color.parseColor("#7c3aed"), Color.WHITE);
+        TextView title = new TextView(this);
+        title.setText("🔒 Secure Checkout - AssetPulse - Buying on " + internalProviderName);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(12f);
+        title.setSingleLine(true);
+        title.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(6), 0, dp(6), 0);
+        Button close = makeBarButton("✕", Color.parseColor("#7c3aed"), Color.WHITE);
+        top.addView(back, new LinearLayout.LayoutParams(dp(42), dp(44)));
+        top.addView(fwd, new LinearLayout.LayoutParams(dp(42), dp(44)));
+        top.addView(refresh, new LinearLayout.LayoutParams(dp(42), dp(44)));
+        top.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        top.addView(close, new LinearLayout.LayoutParams(dp(42), dp(44)));
+        column.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+
+        /* purple 2dp progress line */
+        View progress = new View(this);
+        progress.setBackgroundColor(Color.parseColor("#a78bfa"));
+        column.addView(progress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)));
+
+        /* internal provider WebView */
+        final WebView iw = new WebView(this);
+        internalWeb = iw;
+        WebSettings is = iw.getSettings();
+        is.setJavaScriptEnabled(true);
+        is.setDomStorageEnabled(true);
+        is.setDatabaseEnabled(true);
+        is.setLoadWithOverviewMode(true);
+        is.setUseWideViewPort(true);
+        is.setSupportZoom(true);
+        is.setBuiltInZoomControls(true);
+        is.setDisplayZoomControls(false);
+        is.setMediaPlaybackRequiresUserGesture(false);
+        is.setJavaScriptCanOpenWindowsAutomatically(true);
+        is.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        is.setUserAgentString(is.getUserAgentString() + " AssetpulseApp/" + VERSION_NAME + " (" + VERSION_CODE + ")");
+        if (Build.VERSION.SDK_INT >= 21) {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(iw, true);
+        }
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().flush();
+        iw.setBackgroundColor(Color.WHITE);
+        iw.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String scheme = u == null || u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+                /* Keep every http/https provider page inside this WebView. */
+                return !(scheme.equals("http") || scheme.equals("https"));
+            }
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                String lower = url == null ? "" : url.toLowerCase();
+                return !(lower.startsWith("http://") || lower.startsWith("https://"));
+            }
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+            }
+        });
+        iw.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb,
+                                             FileChooserParams params) {
+                return openFileChooser(cb);
+            }
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                handlePermissionRequest(request);
+            }
+        });
+        column.addView(iw, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        /* bottom bar */
+        LinearLayout bottom = new LinearLayout(this);
+        bottom.setOrientation(LinearLayout.HORIZONTAL);
+        bottom.setBackgroundColor(Color.WHITE);
+        bottom.setPadding(dp(6), dp(6), dp(6), dp(6));
+        Button addr = makeBarButton("Show Admin Address", Color.parseColor("#f1f3f7"), Color.parseColor("#111418"));
+        Button help = makeBarButton("Need Help?", Color.parseColor("#f1f3f7"), Color.parseColor("#111418"));
+        Button sent = makeBarButton("I Have Sent - Verify", Color.parseColor("#7c3aed"), Color.WHITE);
+        bottom.addView(addr, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        bottom.addView(help, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        bottom.addView(sent, new LinearLayout.LayoutParams(0, dp(42), 1.2f));
+        column.addView(bottom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (iw.canGoBack()) iw.goBack();
+                else confirmCloseInternal();
+            }
+        });
+        fwd.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { if (iw.canGoForward()) iw.goForward(); }
+        });
+        refresh.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { iw.reload(); }
+        });
+        close.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { confirmCloseInternal(); }
+        });
+        addr.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showAdminAddressDialog(); }
+        });
+        help.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closeInternalBrowser("help"); }
+        });
+        sent.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closeInternalBrowser("sent"); }
+        });
+
+        if (rootView != null) rootView.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        iw.loadUrl(url == null ? "about:blank" : url);
+    }
+
+    private boolean openFileChooser(ValueCallback<Uri[]> cb) {
+        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+        filePathCallback = cb;
+        try {
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("*/*");
+            startActivityForResult(Intent.createChooser(pick, "Choose a file"), FILE_CHOOSER);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            filePathCallback = null;
+            return false;
+        }
+    }
+
+    private void handlePermissionRequest(final PermissionRequest request) {
+        if (request == null) return;
+        boolean needCamera = false;
+        for (String r : request.getResources()) {
+            if (r != null && (r.contains("VIDEO_CAPTURE") || r.contains("AUDIO_CAPTURE"))) needCamera = true;
+        }
+        if (!needCamera || Build.VERSION.SDK_INT < 23
+                || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            request.grant(request.getResources());
+            return;
+        }
+        pendingPermissionRequest = request;
+        requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, CAMERA_PERMISSION_REQ);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == CAMERA_PERMISSION_REQ) {
+            PermissionRequest req = pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (req != null) {
+                boolean granted = false;
+                for (int g : grantResults) if (g == PackageManager.PERMISSION_GRANTED) granted = true;
+                if (granted) req.grant(req.getResources());
+                else req.deny();
+            }
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    private void showAdminAddressDialog() {
+        final String address = internalAddress == null ? "" : internalAddress;
+        String msg = "Send your USDT to this address:\n\n" + address
+                + "\n\nNetwork: USDT " + internalNetwork
+                + "\n\nSend ONLY USDT on " + internalNetwork
+                + ", not another network, or funds will be lost.";
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("AssetPulse Secure Wallet")
+                .setMessage(msg)
+                .setPositiveButton("Copy Address", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        try {
+                            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                            cm.setPrimaryClip(ClipData.newPlainText("AssetPulse USDT address", address));
+                            Toast.makeText(MainActivity.this, "Address copied.", Toast.LENGTH_SHORT).show();
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this, "Copy failed — press and hold the address.", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void confirmCloseInternal() {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Leave secure checkout?")
+                .setMessage("Leave secure checkout? Your progress on " + internalProviderName + " stays in your provider account.")
+                .setPositiveButton("Confirm", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { closeInternalBrowser("sent"); }
+                })
+                .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { closeInternalBrowser("back"); }
+                })
+                .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                    public void onCancel(DialogInterface d) { }
+                })
+                .show();
+    }
+
+    private void closeInternalBrowser(String result) {
+        if (internalOverlay != null) {
+            try { rootView.removeView(internalOverlay); } catch (Exception ignored) {}
+            internalOverlay = null;
+        }
+        if (internalWeb != null) {
+            try { internalWeb.stopLoading(); } catch (Exception ignored) {}
+            try { internalWeb.setVisibility(View.GONE); } catch (Exception ignored) {}
+            try { internalWeb.destroy(); } catch (Exception ignored) {}
+            internalWeb = null;
+        }
+        if (result != null && web != null) {
+            final String r = result.replace("'", "");
+            web.evaluateJavascript("window.__apInternalBrowserClosed && window.__apInternalBrowserClosed('" + r + "')", null);
+        }
     }
 
     private void registerDownloadReceiver() {
@@ -211,10 +509,9 @@ public class MainActivity extends Activity {
             for (String h : INTERNAL_HOSTS) {
                 if (host.equals(h) || host.endsWith("." + h)) return false;
             }
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, uri));
-            } catch (ActivityNotFoundException ignored) {
-            }
+            /* Keep provider / external web pages inside AssetPulse's native
+               internal WebView — never hand them to Chrome. */
+            showInternalBrowser(uri.toString(), host, "", "", "", "bsc");
             return true;
         }
         if (scheme.equals("tel") || scheme.equals("mailto") || scheme.equals("whatsapp")
@@ -410,8 +707,9 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (keyCode == KeyEvent.KEYCODE_BACK && web != null) {
-            if (web.canGoBack()) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (internalOverlay != null) { confirmCloseInternal(); return true; }
+            if (web != null && web.canGoBack()) {
                 web.goBack();
                 return true;
             }
@@ -428,6 +726,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         try { if (downloadReceiver != null) unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
+        if (internalWeb != null) { try { internalWeb.destroy(); } catch (Exception ignored) {} internalWeb = null; }
         if (web != null) {
             web.setVisibility(View.GONE);
             web.destroy();

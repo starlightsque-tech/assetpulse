@@ -4,14 +4,14 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=63';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=64';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=2';
-import { openInternalBrowserTab } from './internal-browser.js?v=3';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=3';
+import { openInternalBrowserTab } from './internal-browser.js?v=4';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -581,11 +581,10 @@ VIEWS.deposit = async () => {
   try { providerResp = await api('/api/providers'); } catch (_) { providerResp = null; }
   const rawList = providerResp && Array.isArray(providerResp.providers) ? providerResp.providers : PROVIDER_DEFAULTS;
   const providers = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS);
-  const TRC20_FALLBACK = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
-  const EVM_FALLBACK = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
-  const trc20Address = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.walletAddress || providerResp.admin_wallet_address)) || TRC20_FALLBACK).trim();
-  const evmAddress = String((providerResp && (providerResp.admin_usdt_evm || providerResp.admin_usdt_bsc || providerResp.admin_evm_address)) || EVM_FALLBACK).trim();
-  const walletFor = (network) => network === 'evm' ? evmAddress : trc20Address;
+  const BSC_FALLBACK = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+  const bscAddress = String((providerResp && (providerResp.admin_usdt_bsc || providerResp.admin_usdt_evm || providerResp.admin_wallet_address || providerResp.admin_evm_address)) || BSC_FALLBACK).trim();
+  const solanaAddress = String((providerResp && providerResp.admin_usdt_solana) || '').trim();
+  const walletFor = (network) => (network === 'solana' && solanaAddress) ? solanaAddress : bscAddress;
   let hist = null;
   try { hist = await api('/api/deposits'); } catch (_) {}
   const recent = (hist && hist.deposits || []).slice(0, 5);
@@ -595,7 +594,7 @@ VIEWS.deposit = async () => {
     countryTouched: false,
     method: 'all',
     selectedId: '',
-    network: 'trc20',
+    network: 'bsc',
     lang: 'en',
   };
   try { state.selectedId = localStorage.getItem('ap_selected_provider') || ''; } catch (_) {}
@@ -607,9 +606,9 @@ VIEWS.deposit = async () => {
   const saveSelected = () => { try { if (state.selectedId) localStorage.setItem('ap_selected_provider', state.selectedId); else localStorage.removeItem('ap_selected_provider'); } catch (_) {} };
   const tr = (k, vars) => tDep(state.lang, k, vars || {});
   const countryOptions = () => [
-    ['NG', 'Nigeria - NGN'],
-    ['BR', 'Brazil - BRL'],
-    ['OTHER', 'Other - USD'],
+    ['NG', '🇳🇬 Nigeria - NGN'],
+    ['BR', '🇧🇷 Brazil - BRL'],
+    ['OTHER', '🌍 Other - USD'],
   ];
   const methodLabel = (m) => {
     if (m === 'all') return tr('allMethods');
@@ -683,24 +682,6 @@ VIEWS.deposit = async () => {
         <h1 class="display" style="font-size:21px;font-weight:800">${esc(tr('title'))}</h1>
         <p class="ap-dep-note" style="margin-top:5px;font-size:12.5px">${esc(tr('subtitle'))}</p>
       </div>
-      <div class="ap-dep-card" data-network-card>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div>
-            <h2 style="font-size:13.5px;font-weight:700">AssetPulse USDT deposit address</h2>
-            <div class="ap-dep-note">Default: USDT TRC20 (Tron). EVM is a backup — choose it only if the TRC20 network is unavailable.</div>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="ap-ib-btn ${state.network === 'trc20' ? 'ap-dep-purple' : ''}" data-net="trc20" style="${state.network === 'trc20' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">TRC20 (default)</button>
-            <button type="button" class="ap-ib-btn ${state.network === 'evm' ? 'ap-dep-purple' : ''}" data-net="evm" style="${state.network === 'evm' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">EVM backup</button>
-          </div>
-        </div>
-        <div class="ap-ib-addr" data-net-addr style="margin-top:10px">${esc(walletFor(state.network))}</div>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
-          <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">${state.network === 'evm' ? 'EVM · BSC (BEP20) — backup' : 'USDT · TRC20 (Tron) — default'}</span>
-          <button type="button" class="ap-ib-btn" data-net-copy>Copy address</button>
-        </div>
-        <div class="ap-dep-warn" style="margin-top:8px">${state.network === 'evm' ? 'EVM backup — use only when TRC20 is unavailable. Send ONLY USDT on BSC (BEP20), or funds will be lost.' : 'Send ONLY USDT on TRC20 (Tron), or funds will be lost.'}</div>
-      </div>
       <div class="ap-dep-card grid gap-3 sm:grid-cols-2">
         <div>
           <label class="ap-dep-label" for="ap-country-sel">${esc(tr('country'))}</label>
@@ -714,6 +695,24 @@ VIEWS.deposit = async () => {
             ${paymentMethodsForCountry(state.country).map(([v]) => `<option value="${v}" ${v === state.method ? 'selected' : ''}>${esc(methodLabel(v))}</option>`).join('')}
           </select>
         </div>
+      </div>
+      <div class="ap-dep-card" data-network-card>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div>
+            <h2 style="font-size:13.5px;font-weight:700">AssetPulse Secure Wallet — USDT deposit address</h2>
+            <div class="ap-dep-note">Default: USDT BSC (BEP20).${solanaAddress ? ' Solana is available as an optional network.' : ''}</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="ap-ib-btn ${state.network === 'bsc' ? 'ap-dep-purple' : ''}" data-net="bsc" style="${state.network === 'bsc' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">BSC (default)</button>
+            ${solanaAddress ? `<button type="button" class="ap-ib-btn ${state.network === 'solana' ? 'ap-dep-purple' : ''}" data-net="solana" style="${state.network === 'solana' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">Solana (optional)</button>` : ''}
+          </div>
+        </div>
+        <div class="ap-ib-addr" data-net-addr style="margin-top:10px">${esc(walletFor(state.network))}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">${state.network === 'solana' ? 'USDT · Solana (SOL) — optional' : 'USDT · BSC (BEP20) — default'}</span>
+          <button type="button" class="ap-ib-btn" data-net-copy>Copy address</button>
+        </div>
+        <div class="ap-dep-warn" style="margin-top:8px">${state.network === 'solana' ? 'Send ONLY USDT on Solana (SOL), or funds will be lost.' : 'Send ONLY USDT on BSC (BEP20), or funds will be lost.'}</div>
       </div>
       <div class="ap-dep-card">
         <div data-dd-host></div>
@@ -736,8 +735,8 @@ VIEWS.deposit = async () => {
           provider: p,
           walletAddress: walletFor(state.network),
           network: state.network,
-          walletTrc20: trc20Address,
-          walletEvm: evmAddress,
+          walletBsc: bscAddress,
+          walletSolana: solanaAddress,
           lang: state.lang,
           onClose: () => {},
           onSent: (used) => { state.selectedId = used && used.id ? used.id : state.selectedId; saveSelected(); renderVerify(used || p); },
@@ -759,7 +758,7 @@ VIEWS.deposit = async () => {
         paintDetail(p);
       },
     });
-    host.querySelectorAll('[data-net]').forEach((b) => { b.onclick = () => { state.network = b.dataset.net === 'evm' ? 'evm' : 'trc20'; renderHome(); }; });
+    host.querySelectorAll('[data-net]').forEach((b) => { b.onclick = () => { state.network = b.dataset.net === 'solana' && solanaAddress ? 'solana' : 'bsc'; renderHome(); }; });
     const netCopy = host.querySelector('[data-net-copy]');
     if (netCopy) netCopy.onclick = async () => {
       const ok = await copyToClipboard(walletFor(state.network));
@@ -783,8 +782,8 @@ VIEWS.deposit = async () => {
           provider: selected,
           walletAddress: walletFor(state.network),
           network: state.network,
-          walletTrc20: trc20Address,
-          walletEvm: evmAddress,
+          walletBsc: bscAddress,
+          walletSolana: solanaAddress,
           lang: state.lang,
           onClose: () => {},
           onSent: (used) => { state.selectedId = used && used.id ? used.id : selected.id; saveSelected(); renderVerify(used || selected); },
@@ -2334,18 +2333,14 @@ ADMIN_TABS.providers = async (panel) => {
   panel.innerHTML = `<div class="space-y-3">
     <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Admin USDT Wallet Addresses</h2>
-      <p class="mt-1 text-[11px] text-muted">Default USDT deposit address is TRC20 (Tron). The EVM address is offered as a selectable backup in the deposit flow when TRC20 is unavailable. Never send funds to any other address.</p>
+      <p class="mt-1 text-[11px] text-muted">Admin USDT Wallet Address — BSC (0x...) is the "AssetPulse Secure Wallet" shown in the deposit flow. Admin USDT Wallet Address — Solana is optional. Never send funds to any other address.</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
-          <label class="field-label">Admin USDT TRC20 Address — Default (T...)</label>
-          <input class="field font-mono text-[11.5px]" data-w-trc value="${escAttr(settings.admin_usdt_trc20 || settings.admin_trc20_address || 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP')}" placeholder="T..." />
+          <label class="field-label">Admin USDT Wallet Address — BSC (0x...) — AssetPulse Secure Wallet</label>
+          <input class="field font-mono text-[11.5px]" data-w-bsc value="${escAttr(settings.admin_usdt_bsc || settings.admin_usdt_evm || '0xC52848f92e2a778E3099908F3e9c01c2106375E0')}" placeholder="0x..." />
         </div>
         <div>
-          <label class="field-label">Admin USDT EVM Address — Backup (0x...)</label>
-          <input class="field font-mono text-[11.5px]" data-w-evm value="${escAttr(settings.admin_usdt_evm || settings.admin_usdt_bsc || '0xC52848f92e2a778E3099908F3e9c01c2106375E0')}" placeholder="0x..." />
-        </div>
-        <div>
-          <label class="field-label">Admin USDT Solana Address (optional)</label>
+          <label class="field-label">Admin USDT Wallet Address — Solana (optional)</label>
           <input class="field font-mono text-[11.5px]" data-w-sol value="${escAttr(settings.admin_usdt_solana || '')}" placeholder="Solana address (optional)" />
         </div>
       </div>
@@ -2380,7 +2375,7 @@ ADMIN_TABS.providers = async (panel) => {
 
     <div class="card p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (TRC20 / EVM)</h2>
+        <h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (BSC / BEP20)</h2>
         <span class="badge-on">${deposits.length}</span>
       </div>
       <div class="table-wrap mt-3"><table class="data">
@@ -2406,11 +2401,10 @@ ADMIN_TABS.providers = async (panel) => {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      const evmVal = panel.querySelector('[data-w-evm]').value.trim();
+      const bscVal = panel.querySelector('[data-w-bsc]').value.trim();
       const r = await api('/api/admin/payment-settings', { method: 'POST', body: JSON.stringify({
-        admin_usdt_trc20: panel.querySelector('[data-w-trc]').value.trim(),
-        admin_usdt_evm: evmVal,
-        admin_usdt_bsc: evmVal,
+        admin_usdt_bsc: bscVal,
+        admin_usdt_evm: bscVal,
         admin_usdt_solana: panel.querySelector('[data-w-sol]').value.trim(),
       }) });
       toast(r.message || 'Wallet settings saved.');

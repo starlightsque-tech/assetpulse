@@ -23852,6 +23852,510 @@ async function uniqueRefCode(env, username) {
   return `${code}${Date.now().toString().slice(-4)}`;
 }
 __name(uniqueRefCode, "uniqueRefCode");
+
+/* ==========================================================================
+   AssetPulse Provider-Choice Directory — providers, admin settings, manual
+   USDT (BSC / BEP20) deposit verification. No aggregator APIs.
+   ========================================================================== */
+const AP_BSC_USDT_CONTRACT = '0x55d398326f99059ff775485246999027b3197955';
+const AP_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const AP_DEFAULT_BSC_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+
+function apDefaultProviders() {
+  return [
+    { id: 'fonbnk', name: 'Fonbnk', logo: 'https://www.google.com/s2/favicons?sz=64&domain=fonbnk.com', website: 'https://pay.fonbnk.com', best_for: 'NGN Bank, BRL Pix, Airtime', fee: '~1%', fee_detail: '', time: '1-5 mins', methods: ['Bank', 'Pix', 'Mobile Money'], countries: ['NG', 'BR'], enabled: true, order: 1, order_br: 1, order_ng: 1, rating: 4.8, description: 'Fast local bank, Pix and mobile money checkout with low fees.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+    { id: 'moonpay', name: 'MoonPay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=moonpay.com', website: 'https://buy.moonpay.com', best_for: 'Card, Apple Pay', fee: '~4%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay', 'Google Pay'], countries: ['All'], enabled: true, order: 2, order_br: 5, order_ng: 4, rating: 4.5, description: 'Global card and wallet checkout for buying crypto quickly.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+    { id: 'transak', name: 'Transak', logo: 'https://www.google.com/s2/favicons?sz=64&domain=transak.com', website: 'https://global.transak.com', best_for: 'Bank, Card', fee: '~2%', fee_detail: '', time: '3-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: true, order: 3, order_br: 4, order_ng: 2, rating: 4.6, description: 'Bank transfer and card purchases in 150+ countries.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+    { id: 'ramp', name: 'Ramp Network', logo: 'https://www.google.com/s2/favicons?sz=64&domain=ramp.network', website: 'https://app.ramp.network', best_for: 'EU/US Card', fee: '~2.9%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Bank'], countries: ['Other'], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: 'Card and bank checkout for EU and US customers.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+    { id: 'mercuryo', name: 'Mercuryo', logo: 'https://www.google.com/s2/favicons?sz=64&domain=mercuryo.io', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+    { id: 'banxa', name: 'Banxa', logo: 'https://www.google.com/s2/favicons?sz=64&domain=banxa.com', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+    { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+    { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true }
+  ];
+}
+
+function apArr(v) {
+  if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean);
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (!t) return [];
+    if (t.startsWith('[')) { try { const j = JSON.parse(t); if (Array.isArray(j)) return j.map((x) => String(x).trim()).filter(Boolean); } catch (_) {} }
+    return t.split(',').map((x) => x.trim()).filter(Boolean);
+  }
+  return [];
+}
+function apBool(v, dflt) {
+  if (v === undefined || v === null) return dflt;
+  if (typeof v === 'boolean') return v;
+  const s = String(v).toLowerCase();
+  return s === '1' || s === 'true' || s === 'on' || s === 'yes';
+}
+function apNum(v, dflt) {
+  if (v === undefined || v === null || v === '') return dflt;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : dflt;
+}
+function apSlug(v) {
+  return String(v || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+function apCleanProvider(raw, base) {
+  const b = base || {};
+  const out = {
+    id: apSlug(raw.id || b.id || raw.name || b.name),
+    name: String(raw.name !== undefined ? raw.name : (b.name || '')).trim().slice(0, 80),
+    logo: String(raw.logo !== undefined ? raw.logo : (b.logo || '')).trim().slice(0, 500),
+    website: String(raw.website !== undefined ? raw.website : (b.website || raw.url || '')).trim().slice(0, 500),
+    best_for: String(raw.best_for !== undefined ? raw.best_for : (raw.bestFor !== undefined ? raw.bestFor : (b.best_for || ''))).trim().slice(0, 160),
+    fee: String(raw.fee !== undefined ? raw.fee : (b.fee || '')).trim().slice(0, 120),
+    fee_detail: String(raw.fee_detail !== undefined ? raw.fee_detail : (raw.feeDetail !== undefined ? raw.feeDetail : (b.fee_detail || ''))).trim().slice(0, 240),
+    time: String(raw.time !== undefined ? raw.time : (b.time || '')).trim().slice(0, 80),
+    methods: raw.methods !== undefined ? apArr(raw.methods) : (b.methods || []),
+    countries: raw.countries !== undefined ? apArr(raw.countries) : (b.countries || []),
+    enabled: raw.enabled !== undefined ? apBool(raw.enabled, true) : (b.enabled !== false),
+    order: apNum(raw.order !== undefined ? raw.order : (raw.order_num !== undefined ? raw.order_num : b.order), 99),
+    order_br: apNum(raw.order_br !== undefined ? raw.order_br : b.order_br, null),
+    order_ng: apNum(raw.order_ng !== undefined ? raw.order_ng : b.order_ng, null),
+    rating: Math.max(0, Math.min(5, apNum(raw.rating !== undefined ? raw.rating : b.rating, 4.5))),
+    description: String(raw.description !== undefined ? raw.description : (b.description || '')).trim().slice(0, 500),
+    warning: String(raw.warning !== undefined ? raw.warning : (b.warning || '')).trim().slice(0, 500),
+    supports_wallet_query: raw.supports_wallet_query !== undefined ? apBool(raw.supports_wallet_query, true) : (b.supports_wallet_query !== false),
+    supports_pix_br: raw.supports_pix_br !== undefined ? apBool(raw.supports_pix_br, false) : !!b.supports_pix_br
+  };
+  if (out.order_br === null) delete out.order_br;
+  if (out.order_ng === null) delete out.order_ng;
+  return out;
+}
+async function apGetProviders(env) {
+  try {
+    const raw = await setting3(env, 'providers', '');
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr) && arr.length) return arr.map((p, i) => apCleanProvider(p, apDefaultProviders().find((d) => d.id === p.id) || {}));
+    }
+  } catch (_) {}
+  return apDefaultProviders();
+}
+async function apSaveProviders(env, list) {
+  await setSetting2(env, 'providers', JSON.stringify(list));
+}
+async function apWalletSettings(env) {
+  const bscRaw = String(await setting3(env, 'admin_usdt_bsc', '') || await setting3(env, 'admin_usdt_evm', '') || (env && env.ADMIN_EVM_ADDRESS) || AP_DEFAULT_BSC_WALLET).trim();
+  const sol = String(await setting3(env, 'admin_usdt_solana', '') || '').trim();
+  return {
+    admin_usdt_bsc: bscRaw || AP_DEFAULT_BSC_WALLET,
+    admin_usdt_evm: bscRaw || AP_DEFAULT_BSC_WALLET,
+    admin_usdt_solana: sol,
+    admin_wallet_address: bscRaw || AP_DEFAULT_BSC_WALLET,
+    admin_secure_wallet: 'AssetPulse Secure Wallet'
+  };
+}
+let apManualSchemaReady = false;
+async function apEnsureManualSchema(env) {
+  if (apManualSchemaReady) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS manual_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER NOT NULL,
+       provider TEXT NOT NULL DEFAULT '',
+       method TEXT NOT NULL DEFAULT 'USDT BSC (BEP20)',
+       amount REAL NOT NULL DEFAULT 0,
+       tx_hash TEXT NOT NULL,
+       status TEXT NOT NULL DEFAULT 'PENDING',
+       reason TEXT,
+       credited INTEGER NOT NULL DEFAULT 0,
+       verified_at TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       reviewed_by TEXT,
+       reviewed_at TEXT
+     )`
+  ).run();
+  await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)').run().catch(() => {});
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)').run().catch(() => {});
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'").run().catch(() => {});
+  apManualSchemaReady = true;
+}
+async function apBscRpc(env, method, params) {
+  const urls = ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com', 'https://binance.llamarpc.com'];
+  for (const u of urls) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const r = await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!r.ok) continue;
+      const j = await r.json();
+      if (j && j.result !== undefined) return j.result;
+    } catch (_) {}
+  }
+  return null;
+}
+async function apBscScanTxInfo(env, txHash) {
+  const key = String((env && env.BSCSCAN_API_KEY) || '').trim();
+  const urls = [];
+  const u1 = new URL('https://api.bscscan.com/api');
+  u1.searchParams.set('module', 'transaction');
+  u1.searchParams.set('action', 'gettxinfo');
+  u1.searchParams.set('txhash', txHash);
+  if (key) u1.searchParams.set('apikey', key);
+  urls.push(u1.toString());
+  try {
+    for (const u of urls) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      const r = await fetch(u, { headers: { accept: 'application/json' }, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => null);
+      if (j && j.result && typeof j.result === 'object') return j.result;
+    }
+  } catch (_) {}
+  return null;
+}
+function apHexToDec(hex) {
+  try { return BigInt(hex || '0x0').toString(); } catch (_) { return '0'; }
+}
+function apBigToNum(str, decimals) {
+  try {
+    const s = String(str || '0');
+    if (s.length <= decimals) return Number('0.' + '0'.repeat(decimals - s.length) + s);
+    return Number(s.slice(0, s.length - decimals) + '.' + s.slice(s.length - decimals));
+  } catch (_) { return 0; }
+}
+async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
+  const hash = String(txHash || '').toLowerCase();
+  const wallet = String(adminWallet || '').toLowerCase().replace(/^0x/, '');
+  const result = { status: 'PENDING', reason: 'TX not found yet, wait 2 mins and tap Retry.', amount: 0, to: null, source: null };
+  if (!/^0x[0-9a-f]{64}$/.test(hash)) return { status: 'FAILED', reason: 'Invalid transaction hash.', amount: 0 };
+  if (!/^[0-9a-f]{40}$/.test(wallet)) return { status: 'PENDING', reason: 'Admin BSC wallet is not configured.', amount: 0 };
+
+  /* 1) BSCScan gettxinfo (as specified) — also provides native tx target. */
+  const info = await apBscScanTxInfo(env, hash);
+  if (info) result.source = 'bscscan';
+  let receipt = null;
+  try { receipt = await apBscRpc(env, 'eth_getTransactionReceipt', [hash]); } catch (_) {}
+  if (!receipt && info && String(info.blockNumber || '') !== '' && Number(info.blockNumber) > 0) {
+    result.status = 'PENDING';
+    result.reason = 'Transaction is still pending confirmation.';
+    return result;
+  }
+  if (!receipt) {
+    /* try BSCScan proxy receipt if RPC unavailable */
+    try {
+      const key = String((env && env.BSCSCAN_API_KEY) || '').trim();
+      const u = new URL('https://api.bscscan.com/api');
+      u.searchParams.set('module', 'proxy');
+      u.searchParams.set('action', 'eth_getTransactionReceipt');
+      u.searchParams.set('txhash', hash);
+      if (key) u.searchParams.set('apikey', key);
+      const r = await fetch(u.toString(), { headers: { accept: 'application/json' } });
+      const j = await r.json().catch(() => null);
+      if (j && j.result && typeof j.result === 'object') receipt = j.result;
+    } catch (_) {}
+  }
+  if (!receipt) return result;
+
+  if (String(receipt.status || '').toLowerCase() !== '0x1') {
+    return { status: 'FAILED', reason: 'Transaction failed on-chain (reverted).', amount: 0 };
+  }
+  let total = 0;
+  let toSeen = null;
+  const logs = Array.isArray(receipt.logs) ? receipt.logs : [];
+  for (const log of logs) {
+    const addr = String(log.address || '').toLowerCase();
+    const topics = Array.isArray(log.topics) ? log.topics : [];
+    if (addr !== AP_BSC_USDT_CONTRACT) continue;
+    if (String(topics[0] || '').toLowerCase() !== AP_TRANSFER_TOPIC) continue;
+    const toTopic = String(topics[2] || '').toLowerCase();
+    if (!toTopic.endsWith(wallet)) continue;
+    const raw = apHexToDec(log.data);
+    total += apBigToNum(raw, 18);
+    toSeen = '0x' + wallet;
+  }
+  /* Fallback: native transfer directly to admin wallet (rare, but BSCScan gettxinfo reports it) */
+  if (!(total > 0) && info) {
+    const to = String(info.to || '').toLowerCase();
+    const val = apBigToNum(apHexToDec(info.value), 18);
+    if (to === '0x' + wallet && val > 0) {
+      total = val;
+      toSeen = to;
+    }
+  }
+  if (!(total > 0)) {
+    const failed = result.source === 'bscscan' || !!receipt;
+    return {
+      status: failed ? 'FAILED' : 'PENDING',
+      reason: failed ? 'This transaction does not send USDT (BSC / BEP20) to the AssetPulse admin wallet.' : result.reason,
+      amount: 0,
+      to: null
+    };
+  }
+  const want = Number(claimed) || 0;
+  if (total + 1e-6 < want) {
+    return {
+      status: 'FAILED',
+      reason: `Transaction amount (${total.toFixed(4)} USDT) is less than the amount claimed (${want.toFixed(2)} USDT).`,
+      amount: total,
+      to: toSeen
+    };
+  }
+  return { status: 'COMPLETED', reason: 'Deposit verified on BSCScan and credited.', amount: total, to: toSeen, source: result.source || 'bsc-rpc' };
+}
+async function apCreditManualDeposit(env, dep, reviewer) {
+  await apEnsureManualSchema(env);
+  const amount = Number(dep.amount) || 0;
+  const claim = await env.DB.prepare(
+    `UPDATE manual_deposits SET status = 'COMPLETED', credited = 1,
+       verified_at = COALESCE(verified_at, datetime('now')),
+       reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
+     WHERE id = ? AND credited = 0`
+  ).bind(reviewer || 'bscscan', dep.id).run();
+  const changed = Number(claim && claim.meta && claim.meta.changes) || 0;
+  if (!changed) {
+    const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+    return { credited: false, already: true, deposit: fresh || dep };
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+       VALUES (?, 'deposit', 'MANUAL_USDT_DEPOSIT', ?, 'USDT', ?, 'MANUAL_USDT_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, amount, `Manual USDT deposit via ${dep.provider || 'provider'} (${String(dep.tx_hash || '').slice(0, 12)}…)`, dep.id, dep.tx_hash, reviewer || 'bscscan').run();
+  } catch (e) {
+    /* unique reference guard: if ledger already has it, do not credit twice */
+    const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'MANUAL_USDT_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
+    if (!hit) {
+      await env.DB.prepare("UPDATE manual_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+      throw e;
+    }
+  }
+  await creditAssetUnits(env, dep.user_id, 'USDT', amount).catch(async (e) => {
+    /* rollback claim if balance credit fails */
+    await env.DB.prepare("UPDATE manual_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+    throw e;
+  });
+  await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+  try {
+    await notify(env, dep.user_id, {
+      title: 'Deposit verified and credited',
+      body: `${amount.toFixed(2)} USDT was credited to your deposit balance.`,
+      kind: 'success',
+      action_url: '/dashboard',
+      action_lbl: 'Open dashboard'
+    });
+  } catch (_) {}
+  const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+  return { credited: true, already: false, deposit: fresh || dep };
+}
+async function apProviderRoutes(ctx) {
+  const { request, env, url, path, method, body, json, bad } = ctx;
+
+  if (path === '/api/providers' && method === 'GET') {
+    const providers = await apGetProviders(env);
+    const wallets = await apWalletSettings(env);
+    return json({ ok: true, providers, ...wallets });
+  }
+
+  if (path === '/api/verify-manual-deposit' && method === 'POST') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const b = await body();
+    const providerName = String(b.provider || '').trim().slice(0, 80) || 'Other';
+    const amount = Number(b.amount);
+    const txHash = String(b.txHash || b.tx_hash || '').trim().toLowerCase();
+    if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent (USDT).', 400);
+    if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid transaction hash (0x + 64 hex).', 400);
+    const existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(txHash).first().catch(() => null);
+    if (existing) {
+      if (Number(existing.user_id) !== Number(user.id)) return bad('This transaction hash has already been used for another deposit.', 409);
+      if (String(existing.status).toUpperCase() === 'COMPLETED') {
+        return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: existing });
+      }
+      if (String(existing.status).toUpperCase() === 'REJECTED') {
+        return json({ ok: false, status: 'REJECTED', message: existing.reason || 'This deposit was rejected.', deposit: existing });
+      }
+      if (String(existing.status).toUpperCase() === 'FAILED') {
+        return json({ ok: false, status: 'FAILED', message: existing.reason || 'Verification failed.', deposit: existing });
+      }
+      /* pending: re-check on retry */
+      const wallets = await apWalletSettings(env);
+      const check = await apCheckBscDeposit(env, txHash, Number(existing.amount), wallets.admin_usdt_bsc);
+      if (check.status === 'COMPLETED') {
+        await apCreditManualDeposit(env, existing, 'bscscan');
+        return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
+      }
+      if (check.status === 'FAILED') {
+        await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, existing.id).run();
+        return json({ ok: false, status: 'FAILED', message: check.reason, deposit: existing });
+      }
+      await env.DB.prepare('UPDATE manual_deposits SET reason = ? WHERE id = ?').bind(check.reason, existing.id).run();
+      return json({ ok: true, status: 'PENDING', message: check.reason || 'TX not found yet, wait 2 mins and tap Retry.', deposit: existing });
+    }
+    const ins = await env.DB.prepare(
+      `INSERT INTO manual_deposits (user_id, provider, method, amount, tx_hash, status, reason)
+       VALUES (?, ?, 'USDT BSC (BEP20)', ?, ?, 'PENDING', 'Checking BSCScan…')`
+    ).bind(user.id, providerName, amount, txHash).run();
+    const id = ins && ins.meta ? ins.meta.last_row_id : null;
+    const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
+    const wallets = await apWalletSettings(env);
+    const check = await apCheckBscDeposit(env, txHash, amount, wallets.admin_usdt_bsc);
+    if (check.status === 'COMPLETED') {
+      await apCreditManualDeposit(env, dep, 'bscscan');
+      const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
+      return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: fresh });
+    }
+    if (check.status === 'FAILED') {
+      await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, id).run();
+      const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
+      return json({ ok: false, status: 'FAILED', message: check.reason, deposit: fresh });
+    }
+    await env.DB.prepare('UPDATE manual_deposits SET reason = ? WHERE id = ?').bind(check.reason || 'TX not found yet, wait 2 mins and tap Retry.', id).run();
+    const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
+    return json({ ok: true, status: 'PENDING', message: check.reason || 'TX not found yet, wait 2 mins and tap Retry.', deposit: fresh });
+  }
+
+  if (path === '/api/deposit-status' && method === 'GET') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase();
+    if (!txHash) return bad('txHash is required.', 400);
+    const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? AND user_id = ? LIMIT 1').bind(txHash, user.id).first().catch(() => null);
+    if (!dep) return json({ ok: true, status: 'PENDING', message: 'TX not found yet, wait 2 mins and tap Retry.' });
+    const st = String(dep.status || 'PENDING').toUpperCase();
+    return json({
+      ok: true, status: st,
+      message: st === 'COMPLETED' ? 'Deposit verified and credited.' : (dep.reason || 'TX not found yet, wait 2 mins and tap Retry.'),
+      deposit: { id: dep.id, provider: dep.provider, amount: dep.amount, tx_hash: dep.tx_hash, status: st }
+    });
+  }
+
+  if (path === '/api/admin/payment-settings' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const settings = await apWalletSettings(env);
+    return json({ ok: true, settings });
+  }
+  if (path === '/api/admin/payment-settings' && method === 'POST') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const cur = await apWalletSettings(env);
+    const bscIn = b.admin_usdt_bsc !== undefined ? b.admin_usdt_bsc : (b.admin_usdt_evm !== undefined ? b.admin_usdt_evm : b.admin_wallet_address);
+    const bsc = String(bscIn !== undefined ? bscIn : cur.admin_usdt_bsc).trim();
+    if (!/^0x[0-9a-fA-F]{40}$/.test(bsc)) return bad('Enter a valid BSC (BEP20) wallet address (0x + 40 hex characters).', 400);
+    const sol = String(b.admin_usdt_solana !== undefined ? b.admin_usdt_solana : cur.admin_usdt_solana).trim();
+    if (sol && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(sol)) return bad('Enter a valid Solana wallet address, or leave it empty.', 400);
+    await setSetting2(env, 'admin_usdt_bsc', bsc);
+    await setSetting2(env, 'admin_usdt_evm', bsc);
+    await setSetting2(env, 'admin_usdt_solana', sol);
+    return json({ ok: true, message: 'Wallet settings saved.', settings: await apWalletSettings(env) });
+  }
+
+  if (path === '/api/admin/providers' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const providers = await apGetProviders(env);
+    return json({ ok: true, providers });
+  }
+  if (path === '/api/admin/providers' && method === 'POST') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const list = await apGetProviders(env);
+    const name = String(b.name || '').trim();
+    if (!name) return bad('Provider name is required.', 400);
+    let id = apSlug(b.id || name);
+    if (!id) return bad('Provider id is required.', 400);
+    if (list.some((p) => p.id === id)) return bad('A provider with that id already exists.', 409);
+    const base = apDefaultProviders().find((d) => d.id === id) || {};
+    const prov = apCleanProvider({ ...b, id }, base);
+    if (prov.website && !/^https?:\/\//i.test(prov.website)) return bad('Website URL must start with http:// or https://', 400);
+    list.push(prov);
+    await apSaveProviders(env, list);
+    return json({ ok: true, message: 'Provider added.', provider: prov, providers: list });
+  }
+  if (path === '/api/admin/providers' && method === 'PUT') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const id = apSlug(b.id);
+    if (!id) return bad('Provider id is required.', 400);
+    const list = await apGetProviders(env);
+    const idx = list.findIndex((p) => p.id === id);
+    if (idx < 0) return bad('Provider not found.', 404);
+    const merged = { ...list[idx], ...b, id };
+    if (b.name !== undefined && !String(b.name).trim()) return bad('Provider name is required.', 400);
+    const prov = apCleanProvider(merged, list[idx]);
+    if (prov.website && !/^https?:\/\//i.test(prov.website)) return bad('Website URL must start with http:// or https://', 400);
+    list[idx] = prov;
+    await apSaveProviders(env, list);
+    return json({ ok: true, message: 'Provider saved.', provider: prov, providers: list });
+  }
+  if (path === '/api/admin/providers' && method === 'DELETE') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const id = apSlug(url.searchParams.get('id') || '');
+    if (!id) return bad('Provider id is required.', 400);
+    const list = await apGetProviders(env);
+    const next = list.filter((p) => p.id !== id);
+    if (next.length === list.length) return bad('Provider not found.', 404);
+    await apSaveProviders(env, next);
+    return json({ ok: true, message: 'Provider deleted.', providers: next });
+  }
+
+  if (path === '/api/admin/manual-deposits' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT m.*, u.full_name AS user_name, u.username, u.email AS user_email
+         FROM manual_deposits m LEFT JOIN users u ON u.id = m.user_id
+        ORDER BY m.id DESC LIMIT 200`
+    ).all().catch(() => ({ results: [] }));
+    return json({ ok: true, deposits: results || [] });
+  }
+  const mdMatch = path.match(/^\/api\/admin\/manual-deposits\/(\d+)\/(recheck|approve|reject)$/);
+  if (mdMatch && method === 'POST') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const id = Number(mdMatch[1]);
+    const action = mdMatch[2];
+    const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first().catch(() => null);
+    if (!dep) return bad('Manual deposit not found.', 404);
+    if (action === 'reject') {
+      await env.DB.prepare("UPDATE manual_deposits SET status = 'REJECTED', reason = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?")
+        .bind(String((await body()).reason || 'Rejected by admin').slice(0, 300), auth.user.username || auth.user.email || 'admin', id).run();
+      return json({ ok: true, message: 'Deposit rejected.', status: 'REJECTED' });
+    }
+    if (action === 'approve') {
+      if (String(dep.status).toUpperCase() === 'COMPLETED' && Number(dep.credited) === 1) {
+        return json({ ok: true, message: 'Deposit was already approved and credited.', status: 'COMPLETED' });
+      }
+      const out = await apCreditManualDeposit(env, dep, auth.user.username || auth.user.email || 'admin');
+      return json({ ok: true, message: out.credited ? 'Deposit approved and credited.' : 'Deposit was already credited.', status: 'COMPLETED' });
+    }
+    /* recheck */
+    if (String(dep.status).toUpperCase() === 'COMPLETED') {
+      return json({ ok: true, message: 'Deposit is already completed.', status: 'COMPLETED' });
+    }
+    const wallets = await apWalletSettings(env);
+    const check = await apCheckBscDeposit(env, dep.tx_hash, Number(dep.amount), wallets.admin_usdt_bsc);
+    if (check.status === 'COMPLETED') {
+      await apCreditManualDeposit(env, dep, 'bscscan');
+      return json({ ok: true, message: 'Verified on BSCScan and credited.', status: 'COMPLETED', amount: check.amount });
+    }
+    if (check.status === 'FAILED') {
+      await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, id).run();
+      return json({ ok: false, message: check.reason, status: 'FAILED' });
+    }
+    await env.DB.prepare('UPDATE manual_deposits SET reason = ? WHERE id = ?').bind(check.reason, id).run();
+    return json({ ok: true, message: check.reason || 'Not found on-chain yet — still pending.', status: 'PENDING' });
+  }
+
+  return null;
+}
+
 async function api(request, env, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -23872,6 +24376,10 @@ async function api(request, env, url) {
   {
     const invRes = await apInvoiceRoutes({ request, env, path, method, body, json: json3, bad });
     if (invRes) return invRes;
+  }
+  {
+    const provRes = await apProviderRoutes({ request, env, url, path, method, body, json: json3, bad });
+    if (provRes) return provRes;
   }
   if (path === "/api/health") {
     return json3({
@@ -29591,392 +30099,6 @@ function apPixSame(a, b) {
   return d === 0;
 }
 
-/* --------------------------------------------------- on-ramp providers */
-
-/**
- * The five zero-KYB on-ramp providers. Every one of them is a hosted third-party
- * checkout: AssetPulse never holds the card or bank credentials and never
- * receives a provider API key in the browser.
- *
- * `build()` returns the checkout URL for one (provider, asset, currency,
- * amount) combination. All five are public retail pages — none of them accepts
- * a payout address without a partner account, so the page shows the AssetPulse
- * wallet with a copy button and the customer pastes it into the provider.
- */
-const AP_ONRAMP_PROVIDERS = [
-  {
-    id: 'transak', name: 'Transak', tag: 'Recommended',
-    desc: 'Cards, Apple/Google Pay and bank transfer in 150+ countries; the amount, asset and payout address are pre-set.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-    /* Transak's hosted widget embeds only when a partner apiKey is present;
-       without TRANSAK_API_KEY the public page sends X-Frame-Options. */
-  },
-  {
-    id: 'guardarian', name: 'Guardarian', tag: 'Pre-filled',
-    desc: 'Cards, SEPA, PIX. Opens on the exact asset you chose with the amount prefilled.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-  },
-  {
-    id: 'switchere', name: 'Switchere', tag: 'PIX & cards',
-    desc: 'Card and bank checkout in supported markets; paste the AssetPulse address at payout.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-  },
-  {
-    id: 'ramp', name: 'Ramp Network', tag: 'Bank & Apple Pay',
-    desc: 'Cards, Apple Pay and bank transfer; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-    /* Measured in Chromium on 2026-12-14: app.rampnetwork.com 301s to
-       rampnetwork.com, which sends `frame-ancestors 'self'` +
-       `X-Frame-Options: SAMEORIGIN`, so the frame is refused. The outbound probe
-       from Workers sometimes sees a variant without those headers, so this
-       provider carries the browser-measured verdict instead of the guess. */
-    frame_override: 'blocked',
-    frame_override_reason: "Content-Security-Policy: frame-ancestors 'self' (measured in Chromium)",
-  },
-  {
-    id: 'moonpay', name: 'MoonPay', tag: 'Global rails',
-    desc: 'Cards, Apple/Google Pay, PIX. Pick the matching network, then the address.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-  },
-  {
-    id: 'mercuryo', name: 'Mercuryo', tag: 'Fast card',
-    desc: 'Visa/Mastercard plus local methods; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
-  },
-];
-
-const AP_ONRAMP_FIATS = [
-  'USD', 'BRL', 'EUR', 'GBP', 'NGN', 'CAD', 'AUD', 'INR',
-  'MXN', 'ARS', 'CLP', 'COP', 'PEN', 'ZAR', 'AED', 'TRY', 'JPY', 'KRW',
-  'SGD', 'HKD', 'NZD', 'PHP', 'IDR', 'MYR', 'THB', 'VND', 'PKR', 'BDT', 'LKR',
-];
-
-const AP_ONRAMP_DEFAULT_PROVIDER = 'transak';
-
-function apOnrampProvider(id) {
-  const want = String(id || AP_ONRAMP_DEFAULT_PROVIDER).trim().toLowerCase();
-  return AP_ONRAMP_PROVIDERS.find((p) => p.id === want) || null;
-}
-
-function apOnrampLimits(currency) {
-  const c = String(currency || 'USD').toUpperCase();
-  if (c === 'NGN') return { min: 15000, max: 50000000 };
-  if (c === 'BRL') return { min: 50, max: 50000 };
-  if (c === 'INR') return { min: 500, max: 5000000 };
-  if (c === 'JPY') return { min: 2000, max: 20000000 };
-  if (c === 'KRW') return { min: 20000, max: 200000000 };
-  if (c === 'IDR') return { min: 100000, max: 500000000 };
-  if (c === 'VND') return { min: 200000, max: 1000000000 };
-  if (c === 'TRY') return { min: 200, max: 2000000 };
-  if (c === 'MXN') return { min: 300, max: 3000000 };
-  if (c === 'ARS' || c === 'CLP' || c === 'COP') return { min: 5000, max: 100000000 };
-  if (c === 'PEN') return { min: 50, max: 400000 };
-  if (c === 'ZAR') return { min: 100, max: 1000000 };
-  if (c === 'AED') return { min: 100, max: 900000 };
-  if (c === 'PHP') return { min: 500, max: 10000000 };
-  if (c === 'PKR' || c === 'BDT' || c === 'LKR') return { min: 2000, max: 10000000 };
-  return { min: 20, max: 250000 };
-}
-
-/* Country → default fiat currency for the fund page. The registered country on
-   the user row wins; the edge geo header is only a fallback; USD is the safe
-   answer for anything unrecognised. */
-const AP_COUNTRY_CURRENCY = {
-  BR: 'BRL', US: 'USD', GB: 'GBP', NG: 'NGN', CA: 'CAD', AU: 'AUD', IN: 'INR',
-  AT: 'EUR', BE: 'EUR', BG: 'EUR', HR: 'EUR', CY: 'EUR', CZ: 'EUR', EE: 'EUR', FI: 'EUR',
-  FR: 'EUR', DE: 'EUR', GR: 'EUR', HU: 'EUR', IE: 'EUR', IT: 'EUR', LV: 'EUR', LT: 'EUR',
-  LU: 'EUR', MT: 'EUR', NL: 'EUR', PL: 'EUR', PT: 'EUR', RO: 'EUR', SK: 'EUR', SI: 'EUR',
-  ES: 'EUR', SE: 'EUR', DK: 'EUR', NO: 'EUR', CH: 'EUR', IS: 'EUR', LI: 'EUR',
-  MX: 'MXN', AR: 'ARS', CL: 'CLP', CO: 'COP', PE: 'PEN', ZA: 'ZAR', AE: 'AED',
-  TR: 'TRY', JP: 'JPY', KR: 'KRW', SG: 'SGD', HK: 'HKD', NZ: 'NZD', PH: 'PHP',
-  ID: 'IDR', MY: 'MYR', TH: 'THB', VN: 'VND', PK: 'PKR', BD: 'BDT', LK: 'LKR',
-};
-
-const AP_COUNTRY_NAME_CURRENCY = {
-  'BRAZIL': 'BRL', 'UNITED STATES': 'USD', 'UNITED STATES OF AMERICA': 'USD', 'USA': 'USD',
-  'UNITED KINGDOM': 'GBP', 'GREAT BRITAIN': 'GBP', 'NIGERIA': 'NGN', 'CANADA': 'CAD',
-  'AUSTRALIA': 'AUD', 'INDIA': 'INR', 'GERMANY': 'EUR', 'FRANCE': 'EUR', 'SPAIN': 'EUR',
-  'ITALY': 'EUR', 'PORTUGAL': 'EUR', 'NETHERLANDS': 'EUR', 'IRELAND': 'EUR', 'BELGIUM': 'EUR',
-  'AUSTRIA': 'EUR', 'FINLAND': 'EUR', 'GREECE': 'EUR', 'MEXICO': 'MXN', 'ARGENTINA': 'ARS',
-  'SOUTH AFRICA': 'ZAR', 'UNITED ARAB EMIRATES': 'AED', 'TURKEY': 'TRY', 'JAPAN': 'JPY',
-  'SINGAPORE': 'SGD', 'NEW ZEALAND': 'NZD', 'PHILIPPINES': 'PHP', 'INDONESIA': 'IDR',
-  'MALAYSIA': 'MYR', 'THAILAND': 'THB', 'VIETNAM': 'VND', 'PAKISTAN': 'PKR', 'BANGLADESH': 'BDT',
-};
-
-function apCurrencyForCountry(country, fallback) {
-  const raw = String(country || '').trim();
-  if (!raw) return fallback || 'USD';
-  const upper = raw.toUpperCase();
-  if (upper.length === 2 || upper.length === 3) {
-    const iso = upper === 'USA' ? 'US' : upper === 'GBR' ? 'GB' : upper === 'BRA' ? 'BR' : upper;
-    if (AP_COUNTRY_CURRENCY[iso]) return AP_COUNTRY_CURRENCY[iso];
-  }
-  if (AP_COUNTRY_NAME_CURRENCY[upper]) return AP_COUNTRY_NAME_CURRENCY[upper];
-  return fallback || 'USD';
-}
-
-function apFundContext(user, geoCountry) {
-  const registered = user && user.country ? String(user.country).trim() : '';
-  const cur = apCurrencyForCountry(registered || geoCountry, 'USD');
-  return {
-    country: registered || String(geoCountry || '').toUpperCase() || null,
-    currency: AP_ONRAMP_FIATS.includes(cur) ? cur : 'USD',
-    source: registered ? 'account_country' : (geoCountry ? 'visitor_location' : 'default'),
-    asset: 'USDT',
-    provider: AP_ONRAMP_DEFAULT_PROVIDER,
-  };
-}
-
-/** Checkout URL for one provider. `asset` is the AP_PIX_ASSETS entry. */
-function apOnrampUrl(env, providerId, asset, amount, currency) {
-  const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
-  const cur = String(currency || 'BRL').toUpperCase();
-  const isBtc = asset.key === 'BTC';
-
-  if (providerId === 'transak') return apTransakCheckoutUrl(env, asset, amount, cur);
-
-  if (providerId === 'guardarian') return apPixCheckoutUrl(env, amount, asset.key, cur).url;
-
-  if (providerId === 'switchere') {
-    const u = new URL(cur === 'BRL' ? 'https://switchere.com/pix' : 'https://switchere.com/');
-    u.searchParams.set('from', cur);
-    u.searchParams.set('to', asset.ticker);
-    u.searchParams.set('amount', amt);
-    return u.toString();
-  }
-  if (providerId === 'ramp') {
-    const u = new URL('https://app.rampnetwork.com/');
-    u.searchParams.set('fiatCurrency', cur);
-    u.searchParams.set('fiatValue', amt);
-    u.searchParams.set('swapAsset', isBtc ? 'BTC' : 'TRON_USDT');
-    return u.toString();
-  }
-  if (providerId === 'moonpay') {
-    const u = new URL(isBtc ? 'https://www.moonpay.com/buy/btc' : 'https://www.moonpay.com/buy/usdt');
-    u.searchParams.set('currencyCode', isBtc ? 'btc' : 'usdt_trx');
-    u.searchParams.set('baseCurrencyCode', cur.toLowerCase());
-    u.searchParams.set('baseCurrencyAmount', amt);
-    return u.toString();
-  }
-  if (providerId === 'mercuryo') {
-    const u = new URL('https://exchange.mercuryo.io/');
-    u.searchParams.set('type', 'buy');
-    u.searchParams.set('fiat_currency', cur);
-    u.searchParams.set('fiat_amount', amt);
-    u.searchParams.set('currency', asset.ticker);
-    u.searchParams.set('network', isBtc ? 'BITCOIN' : 'TRON');
-    return u.toString();
-  }
-  return '';
-}
-
-/**
- * Can this checkout be embedded in an iframe?
- *
- * The provider decides, not AssetPulse: `X-Frame-Options` and CSP
- * `frame-ancestors` are enforced by the browser. We ask the provider's own
- * response headers, through the Worker (which can make outbound requests), and
- * cache the answer in KV for six hours. The page uses this to choose between an
- * in-app iframe and the in-app "open securely in a new tab" panel, so nothing
- * is ever silently redirected.
- */
-async function apFramePolicy(env, providerId, url, { force = false } = {}) {
-  const key = `onramp:frame:${providerId}`;
-  if (!force) {
-    try {
-      const hit = await env.CACHE.get(key);
-      if (hit) return JSON.parse(hit);
-    } catch (_) {}
-  }
-  const out = { provider: providerId, embeddable: null, blocked_by: null, reason: null, checked_at: new Date().toISOString() };
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(url, {
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: {
-        accept: 'text/html,application/xhtml+xml',
-        'user-agent': 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36',
-      },
-    });
-    clearTimeout(timer);
-    const xfo = String(res.headers.get('x-frame-options') || '').toLowerCase();
-    const csp = String(res.headers.get('content-security-policy') || '').toLowerCase();
-    const fa = (csp.match(/frame-ancestors[^;]*/) || [''])[0];
-    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
-    const mitigated = String(res.headers.get('cf-mitigated') || '').toLowerCase();
-    out.status = res.status;
-    out.content_type = ctype.slice(0, 40);
-    out.mitigated = mitigated || null;
-    if (xfo.includes('deny') || xfo.includes('sameorigin')) {
-      out.embeddable = false;
-      out.blocked_by = 'x-frame-options';
-      out.reason = `X-Frame-Options: ${xfo}`;
-    } else if (fa) {
-      const allowsUs = /frame-ancestors[^;]*\b(\*|https:\/\/assetpulse-app\.pages\.dev|https:\/\/\*)\b/.test(fa);
-      out.embeddable = allowsUs;
-      out.blocked_by = allowsUs ? null : 'csp-frame-ancestors';
-      out.reason = `Content-Security-Policy: ${fa.trim()}`;
-    } else if (res.status === 200 && ctype.includes('text/html') && !mitigated) {
-      /* No frame policy headers and a real HTML page came back: the browser
-         will render it. (Some providers ship a *report-only* CSP, which never
-         blocks.) */
-      out.embeddable = true;
-      out.blocked_by = null;
-      out.reason = 'no X-Frame-Options / frame-ancestors directive';
-    } else {
-      /* A bot challenge, an error or a non-HTML body: the probe cannot see the
-         page a real browser would get, so we do not claim it will embed. The UI
-         falls back to the in-app panel with an explicit new-tab button. */
-      out.embeddable = null;
-      out.blocked_by = mitigated ? 'bot_challenge' : 'probe_inconclusive';
-      out.reason = `probe saw HTTP ${res.status}${ctype ? ' · ' + ctype : ''}${mitigated ? ' · cf-mitigated:' + mitigated : ''}`;
-    }
-  } catch (e) {
-    out.embeddable = null;
-    out.blocked_by = 'probe_failed';
-    out.reason = String((e && e.message) || e).slice(0, 160);
-  }
-  try { await env.CACHE.put(key, JSON.stringify(out), { expirationTtl: 6 * 3600 }); } catch (_) {}
-  return out;
-}
-
-/** Provider table entry + probe verdict, with a measured override applied. */
-async function apProviderFrame(env, provider, url, opts) {
-  const probe = await apFramePolicy(env, provider.id, url, opts);
-  const override = provider.frame_override;
-  if (override === 'blocked' && probe.embeddable !== false) {
-    return {
-      ...probe,
-      probe_embeddable: probe.embeddable,
-      embeddable: false,
-      blocked_by: probe.blocked_by || 'measured',
-      reason: provider.frame_override_reason || probe.reason,
-    };
-  }
-  return probe;
-}
-
-/**
- * Transak hosted widget. `apiKey` is optional: the public page accepts the same
- * default* parameters, it just refuses framing and cannot lock the payout
- * address, which the in-app fallback panel explains.
- */
-function apTransakCheckoutUrl(env, asset, amount, currency, wallet) {
-  const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
-  const cur = String(currency || 'USD').toUpperCase();
-  const isBtc = asset.key === 'BTC';
-  const pay = String(wallet || apPixAssetWallet(env, asset) || '').trim();
-  const apiKey = String((env && env.TRANSAK_API_KEY) || '').trim();
-  const u = new URL('https://global.transak.com/');
-  if (apiKey) u.searchParams.set('apiKey', apiKey);
-  u.searchParams.set('defaultFiatCurrency', cur);
-  u.searchParams.set('defaultFiatAmount', amt);
-  u.searchParams.set('fiatCurrency', cur);
-  u.searchParams.set('fiatAmount', amt);
-  u.searchParams.set('defaultCryptoCurrency', asset.ticker);
-  u.searchParams.set('cryptoCurrencyCode', asset.ticker);
-  u.searchParams.set('networks', isBtc ? 'bitcoin' : 'tron');
-  u.searchParams.set('network', isBtc ? 'bitcoin' : 'tron');
-  u.searchParams.set('walletAddress', pay);
-  u.searchParams.set('disableWalletAddressForm', 'true');
-  u.searchParams.set('productsAvailed', 'buy');
-  u.searchParams.set('themeColor', '10b981');
-  u.searchParams.set('hideMenu', 'true');
-  return u.toString();
-}
-
-/**
- * The URL we put in the in-app iframe, plus how it was built.
- *
- * A provider's *hosted checkout* is often framed against (Guardarian, Ramp,
- * Switchere) while its *widget* endpoint is designed to be embedded. When the
- * matching merchant key is configured we use the widget; without a key we stay
- * on the hosted URL so the page can show the in-app fallback panel instead of
- * pretending the frame works.
- */
-function apOnrampFrameUrl(env, providerId, asset, amount, currency, wallet) {
-  const amt = String(Math.max(1, Math.round(Number(amount) || 0)));
-  const cur = String(currency || 'BRL').toUpperCase();
-  const isBtc = asset.key === 'BTC';
-  const set = (u, k, v) => { if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v)); return u; };
-  const cfg = (name) => String((env && env[name]) || '').trim();
-
-  if (providerId === 'transak') {
-    const apiKey = cfg('TRANSAK_API_KEY');
-    return {
-      url: apTransakCheckoutUrl(env, asset, amt, cur, apPixAssetWallet(env, asset)),
-      mode: apiKey ? 'widget' : 'hosted',
-    };
-  }
-  if (providerId === 'guardarian') {
-    const token = cfg('GUARDARIAN_WIDGET_TOKEN');
-    let u;
-    if (token) {
-      u = new URL('https://guardarian.com/calculator/v2');
-      if (token.includes(':')) {
-        const i = token.indexOf(':');
-        set(u, 'partner_id', token.slice(0, i));
-        set(u, 'signature', token.slice(i + 1));
-      } else set(u, 'partner_id', token);
-      set(u, 'theme', 'dark');
-    } else {
-      u = new URL(`https://guardarian.com/${isBtc ? 'buy-btc' : 'buy-usdt'}`);
-    }
-    set(u, 'default_fiat_currency', cur);
-    set(u, 'default_from_amount', amt);
-    set(u, 'from_amount', amt);
-    set(u, 'default_crypto_currency', asset.ticker);
-    set(u, 'default_crypto_network', asset.network);
-    set(u, 'payout_address', wallet);
-    return { url: u.toString(), mode: token ? 'widget' : 'hosted' };
-  }
-  if (providerId === 'moonpay') {
-    const apiKey = cfg('MOONPAY_API_KEY');
-    const u = apiKey
-      ? new URL('https://buy.moonpay.com/')
-      : new URL(isBtc ? 'https://www.moonpay.com/buy/btc' : 'https://www.moonpay.com/buy/usdt');
-    if (apiKey) set(u, 'apiKey', apiKey);
-    set(u, 'currencyCode', isBtc ? 'btc' : 'usdt_trx');
-    set(u, 'baseCurrencyCode', cur.toLowerCase());
-    set(u, 'baseCurrencyAmount', amt);
-    set(u, 'walletAddress', wallet);
-    return { url: u.toString(), mode: apiKey ? 'widget' : 'hosted' };
-  }
-  if (providerId === 'mercuryo') {
-    const widgetId = cfg('MERCURYO_WIDGET_ID');
-    const u = new URL('https://exchange.mercuryo.io/');
-    if (widgetId) set(u, 'widget_id', widgetId);
-    set(u, 'type', 'buy');
-    set(u, 'fiat_currency', cur);
-    set(u, 'fiat_amount', amt);
-    set(u, 'currency', asset.ticker);
-    set(u, 'network', isBtc ? 'BITCOIN' : 'TRON');
-    set(u, 'address', wallet);
-    return { url: u.toString(), mode: widgetId ? 'widget' : 'hosted' };
-  }
-  if (providerId === 'ramp') {
-    const hostKey = cfg('RAMP_HOST_KEY');
-    const u = hostKey ? new URL('https://buy.ramp.network/') : new URL('https://app.rampnetwork.com/');
-    if (hostKey) set(u, 'hostApiKey', hostKey);
-    set(u, 'fiatCurrency', cur);
-    set(u, 'fiatValue', amt);
-    set(u, 'swapAsset', isBtc ? 'BTC' : 'TRON_USDT');
-    set(u, 'userAddress', wallet);
-    return { url: u.toString(), mode: hostKey ? 'widget' : 'hosted' };
-  }
-  if (providerId === 'switchere') {
-    const u = new URL(cur === 'BRL' ? 'https://switchere.com/pix' : 'https://switchere.com/');
-    set(u, 'from', cur);
-    set(u, 'to', asset.ticker);
-    set(u, 'amount', amt);
-    set(u, 'address', wallet);
-    return { url: u.toString(), mode: 'hosted' };
-  }
-  return { url: '', mode: 'hosted' };
-}
-
 /* ------------------------------------------------------------- schema */
 
 async function ensurePixSchema(env) {
@@ -30043,56 +30165,12 @@ async function ensurePixSchema(env) {
   return out;
 }
 
-/* ----------------------------------------------------------- Guardarian */
-
-/**
- * Hosted checkout URL. Documented in docs.guardarian.com/docs/checkout/widget-parameters:
- * the partner widget is https://guardarian.com/calculator/v2 and REQUIRES
- * partner_id + signature. With no partner account the zero-KYB entry point is
- * the public page https://guardarian.com/buy-usdt, which accepts the same
- * default_* prefill names but cannot prefill a payout address.
- */
-function apPixCheckoutUrl(env, brl, assetKey, fiatCurrency) {
-  const asset = apPixAsset(assetKey) || AP_PIX_ASSETS[1];
-  const amount = String(Math.max(1, Math.round(Number(brl) || 0)));
-  const cur = String(fiatCurrency || 'USD').toUpperCase();
-  const p = new URLSearchParams({
-    default_fiat_currency: cur,
-    default_crypto_currency: asset.ticker,
-    default_crypto_network: asset.network,
-    default_from_amount: amount,
-    from_amount: amount,
-    /* Exactly two crypto assets are offered: BTC on-chain and USDT TRC-20.
-       The default_* pair above preselects the one the customer chose. */
-    crypto_currencies_list: JSON.stringify(AP_PIX_ASSETS.map((a) => ({ ticker: a.ticker, network: a.network }))),
-    /* The fiat rail list is deliberately NOT restricted: Guardarian keeps its
-       full set (bank transfer, card, PIX, ACH, SEPA, Google Pay) available and
-       BRL is only the preselected currency. */
-    redirects_successful: 'https://assetpulse-app.pages.dev/buy-crypto?paid=1',
-    redirects_cancelled: 'https://assetpulse-app.pages.dev/buy-crypto?cancelled=1',
-  });
-  const token = String(env.GUARDARIAN_WIDGET_TOKEN || '').trim();
-  if (token.includes(':')) {
-    const i = token.indexOf(':');
-    p.set('partner_id', token.slice(0, i));
-    p.set('signature', token.slice(i + 1));
-    p.set('create_nav_behaviour', 'new_tab');
-    return { url: 'https://guardarian.com/calculator/v2?' + p.toString(), mode: 'partner-widget', prefill: true };
-  }
-  if (token) {
-    p.set('partner_id', token);
-    p.set('create_nav_behaviour', 'new_tab');
-    return { url: 'https://guardarian.com/calculator/v2?' + p.toString(), mode: 'partner-widget-unsigned', prefill: false };
-  }
-  return { url: `https://guardarian.com/${asset.page}?` + p.toString(), mode: 'public-zero-kyb', prefill: false };
-}
-
 /* --------------------------------------------------------------- routes */
 
 /* ------------------------------------------------- multi-asset checkout
  * Ported from the recovered AssetPulse multi-asset bundle into the live Worker
  * contract: five EVM assets plus USDT-TRC20 and BTC, one treasury address per
- * asset family, an append-safe invoice table, a signed Swapper webhook and an
+ * asset family, an append-safe invoice table, an invoice webhook and an
  * admin reconciliation list.
  * Treasury addresses are PUBLIC deposit addresses, never private keys.
  * ---------------------------------------------------------------------- */
@@ -30214,33 +30292,6 @@ async function apInvoiceRoutes({ request, env, path, method, body, json, bad }) 
     if (!row) return json({ ok: false, error: "Invoice not found" }, 404);
     return json({ ok: true, ...row });
   }
-  if (path === "/api/webhooks/swapper" && method === "POST") {
-    if (!env.SWAPPER_WEBHOOK_SECRET) return json({ ok: false, error: "Webhook secret missing" }, 503);
-    const raw = await request.clone().text();
-    const sig = request.headers.get("x-swapper-signature") || request.headers.get("x-webhook-signature") || "";
-    if (!sig || !(await apHmacMatches(env.SWAPPER_WEBHOOK_SECRET, raw, sig))) {
-      return json({ ok: false, error: "Invalid webhook signature" }, 401);
-    }
-    let event = {};
-    try {
-      event = JSON.parse(raw);
-    } catch (_) {
-      return bad("Malformed webhook body.", 400);
-    }
-    const data = event.data || event;
-    const done = event.status === "COMPLETED" || event.type === "deposit.completed" || data.status === "COMPLETED";
-    if (!done) return json({ ok: true, received: true, ignored: true });
-    const invoiceId = String(data.invoiceId || data.invoice_id || (data.metadata && data.metadata.invoiceId) || "").slice(0, 64);
-    const txHash = String(data.txHash || data.tx_hash || data.transactionHash || "").slice(0, 128);
-    if (!invoiceId || !txHash) return bad("Missing invoiceId or transaction hash.", 400);
-    await ensureInvoiceSchema(env);
-    const res = await env.DB.prepare(
-      `UPDATE checkout_invoices SET status = 'PAID', tx_hash = ?, paid_at = datetime('now'), provider = ?
-        WHERE id = ? AND status = 'PENDING'`
-    ).bind(txHash, String(data.provider || "swapper").slice(0, 40), invoiceId).run();
-    const changed = res && res.meta && (res.meta.changes != null ? res.meta.changes : res.meta.rowCount);
-    return json({ ok: true, received: true, invoiceId, changed: changed != null ? Number(changed) : null });
-  }
   if (path === "/api/admin/invoices" && method === "GET") {
     const admin = await requireAdmin(request, env);
     if (admin.error) return admin.error;
@@ -30345,33 +30396,14 @@ async function apPixRoutes(ctx) {
       brl_per_usd: AP_PIX_BRL_PER_USD,
       network: 'TRON',
       asset: 'USDT',
-      provider: AP_ONRAMP_DEFAULT_PROVIDER,
-      default_currency: apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '').currency,
-      currencies: AP_ONRAMP_FIATS,
+      provider: 'provider-directory',
+      default_currency: 'USD',
       fiat_rails: 'worldwide — cards, Apple/Google Pay, bank transfer, SEPA, ACH, PIX and local rails as offered by the chosen provider',
       trongrid_key_configured: !!(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY),
     });
   }
 
   /* ---- fund page context: registered country → default fiat ------------ */
-  if (path === '/api/pix/fund-context' && method === 'GET') {
-    const ctx = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '');
-    return json({
-      ok: true,
-      signed_in: !!sessionUser,
-      country: ctx.country,
-      currency: ctx.currency,
-      source: ctx.source,
-      asset: ctx.asset,
-      provider: ctx.provider,
-      currencies: AP_ONRAMP_FIATS,
-      assets: AP_PIX_ASSETS.map((a) => ({ ticker: a.ticker, network: a.network, kind: a.kind, label: a.label })),
-      note: ctx.source === 'account_country'
-        ? 'Pre-selected from the country on your AssetPulse account.'
-        : 'Pre-selected from your location. You can change it.',
-    });
-  }
-
   if (path === '/api/deposits/pix/mine' && method === 'GET') {
     if (!sessionUser) return bad('Please sign in to continue.', 401);
     const { results } = await env.DB.prepare(
@@ -30379,58 +30411,6 @@ async function apPixRoutes(ctx) {
          FROM pix_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 20`
     ).bind(sessionUser.id).all().catch(() => ({ results: [] }));
     return json({ ok: true, deposits: results || [] });
-  }
-
-  /* ---- providers (what the Buy Crypto page renders) -------------------- */
-  if (path === '/api/deposits/pix/providers' && method === 'GET') {
-    const wanted = String(new URL(request.url).searchParams.get('probe') || '') === '1';
-    const asset = apPixAsset(new URL(request.url).searchParams.get('asset') || 'USDT') || AP_PIX_ASSETS[1];
-    const amount = Number(new URL(request.url).searchParams.get('amount')) || 100;
-    const askCur = String(new URL(request.url).searchParams.get('currency') || '').toUpperCase();
-    const ctxCur = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '').currency;
-    const currency = AP_ONRAMP_FIATS.includes(askCur) ? askCur : ctxCur;
-    const probes = await Promise.all(AP_ONRAMP_PROVIDERS.map(async (p) => {
-      const url = apOnrampUrl(env, p.id, asset, amount, currency);
-      let frame = null;
-      try { frame = await apProviderFrame(env, p, url, { force: wanted }); } catch (_) { frame = null; }
-      const framed = apOnrampFrameUrl(env, p.id, asset, amount, currency, apPixAssetWallet(env, asset));
-      const keyed = framed.mode === 'widget';
-      return {
-        id: p.id, name: p.name, tag: p.tag, desc: p.desc, rails: p.rails,
-        url,
-        frame_url: framed.url,
-        embed_mode: framed.mode,
-        /* Browser-measured 2026-12-14: the public hosted checkouts of all five
-           providers refuse the frame. Only the keyed widget endpoints embed. */
-        probe_embeddable: frame ? frame.embeddable : null,
-        needs_key: !keyed,
-        embeddable: keyed,
-        blocked_by: keyed ? null : 'measured-browser',
-        key_env: keyed ? null : (
-          p.id === 'transak' ? 'TRANSAK_API_KEY'
-          : p.id === 'guardarian' ? 'GUARDARIAN_WIDGET_TOKEN'
-          : p.id === 'moonpay' ? 'MOONPAY_API_KEY'
-          : p.id === 'mercuryo' ? 'MERCURYO_WIDGET_ID'
-          : p.id === 'ramp' ? 'RAMP_HOST_KEY'
-          : null),
-        frame_reason: frame ? frame.reason : null,
-        frame_status: frame ? frame.status : null,
-        frame_content_type: frame ? frame.content_type : null,
-        prefill: {
-          fiat_currency: currency,
-          fiat_amount: amount,
-          asset: asset.ticker,
-          network: asset.network,
-          payout_address: apPixAssetWallet(env, asset),
-          applied_by: keyed ? 'widget-parameters' : 'hosted-parameters',
-        },
-      };
-    }));
-    return json({
-      ok: true, currency, amount, asset: asset.key, providers: probes,
-      default_provider: AP_ONRAMP_DEFAULT_PROVIDER,
-      embedding_note: 'Every public hosted checkout refuses framing; a merchant widget key enables the in-app embed. Keys: TRANSAK_API_KEY, GUARDARIAN_WIDGET_TOKEN, MOONPAY_API_KEY, MERCURYO_WIDGET_ID, RAMP_HOST_KEY. Switchere has no embeddable widget.',
-    });
   }
 
   /* ---- history (Buy Crypto page: balances + this user's deposits) ------ */
@@ -30457,79 +30437,6 @@ async function apPixRoutes(ctx) {
       },
       balances,
       deposits: results || [],
-    });
-  }
-
-  /* ---- create ---------------------------------------------------------- */
-  if (path === '/api/deposits/pix/create' && method === 'POST') {
-    if (!sessionUser) return bad('Please sign in to continue.', 401);
-    const b = await body();
-    const ctx = apFundContext(sessionUser, request.headers.get('cf-ipcountry') || '');
-    const askedCur = String(b.fiat_currency || '').toUpperCase().trim();
-    const currency = AP_ONRAMP_FIATS.includes(askedCur) ? askedCur : ctx.currency;
-    if (!currency) return bad(`Unsupported fiat currency. Use one of ${AP_ONRAMP_FIATS.join(', ')}.`, 400);
-    const rawAmount = Number(b.fiat_amount ?? b.fiat_amount_brl);
-    const limits = apOnrampLimits(currency);
-    if (!Number.isFinite(rawAmount) || rawAmount < limits.min) return bad(`Minimum is ${currency} ${limits.min.toLocaleString()}.`, 400);
-    if (rawAmount > limits.max) return bad(`Maximum is ${currency} ${limits.max.toLocaleString()}.`, 400);
-
-    const asset = apPixAsset(b.asset || b.asset_ticker || 'USDT');
-    if (!asset) return bad('Choose Bitcoin (BTC) or USDT (TRC-20).', 400);
-    const provider = apOnrampProvider(b.provider);
-    if (!provider) return bad(`Unknown provider. Use one of ${AP_ONRAMP_PROVIDERS.map((p) => p.id).join(', ')}.`, 400);
-
-    const wallet = apPixAssetWallet(env, asset);
-    if (asset.kind === 'trc20' && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return bad('ADMIN_TRON_WALLET is not configured.', 503);
-    if (asset.kind === 'btc' && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return bad('ADMIN_BTC_WALLET is not configured.', 503);
-
-    const recent = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM pix_deposits WHERE user_id = ? AND created_at > datetime('now','-1 day')"
-    ).bind(sessionUser.id).first().catch(() => null);
-    if (Number(recent && recent.n) >= AP_PIX_MAX_PER_DAY) {
-      return bad('Daily limit reached — 10 deposits per day.', 429);
-    }
-
-    const amount = Math.round(rawAmount * 100) / 100;
-    const ins = await env.DB.prepare(
-      `INSERT INTO pix_deposits (user_id, fiat_amount_brl, fiat_currency, provider, asset, network, status, reconciled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, datetime('now'))`
-    ).bind(sessionUser.id, amount, currency, provider.id, asset.key, asset.kind === 'btc' ? 'BTC' : 'TRC20').run();
-    const id = ins && ins.meta ? ins.meta.last_row_id : null;
-
-    const allUrls = {};
-    for (const p of AP_ONRAMP_PROVIDERS) allUrls[p.id] = apOnrampUrl(env, p.id, asset, amount, currency);
-    const checkoutUrl = allUrls[provider.id];
-    const frame = await apProviderFrame(env, provider, checkoutUrl).catch(() => null);
-    const co = apPixCheckoutUrl(env, amount, asset.key, currency);
-
-    return json({
-      ok: true,
-      deposit_id: id,
-      status: 'pending',
-      provider: provider.id,
-      provider_name: provider.name,
-      asset: asset.key,
-      asset_label: asset.label,
-      network: asset.kind === 'btc' ? 'BTC' : 'TRC20',
-      fiat_amount: amount,
-      fiat_amount_brl: amount,
-      fiat_currency: currency,
-      currency,
-      estimated_usdt: currency === 'BRL' ? Math.round((amount / AP_PIX_BRL_PER_USD) * 100) / 100 : null,
-      checkout_url: checkoutUrl,
-      all_provider_urls: allUrls,
-      checkout_mode: (() => { const f = apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet); return f.mode === 'widget' ? 'partner-widget' : 'public-zero-kyb'; })(),
-      prefill_supported: apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet).mode === 'widget',
-      frame_url: apOnrampFrameUrl(env, provider.id, asset, amount, currency, wallet).url,
-      default_provider: AP_ONRAMP_DEFAULT_PROVIDER,
-      frame: frame ? { embeddable: frame.embeddable, blocked_by: frame.blocked_by, reason: frame.reason } : { embeddable: null, blocked_by: 'unknown', reason: null },
-      admin_wallet: wallet,
-      treasury_wallets: {
-        BTC: apPixAssetWallet(env, AP_PIX_ASSETS[0]),
-        USDT: apPixAssetWallet(env, AP_PIX_ASSETS[1]),
-      },
-      fiat_rails: ['bank_transfer', 'card', 'pix', 'ach', 'sepa', 'google_pay'],
-      notice: `Paste the AssetPulse ${asset.ticker} address into ${provider.name} at payout — no provider can prefill it without a partner account.`,
     });
   }
 
@@ -31169,7 +31076,7 @@ function apPixApproveSql() {
   ), dep_row AS (
     INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
     SELECT user_id, 'deposit', 'PIX_DEPOSIT', usdt_received, 'USDT',
-           'PIX deposit via Guardarian', 'PIX_DEPOSIT', id, payout_hash, ?, datetime('now')
+           'PIX deposit', 'PIX_DEPOSIT', id, payout_hash, ?, datetime('now')
       FROM claimed
     RETURNING user_id
   ), bal AS (
@@ -31250,7 +31157,7 @@ async function apPixApprove(env, id, reviewer, json, bad) {
            VALUES (?, ?, ?, ?, 'USDT', ?, ?, ?, ?, ?, datetime('now'))`
         ).bind(userId, bucket, kind, amount, noteText, entryType, id, dep.payout_hash, reviewer).run();
 
-      await insLedger(dep.user_id, 'deposit', 'PIX_DEPOSIT', usdt, 'PIX deposit via Guardarian', 'PIX_DEPOSIT');
+      await insLedger(dep.user_id, 'deposit', 'PIX_DEPOSIT', usdt, 'PIX deposit', 'PIX_DEPOSIT');
       counts.deposit_rows = 1;
       const bump = await env.DB.prepare(
         "UPDATE asset_balances SET amount = COALESCE(amount,0) + ? WHERE user_id = ? AND UPPER(asset) = 'USDT'"
@@ -31379,6 +31286,7 @@ async function apPixSelfTest(env) {
         json: (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: { 'content-type': 'application/json' } }),
         bad: (e, s, extra) => new Response(JSON.stringify({ ok: false, error: e, ...(extra || {}) }), { status: s || 400 }),
       });
+      if (!res) return { status: 404, body: null };
       return { status: res.status, body: await res.json().catch(() => null) };
     };
 
@@ -31386,8 +31294,6 @@ async function apPixSelfTest(env) {
     const depositId = created.body && created.body.deposit_id;
     if (depositId) ids.deposits.push(depositId);
     step('1 create deposit → pending row', created.status === 200 && !!depositId && created.body.status === 'pending', `id ${depositId}`);
-    step('1b checkout URL is a supported on-ramp', /^https:\/\/(global\.transak\.com|guardarian\.com|www\.moonpay\.com)\//.test(String(created.body && created.body.checkout_url)), String(created.body && created.body.checkout_url).slice(0, 80));
-    step('1c zero-KYB public page used', (created.body && created.body.checkout_mode) === 'public-zero-kyb', created.body && created.body.checkout_mode);
 
     // 2. verify with a stubbed TronGrid
     const value = String(Math.round(100 * 1e6));

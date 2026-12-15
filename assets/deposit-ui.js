@@ -2,14 +2,14 @@
    Plain ES module, no dependencies. Mounted by assets/account.js VIEWS.deposit. */
 
 export const PROVIDER_DEFAULTS = [
-  { id: 'fonbnk', name: 'Fonbnk', logo: '', website: 'https://pay.fonbnk.com', best_for: 'NGN Bank, BRL Pix, Airtime', fee: '~1%', fee_detail: '', time: '1-5 mins', methods: ['Bank', 'Pix', 'Mobile Money'], countries: ['NG', 'BR'], enabled: true, order: 1, order_br: 2, order_ng: 1, rating: 4.8, description: 'Fast local bank, Pix and mobile money checkout with low fees.', warning: '', supports_wallet_query: true },
-  { id: 'moonpay', name: 'MoonPay', logo: '', website: 'https://buy.moonpay.com', best_for: 'Card, Apple Pay', fee: '~4%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay', 'Google Pay'], countries: ['All'], enabled: true, order: 2, order_br: 4, order_ng: 4, rating: 4.5, description: 'Global card and wallet checkout for buying crypto quickly.', warning: '', supports_wallet_query: true },
-  { id: 'transak', name: 'Transak', logo: '', website: 'https://global.transak.com', best_for: 'Bank, Card', fee: '~2%', fee_detail: '', time: '3-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: true, order: 3, order_br: 4, order_ng: 2, rating: 4.6, description: 'Bank transfer and card purchases in 150+ countries.', warning: '', supports_wallet_query: true, supports_pix_br: true },
-  { id: 'ramp', name: 'Ramp Network', logo: '', website: 'https://app.ramp.network', best_for: 'EU/US Card', fee: '~2.9%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Bank'], countries: ['Other'], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: 'Card and bank checkout for EU and US customers.', warning: '', supports_wallet_query: true },
-  { id: 'mercuryo', name: 'Mercuryo', logo: '', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true },
-  { id: 'banxa', name: 'Banxa', logo: '', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true },
-  { id: 'alchemypay', name: 'Alchemy Pay', logo: '', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true },
-  { id: 'paybis', name: 'Paybis', logo: '', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 2, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false },
+  { id: 'fonbnk', name: 'Fonbnk', logo: 'https://www.google.com/s2/favicons?sz=64&domain=fonbnk.com', website: 'https://pay.fonbnk.com', best_for: 'NGN Bank, BRL Pix, Airtime', fee: '~1%', fee_detail: '', time: '1-5 mins', methods: ['Bank', 'Pix', 'Mobile Money'], countries: ['NG', 'BR'], enabled: true, order: 1, order_br: 1, order_ng: 1, rating: 4.8, description: 'Fast local bank, Pix and mobile money checkout with low fees.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'moonpay', name: 'MoonPay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=moonpay.com', website: 'https://buy.moonpay.com', best_for: 'Card, Apple Pay', fee: '~4%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay', 'Google Pay'], countries: ['All'], enabled: true, order: 2, order_br: 5, order_ng: 4, rating: 4.5, description: 'Global card and wallet checkout for buying crypto quickly.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+  { id: 'transak', name: 'Transak', logo: 'https://www.google.com/s2/favicons?sz=64&domain=transak.com', website: 'https://global.transak.com', best_for: 'Bank, Card', fee: '~2%', fee_detail: '', time: '3-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: true, order: 3, order_br: 4, order_ng: 2, rating: 4.6, description: 'Bank transfer and card purchases in 150+ countries.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'ramp', name: 'Ramp Network', logo: 'https://www.google.com/s2/favicons?sz=64&domain=ramp.network', website: 'https://app.ramp.network', best_for: 'EU/US Card', fee: '~2.9%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Bank'], countries: ['Other'], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: 'Card and bank checkout for EU and US customers.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+  { id: 'mercuryo', name: 'Mercuryo', logo: 'https://www.google.com/s2/favicons?sz=64&domain=mercuryo.io', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+  { id: 'banxa', name: 'Banxa', logo: 'https://www.google.com/s2/favicons?sz=64&domain=banxa.com', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true, supports_pix_br: false },
+  { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true },
 ];
 
 export const DEPOSIT_I18N = {
@@ -51,10 +51,18 @@ export const DEPOSIT_I18N = {
     recentDeposits: 'Recent deposits',
     other: 'Other',
     sendUsdtTo: 'Send your USDT to this address:',
-    network: 'Network: USDT TRC20 (Tron)',
-    sendOnlyWarning: 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.',
-    networkTrc20: 'USDT · TRC20 (Tron) — default',
-    networkEvm: 'EVM · BSC (BEP20) — backup',
+    network: 'Network: USDT BSC (BEP20)',
+    sendOnlyWarning: 'Send ONLY USDT on BSC (BEP20), not another network, or funds will be lost.',
+    networkBsc: 'USDT · BSC (BEP20) — default',
+    networkSolana: 'USDT · Solana (SOL) — optional',
+    networkBscShort: 'BSC',
+    networkSolanaShort: 'Solana',
+    sendOnlyWarningBsc: 'Send ONLY USDT on BSC (BEP20), not another network, or funds will be lost.',
+    sendOnlyWarningSolana: 'Send ONLY USDT on Solana (SOL), not another network, or funds will be lost.',
+    copyForProviderBsc: 'Copy for provider — paste this address as the USDT (BSC / BEP20) payout wallet inside {provider}.',
+    copyForProviderSolana: 'Copy for provider — paste this address as the USDT (Solana) payout wallet inside {provider}.',
+    networkTrc20: 'USDT · BSC (BEP20) — default',
+    networkEvm: 'USDT · BSC (BEP20) — default',
     addressLabel: 'Address',
     networkTrc20Short: 'Trc20',
     networkEvmShort: 'Evm',
@@ -124,10 +132,18 @@ export const DEPOSIT_I18N = {
     recentDeposits: 'Depósitos recentes',
     other: 'Outro',
     sendUsdtTo: 'Envie sua USDT para este endereço:',
-    network: 'Rede: USDT TRC20 (Tron)',
-    sendOnlyWarning: 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.',
-    networkTrc20: 'USDT · TRC20 (Tron) — padrão',
-    networkEvm: 'EVM · BSC (BEP20) — backup',
+    network: 'Rede: USDT BSC (BEP20)',
+    sendOnlyWarning: 'Envie SOMENTE USDT na rede BSC (BEP20), não em outra rede, ou os fundos serão perdidos.',
+    networkBsc: 'USDT · BSC (BEP20) — padrão',
+    networkSolana: 'USDT · Solana (SOL) — opcional',
+    networkBscShort: 'BSC',
+    networkSolanaShort: 'Solana',
+    sendOnlyWarningBsc: 'Envie SOMENTE USDT na rede BSC (BEP20), não em outra rede, ou os fundos serão perdidos.',
+    sendOnlyWarningSolana: 'Envie SOMENTE USDT na rede Solana (SOL), não em outra rede, ou os fundos serão perdidos.',
+    copyForProviderBsc: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (BSC / BEP20) dentro do {provider}.',
+    copyForProviderSolana: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (Solana) dentro do {provider}.',
+    networkTrc20: 'USDT · BSC (BEP20) — padrão',
+    networkEvm: 'USDT · BSC (BEP20) — padrão',
     addressLabel: 'Endereço',
     networkTrc20Short: 'Trc20',
     networkEvmShort: 'Evm',
@@ -425,10 +441,14 @@ export function createProviderDropdown(host, opts = {}) {
     const q = state.search.trim().toLowerCase();
     let rows = state.providers;
     if (q) {
-      const nameHit = (p) => String(p.name || '').toLowerCase().split(/[\s/_-]+/).some((w) => w.startsWith(q));
-      const byName = state.providers.filter(nameHit);
-      if (byName.length) rows = byName;
-      else rows = state.providers.filter((p) => [p.name, p.best_for, p.fee, p.time, p.description, ...(p.methods || [])].join(' ').toLowerCase().includes(q));
+      const starts = state.providers.filter((p) => String(p.name || '').toLowerCase().startsWith(q));
+      if (starts.length) rows = starts;
+      else {
+        const tokenHit = (p) => String(p.name || '').toLowerCase().split(/[\s/_-]+/).some((w) => w.startsWith(q));
+        const byName = state.providers.filter(tokenHit);
+        if (byName.length) rows = byName;
+        else rows = state.providers.filter((p) => [p.name, p.best_for, p.fee, p.time, p.description, ...(p.methods || [])].join(' ').toLowerCase().includes(q));
+      }
     }
     if (!state.providers.length) {
       listEl.innerHTML = `<div class="ap-dd-empty">${escapeHtml(opts.emptyText || 'No provider for this filter. Try All Payment Methods.')}</div>`;

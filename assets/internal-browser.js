@@ -3,10 +3,9 @@
    Never opens an external browser: the provider runs inside the iframe on web
    and inside the native in-app WebView when the Android bridge is present. */
 
-import { copyToClipboard, providerLogoHtml, tDep, injectDepositStyles } from './deposit-ui.js?v=2';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=3';
 
-const DEFAULT_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
-const BACKUP_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+const DEFAULT_BSC_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-top-navigation-by-user-activation';
 const ALLOW = 'payment; clipboard-write; camera; microphone';
 
@@ -38,15 +37,15 @@ export function openInternalBrowserTab(opts = {}) {
   const provider = opts.provider || {};
   const lang = opts.lang || 'en';
   const t = (k, vars) => tDep(lang, k, vars || {});
-  let network = opts.network === 'evm' ? 'evm' : 'trc20';
-  const trc20Wallet = String(opts.walletTrc20 || (network === 'trc20' ? opts.walletAddress : '') || DEFAULT_WALLET).trim();
-  const evmWallet = String(opts.walletEvm || (network === 'evm' ? opts.walletAddress : '') || BACKUP_WALLET).trim();
-  const walletFor = (n) => n === 'evm' ? evmWallet : trc20Wallet;
+  let network = opts.network === 'solana' ? 'solana' : 'bsc';
+  const bscWallet = String(opts.walletBsc || opts.walletEvm || (opts.network === 'evm' ? opts.walletAddress : '') || opts.walletAddress || DEFAULT_BSC_WALLET).trim();
+  const solanaWallet = String(opts.walletSolana || '').trim();
+  if (network === 'solana' && !solanaWallet) network = 'bsc';
+  const walletFor = (n) => (n === 'solana' && solanaWallet) ? solanaWallet : bscWallet;
   let walletAddress = walletFor(network);
   const providerName = provider.name || provider.id || 'Provider';
   let url = buildProviderUrl(provider, walletAddress);
 
-  /* remove any previous overlay */
   const prev = document.getElementById('ap-ib-overlay');
   if (prev) prev.remove();
 
@@ -95,7 +94,6 @@ export function openInternalBrowserTab(opts = {}) {
       let abs = '';
       try { abs = new URL(href, baseUrl || url).toString(); } catch (_) { return; }
       if (!/^https?:/i.test(abs)) return;
-      /* Keep every provider link inside this internal tab. */
       e.preventDefault();
       e.stopPropagation();
       if (frame) mountFrame(abs);
@@ -148,7 +146,6 @@ export function openInternalBrowserTab(opts = {}) {
       try { interceptLinksIn(frame.contentDocument, src); } catch (_) {}
       setTimeout(() => {
         if (closed || blockedShown) return;
-        /* a refused frame often resolves to an empty about:blank document */
         try {
           const doc = frame && frame.contentDocument;
           if (doc && doc.location && doc.location.href === 'about:blank' && !doc.body) return showBlocked('blank');
@@ -174,13 +171,12 @@ export function openInternalBrowserTab(opts = {}) {
       };
       body.innerHTML = `<div class="ap-ib-blocked"><div style="font-size:30px">🔒</div><p>${escapeHtml(t('secureCheckout', { provider: providerName }))}</p><div class="ap-dep-note">${escapeHtml(providerName)}</div></div>`;
       finishProgress();
-      Promise.resolve(bridge.openInternalBrowser(url, providerName, String(provider.id || ''), trc20Wallet, evmWallet, network)).catch(() => {});
+      Promise.resolve(bridge.openInternalBrowser(url, providerName, String(provider.id || ''), bscWallet, solanaWallet, network)).catch(() => {});
     } catch (_) { mountFrame(url); }
   } else {
     mountFrame(url);
   }
 
-  /* Intercept any link inside the overlay shell so it never leaves the tab. */
   root.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -209,18 +205,18 @@ export function openInternalBrowserTab(opts = {}) {
         <button type="button" class="ap-ib-btn" data-sheet-x>✕</button>
       </div>
       <div style="display:flex;gap:6px;margin:10px 0">
-        <button type="button" class="ap-ib-btn" data-sheet-net="trc20" style="${network === 'trc20' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkTrc20'))}</button>
-        <button type="button" class="ap-ib-btn" data-sheet-net="evm" style="${network === 'evm' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkEvm'))}</button>
+        <button type="button" class="ap-ib-btn" data-sheet-net="bsc" style="${network === 'bsc' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkBsc'))}</button>
+        ${solanaWallet ? `<button type="button" class="ap-ib-btn" data-sheet-net="solana" style="${network === 'solana' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkSolana'))}</button>` : ''}
       </div>
-      <div class="ap-dep-note" data-sheet-note style="margin-bottom:8px">${escapeHtml(network === 'evm' ? t('networkEvmNote') : '')}</div>
+      <div class="ap-dep-note" data-sheet-note style="margin-bottom:8px">${escapeHtml(network === 'solana' ? t('networkSolana') : '')}</div>
       <div class="ap-dep-label" style="margin-bottom:4px">${escapeHtml(t('addressLabel'))}</div>
       <div class="ap-ib-addr" data-sheet-addr style="font-size:15px">${escapeHtml(walletAddress)}</div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-        <span class="ap-chip" data-sheet-chip style="background:#ede9fe;color:#5b21b6;font-weight:700">${escapeHtml(t(network === 'evm' ? 'networkEvmShort' : 'networkTrc20Short'))}</span>
+        <span class="ap-chip" data-sheet-chip style="background:#ede9fe;color:#5b21b6;font-weight:700">${escapeHtml(t(network === 'solana' ? 'networkSolanaShort' : 'networkBscShort'))}</span>
         <button type="button" class="ap-ib-btn" data-sheet-copy>${escapeHtml(t('copyAddress'))}</button>
       </div>
-      <div class="ap-dep-warn" data-sheet-warn>${escapeHtml(t(network === 'evm' ? 'sendOnlyWarningEvm' : 'sendOnlyWarningTrc20'))}</div>
-      <div class="ap-dep-note" data-sheet-provider-note style="margin-top:10px">${escapeHtml(t(network === 'evm' ? 'copyForProviderEvm' : 'copyForProviderTrc20', { provider: providerName }))}</div>
+      <div class="ap-dep-warn" data-sheet-warn>${escapeHtml(t(network === 'solana' ? 'sendOnlyWarningSolana' : 'sendOnlyWarningBsc'))}</div>
+      <div class="ap-dep-note" data-sheet-provider-note style="margin-top:10px">${escapeHtml(t(network === 'solana' ? 'copyForProviderSolana' : 'copyForProviderBsc', { provider: providerName }))}</div>
       <button type="button" class="ap-dep-purple" style="margin-top:12px" data-sheet-copy2>${escapeHtml(t('copyAddress'))}</button>
     </div>`;
     document.body.appendChild(sheet);
@@ -235,13 +231,13 @@ export function openInternalBrowserTab(opts = {}) {
       const addr = sheet.querySelector('[data-sheet-addr]');
       if (addr) addr.textContent = walletAddress;
       const chip = sheet.querySelector('[data-sheet-chip]');
-      if (chip) chip.textContent = t(network === 'evm' ? 'networkEvmShort' : 'networkTrc20Short');
+      if (chip) chip.textContent = t(network === 'solana' ? 'networkSolanaShort' : 'networkBscShort');
       const note = sheet.querySelector('[data-sheet-note]');
-      if (note) note.textContent = network === 'evm' ? t('networkEvmNote') : '';
+      if (note) note.textContent = network === 'solana' ? t('networkSolana') : '';
       const warn = sheet.querySelector('[data-sheet-warn]');
-      if (warn) warn.textContent = t(network === 'evm' ? 'sendOnlyWarningEvm' : 'sendOnlyWarningTrc20');
+      if (warn) warn.textContent = t(network === 'solana' ? 'sendOnlyWarningSolana' : 'sendOnlyWarningBsc');
       const pnote = sheet.querySelector('[data-sheet-provider-note]');
-      if (pnote) pnote.textContent = t(network === 'evm' ? 'copyForProviderEvm' : 'copyForProviderTrc20', { provider: providerName });
+      if (pnote) pnote.textContent = t(network === 'solana' ? 'copyForProviderSolana' : 'copyForProviderBsc', { provider: providerName });
       sheet.querySelectorAll('[data-sheet-net]').forEach((b) => {
         const on = b.dataset.sheetNet === network;
         b.style.background = on ? '#5b21b6' : '';
@@ -251,7 +247,7 @@ export function openInternalBrowserTab(opts = {}) {
     };
     sheet.querySelectorAll('[data-sheet-net]').forEach((b) => {
       b.onclick = () => {
-        network = b.dataset.sheetNet === 'evm' ? 'evm' : 'trc20';
+        network = b.dataset.sheetNet === 'solana' ? 'solana' : 'bsc';
         walletAddress = walletFor(network);
         url = buildProviderUrl(provider, walletAddress);
         paintSheetNetwork();
@@ -278,6 +274,25 @@ export function openInternalBrowserTab(opts = {}) {
     cleanup();
     if (typeof opts.onSent === 'function') opts.onSent(provider);
   };
+  const openLeaveConfirm = () => {
+    if (document.getElementById('ap-ib-confirm')) return;
+    const modal = document.createElement('div');
+    modal.id = 'ap-ib-confirm';
+    modal.className = 'ap-ib-modal';
+    modal.innerHTML = `<div class="box">
+      <h2 style="margin:0 0 6px;font-size:15px;font-weight:800;color:#111418">${escapeHtml(t('leaveTitle'))}</h2>
+      <p style="margin:0 0 14px;font-size:12px;line-height:1.55;color:#5f6b7a">${escapeHtml(t('leaveBody', { provider: providerName }))}</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="ap-ib-btn" data-ib-cancel style="flex:1">${escapeHtml(t('cancel'))}</button>
+        <button type="button" class="ap-ib-btn ap-ib-primary" data-ib-confirm-ok style="flex:1;background:#7c3aed;color:#fff;border-color:#7c3aed">${escapeHtml(t('confirm'))}</button>
+      </div>
+    </div>`;
+    document.body.appendChild(modal);
+    const dismiss = () => { try { modal.remove(); } catch (_) {} };
+    modal.querySelector('[data-ib-cancel]').onclick = () => { dismiss(); close(); };
+    modal.querySelector('[data-ib-confirm-ok]').onclick = () => { dismiss(); finishSent(); };
+    modal.onclick = (e) => { if (e.target === modal) dismiss(); };
+  };
 
   root.querySelector('[data-ib-back]').onclick = close;
   root.querySelector('[data-ib-forward]').onclick = () => { try { frame && frame.contentWindow.history.forward(); } catch (_) {} };
@@ -285,7 +300,7 @@ export function openInternalBrowserTab(opts = {}) {
     if (frame) { try { frame.contentWindow.location.reload(); } catch (_) { mountFrame(url); } }
     else mountFrame(url);
   };
-  root.querySelector('[data-ib-x]').onclick = finishSent;
+  root.querySelector('[data-ib-x]').onclick = openLeaveConfirm;
   root.querySelector('[data-ib-addr]').onclick = openSheet;
   root.querySelector('[data-ib-help]').onclick = () => {
     try { if (window.APSupport && typeof window.APSupport.open === 'function') return window.APSupport.open(); } catch (_) {}
@@ -297,7 +312,6 @@ export function openInternalBrowserTab(opts = {}) {
   return { close, root, url, showBlocked, openSheet };
 }
 
-/* Compatibility alias used by the deposit flow. */
 export const openProviderBrowser = openInternalBrowserTab;
 
 function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
