@@ -1,9 +1,9 @@
 {
-  "versionCode": 202612037,
-  "versionName": "1.2.3",
-  "url": "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk?v=202612037",
-  "size": 440396,
-  "sha256": "e38da1c65741902d9af3d6fe0ff32ffcd5b7dbff46a7d2a40c0e598d35ffd7f1",
-  "published_at": "2026-12-15T17:24:58Z",
-  "notes": "One-tap Update now installs the new build automatically."
+  "versionCode": 202612038,
+  "versionName": "1.2.4",
+  "url": "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk?v=202612038",
+  "size": 436300,
+  "sha256": "b01ce715250388137cd749a465094d4b7654d80ad00f9fbaf1c14dc60d56bc2a",
+  "published_at": "2026-12-15T17:58:38Z",
+  "notes": "Native Internal WebView for provider checkout, TRC20 default deposits, one-tap Update now installs the new build automatically."
 }

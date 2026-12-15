@@ -17,3 +17,7 @@ CREATE TABLE IF NOT EXISTS manual_deposits (
 CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash);
 CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT';
+
+-- TRC20 is the primary/default network; BSC (BEP20) is the backup path.
+ALTER TABLE manual_deposits ADD COLUMN network TEXT DEFAULT 'TRC20';
+CREATE INDEX IF NOT EXISTS ix_manual_deposits_network ON manual_deposits (network, status);

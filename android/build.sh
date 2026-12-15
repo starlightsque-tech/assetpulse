@@ -45,11 +45,11 @@ raw = open(apk, 'rb').read()
 out = {
     'versionCode': code,
     'versionName': name,
-    'url': 'https://assetpulse-app.pages.dev/download/assetpulse-latest.apk',
+    'url': 'https://assetpulse-app.pages.dev/download/assetpulse-latest.apk?v=' + str(code),
     'size': len(raw),
     'sha256': hashlib.sha256(raw).hexdigest(),
     'published_at': datetime.datetime.utcnow().replace(microsecond=0).isoformat() + 'Z',
-    'notes': 'One-tap Update now installs the new build automatically.'
+    'notes': 'Native Internal WebView for provider checkout, TRC20 default deposits, one-tap Update now installs the new build automatically.'
 }
 with open('download/assetpulse-version.json', 'w', encoding='utf-8') as f:
     json.dump(out, f, indent=2)

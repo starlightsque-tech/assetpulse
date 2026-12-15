@@ -23860,6 +23860,8 @@ __name(uniqueRefCode, "uniqueRefCode");
 const AP_BSC_USDT_CONTRACT = '0x55d398326f99059ff775485246999027b3197955';
 const AP_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const AP_DEFAULT_BSC_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+const AP_TRC20_USDT_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const AP_DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 
 function apDefaultProviders() {
   return [
@@ -23939,13 +23941,28 @@ async function apSaveProviders(env, list) {
   await setSetting2(env, 'providers', JSON.stringify(list));
 }
 async function apWalletSettings(env) {
-  const bscRaw = String(await setting3(env, 'admin_usdt_bsc', '') || await setting3(env, 'admin_usdt_evm', '') || (env && env.ADMIN_EVM_ADDRESS) || AP_DEFAULT_BSC_WALLET).trim();
+  const trc20Raw = String(
+    await setting3(env, 'admin_usdt_trc20', '') ||
+    (env && env.ADMIN_USDT_TRC20_ADDRESS) ||
+    (env && env.ADMIN_TRON_WALLET) ||
+    AP_DEFAULT_TRC20_WALLET
+  ).trim();
+  const bscRaw = String(
+    await setting3(env, 'admin_usdt_bsc', '') ||
+    await setting3(env, 'admin_usdt_evm', '') ||
+    (env && env.ADMIN_EVM_ADDRESS) ||
+    AP_DEFAULT_BSC_WALLET
+  ).trim();
   const sol = String(await setting3(env, 'admin_usdt_solana', '') || '').trim();
+  const trc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc20Raw) ? trc20Raw : AP_DEFAULT_TRC20_WALLET;
+  const bsc = /^0x[0-9a-fA-F]{40}$/.test(bscRaw) ? bscRaw : AP_DEFAULT_BSC_WALLET;
   return {
-    admin_usdt_bsc: bscRaw || AP_DEFAULT_BSC_WALLET,
-    admin_usdt_evm: bscRaw || AP_DEFAULT_BSC_WALLET,
+    admin_usdt_trc20: trc20,
+    admin_usdt_bsc: bsc,
+    admin_usdt_evm: bsc,
     admin_usdt_solana: sol,
-    admin_wallet_address: bscRaw || AP_DEFAULT_BSC_WALLET,
+    admin_wallet_address: trc20,
+    admin_default_network: 'trc20',
     admin_secure_wallet: 'AssetPulse Secure Wallet'
   };
 }
@@ -23957,7 +23974,8 @@ async function apEnsureManualSchema(env) {
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER NOT NULL,
        provider TEXT NOT NULL DEFAULT '',
-       method TEXT NOT NULL DEFAULT 'USDT BSC (BEP20)',
+       method TEXT NOT NULL DEFAULT 'USDT TRC20 (Tron)',
+       network TEXT NOT NULL DEFAULT 'TRC20',
        amount REAL NOT NULL DEFAULT 0,
        tx_hash TEXT NOT NULL,
        status TEXT NOT NULL DEFAULT 'PENDING',
@@ -23969,6 +23987,7 @@ async function apEnsureManualSchema(env) {
        reviewed_at TEXT
      )`
   ).run();
+  try { await env.DB.prepare("ALTER TABLE manual_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'").run(); } catch (_) {}
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)').run().catch(() => {});
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)').run().catch(() => {});
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'").run().catch(() => {});
@@ -24021,6 +24040,191 @@ function apBigToNum(str, decimals) {
     return Number(s.slice(0, s.length - decimals) + '.' + s.slice(s.length - decimals));
   } catch (_) { return 0; }
 }
+
+/* ----------------------------------------------------------- Tronscan */
+async function apTronscanFetchJson(url, timeoutMs = 12000) {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const r = await fetch(url, {
+      headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 AssetPulse/1.0' },
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    return await r.json().catch(() => null);
+  } catch (_) { return null; }
+}
+async function apTronscanTxInfo(env, txHash) {
+  const hash = String(txHash || '').replace(/^0x/i, '').toLowerCase();
+  const urls = [
+    'https://apilist.tronscanapi.com/api/transaction-info?hash=' + encodeURIComponent(hash),
+    'https://apilist.tronscan.org/api/transaction-info?hash=' + encodeURIComponent(hash)
+  ];
+  for (const u of urls) {
+    const j = await apTronscanFetchJson(u);
+    if (j && typeof j === 'object' && Object.keys(j).length) return j;
+  }
+  return null;
+}
+function apTronscanTransfersFromInfo(info, adminWallet) {
+  const wallet = String(adminWallet || '').trim();
+  const out = [];
+  const push = (t) => {
+    if (!t || typeof t !== 'object') return;
+    const contract = String(t.contract_address || t.tokenAddress || t.contractAddress || '').trim();
+    const to = String(t.to_address || t.toAddress || '').trim();
+    const dec = Number(t.decimals ?? t.tokenDecimal ?? 6) || 6;
+    let amt = Number(t.amount ?? NaN);
+    if (!Number.isFinite(amt)) {
+      const raw = t.amount_str ?? t.quant ?? t.value ?? '0';
+      amt = apBigToNum(String(raw).replace(/[^0-9]/g, '') || '0', dec);
+    } else if (t.amount_str !== undefined) {
+      amt = apBigToNum(String(t.amount_str).replace(/[^0-9]/g, '') || '0', dec);
+    }
+    if (contract === AP_TRC20_USDT_CONTRACT && to === wallet && amt > 0) {
+      out.push({ amount: amt, to, contract });
+    }
+  };
+  if (info.tokenTransferInfo) push(info.tokenTransferInfo);
+  if (Array.isArray(info.trc20TransferInfo)) info.trc20TransferInfo.forEach(push);
+  if (Array.isArray(info.tokenTransferInfo)) info.tokenTransferInfo.forEach(push);
+  if (Array.isArray(info.trc20TransferInfoList)) info.trc20TransferInfoList.forEach(push);
+  return out;
+}
+async function apCheckTrc20Deposit(env, txHash, claimed, adminWallet) {
+  const hash = String(txHash || '').replace(/^0x/i, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hash)) return { status: 'FAILED', reason: 'Invalid TRON transaction hash (64 hex characters).', amount: 0, network: 'TRC20' };
+  const wallet = String(adminWallet || '').trim();
+  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return { status: 'PENDING', reason: 'Admin TRC20 wallet is not configured.', amount: 0, network: 'TRC20' };
+  const info = await apTronscanTxInfo(env, hash);
+  if (!info) {
+    return { status: 'PENDING', reason: 'TX not found yet, wait 2 mins and tap Retry.', amount: 0, network: 'TRC20' };
+  }
+  const confirmed = info.confirmed === true || Number(info.block) > 0 || String(info.confirmations || 0) !== '0' && info.confirmed !== false;
+  const ret = String(info.contractRet || info.receipt && info.receipt.result || '').toUpperCase();
+  if (ret === 'REVERT' || ret === 'FAILED' || ret === 'OUT_OF_ENERGY') {
+    return { status: 'FAILED', reason: 'Transaction failed on-chain (reverted).', amount: 0, network: 'TRC20' };
+  }
+  if (info.confirmed === false || (info.block === undefined && info.confirmed === undefined)) {
+    return { status: 'PENDING', reason: 'Transaction is still pending confirmation.', amount: 0, network: 'TRC20' };
+  }
+  if (!confirmed) {
+    return { status: 'PENDING', reason: 'Transaction is still pending confirmation.', amount: 0, network: 'TRC20' };
+  }
+  const transfers = apTronscanTransfersFromInfo(info, wallet);
+  const total = transfers.reduce((s, t) => s + t.amount, 0);
+  if (!(total > 0)) {
+    return {
+      status: 'FAILED',
+      reason: 'This transaction does not send USDT (TRC20) to the AssetPulse admin TRC20 wallet.',
+      amount: 0, network: 'TRC20'
+    };
+  }
+  const want = Number(claimed) || 0;
+  if (total + 1e-6 < want) {
+    return {
+      status: 'FAILED',
+      reason: `Transaction amount (${total.toFixed(4)} USDT) is less than the amount claimed (${want.toFixed(2)} USDT).`,
+      amount: total, network: 'TRC20'
+    };
+  }
+  return { status: 'COMPLETED', reason: 'Deposit verified on Tronscan and credited.', amount: total, to: wallet, source: 'tronscan', network: 'TRC20' };
+}
+async function apTronscanIncoming(env, adminWallet, limit = 50) {
+  const wallet = String(adminWallet || '').trim();
+  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return [];
+  const out = [];
+  const seen = new Set();
+  const add = (txHash, amount, confirmed, blockTs) => {
+    const h = String(txHash || '').replace(/^0x/i, '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(h) || seen.has(h) || !(amount > 0)) return;
+    seen.add(h);
+    out.push({ tx_hash: h, amount, confirmed: !!confirmed, block_ts: Number(blockTs) || null });
+  };
+  const u1 = 'https://apilist.tronscanapi.com/api/account/token_trc20/transfers?limit=' + limit +
+    '&start=0&toAddress=' + encodeURIComponent(wallet) +
+    '&contract_address=' + encodeURIComponent(AP_TRC20_USDT_CONTRACT) + '&confirm=true';
+  const j1 = await apTronscanFetchJson(u1);
+  if (j1) {
+    const rows = j1.token_transfers || j1.data || j1.transfers || [];
+    for (const r of Array.isArray(rows) ? rows : []) {
+      const to = String(r.to_address || r.toAddress || '').trim();
+      if (to && to !== wallet) continue;
+      const contract = String(r.contract_address || (r.tokenInfo && r.tokenInfo.tokenId) || '').trim();
+      if (contract && contract !== AP_TRC20_USDT_CONTRACT) continue;
+      const dec = Number(r.tokenInfo && r.tokenInfo.tokenDecimal) || Number(r.decimals) || 6;
+      const raw = r.quant ?? r.amount_str ?? r.amount ?? '0';
+      const amt = typeof raw === 'number' ? raw : apBigToNum(String(raw).replace(/[^0-9]/g, '') || '0', dec);
+      add(r.transaction_id || r.transactionHash || r.hash, amt, r.confirmed !== false, r.block_ts || r.timestamp);
+    }
+  }
+  if (!out.length) {
+    const u2 = 'https://apilist.tronscanapi.com/api/transaction?sort=-timestamp&count=' + limit + '&address=' + encodeURIComponent(wallet);
+    const j2 = await apTronscanFetchJson(u2);
+    const rows = (j2 && (j2.data || j2.transactions)) || [];
+    for (const r of Array.isArray(rows) ? rows : []) {
+      const transfers = apTronscanTransfersFromInfo(r, wallet);
+      if (!transfers.length) continue;
+      const amt = transfers.reduce((s, t) => s + t.amount, 0);
+      add(r.hash || r.transaction_id, amt, r.confirmed !== false && r.contractRet !== 'REVERT', r.timestamp || r.block_ts);
+    }
+  }
+  return out;
+}
+async function apReconcileTrc20(env, opts = {}) {
+  await apEnsureManualSchema(env);
+  const wallets = await apWalletSettings(env);
+  const admin = wallets.admin_usdt_trc20;
+  const transfers = await apTronscanIncoming(env, admin, Math.min(Number(opts.limit) || 50, 100));
+  let created = 0, credited = 0, matched = 0;
+  const nowSec = Date.now();
+  for (const t of transfers) {
+    if (!t.confirmed) continue;
+    const hash = t.tx_hash;
+    let row = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(hash).first().catch(() => null);
+    if (row) {
+      if (String(row.status).toUpperCase() === 'COMPLETED') continue;
+      if (String(row.network || 'TRC20').toUpperCase() !== 'TRC20') continue;
+      if (Number(row.user_id) > 0 && Number(row.amount || 0) <= t.amount + 1e-6) {
+        try {
+          await apCreditManualDeposit(env, row, 'tronscan-reconcile');
+          credited++;
+          matched++;
+        } catch (_) {}
+      }
+      continue;
+    }
+    /* only auto-create rows for recent transfers (last 7 days) so old history
+       does not flood the admin deposit queue */
+    if (t.block_ts && nowSec - t.block_ts > 7 * 86400 * 1000) continue;
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO manual_deposits (user_id, provider, method, network, amount, tx_hash, status, reason)
+         VALUES (0, 'Tronscan (auto-detected)', 'USDT TRC20 (Tron)', 'TRC20', ?, ?, 'PENDING', 'Incoming USDT detected on admin TRC20 wallet — awaiting claim')`
+      ).bind(t.amount, hash).run();
+      if (ins) created++;
+    } catch (_) {}
+  }
+  return {
+    ok: true,
+    network: 'TRC20',
+    admin_wallet: admin,
+    token_contract: AP_TRC20_USDT_CONTRACT,
+    scanned: transfers.length,
+    created,
+    credited,
+    matched,
+    transfers: transfers.slice(0, 10)
+  };
+}
+async function apVerifyDepositByNetwork(env, network, txHash, claimed, wallets) {
+  if (network === 'BSC' || network === 'EVM' || network === 'BEP20') {
+    return apCheckBscDeposit(env, txHash, claimed, wallets.admin_usdt_bsc);
+  }
+  return apCheckTrc20Deposit(env, txHash, claimed, wallets.admin_usdt_trc20);
+}
+
 async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
   const hash = String(txHash || '').toLowerCase();
   const wallet = String(adminWallet || '').toLowerCase().replace(/^0x/, '');
@@ -24108,7 +24312,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
        verified_at = COALESCE(verified_at, datetime('now')),
        reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
      WHERE id = ? AND credited = 0`
-  ).bind(reviewer || 'bscscan', dep.id).run();
+  ).bind(reviewer || 'tronscan', dep.id).run();
   const changed = Number(claim && claim.meta && claim.meta.changes) || 0;
   if (!changed) {
     const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
@@ -24118,7 +24322,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
     await env.DB.prepare(
       `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
        VALUES (?, 'deposit', 'MANUAL_USDT_DEPOSIT', ?, 'USDT', ?, 'MANUAL_USDT_DEPOSIT', ?, ?, ?, datetime('now'))`
-    ).bind(dep.user_id, amount, `Manual USDT deposit via ${dep.provider || 'provider'} (${String(dep.tx_hash || '').slice(0, 12)}…)`, dep.id, dep.tx_hash, reviewer || 'bscscan').run();
+    ).bind(dep.user_id, amount, `Manual USDT deposit via ${dep.provider || 'provider'} (${String(dep.tx_hash || '').slice(0, 12)}…)`, dep.id, dep.tx_hash, reviewer || 'tronscan').run();
   } catch (e) {
     /* unique reference guard: if ledger already has it, do not credit twice */
     const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'MANUAL_USDT_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
@@ -24151,7 +24355,17 @@ async function apProviderRoutes(ctx) {
   if (path === '/api/providers' && method === 'GET') {
     const providers = await apGetProviders(env);
     const wallets = await apWalletSettings(env);
-    return json({ ok: true, providers, ...wallets });
+    return json({
+      ok: true,
+      providers,
+      ...wallets,
+      networks: {
+        default: 'trc20',
+        trc20: { label: 'USDT TRC20 (Tron)', address: wallets.admin_usdt_trc20, token_contract: AP_TRC20_USDT_CONTRACT, primary: true },
+        bsc: { label: 'USDT BSC (BEP20)', address: wallets.admin_usdt_bsc, token_contract: AP_BSC_USDT_CONTRACT, primary: false, backup: true },
+        solana: { label: 'USDT Solana (SOL)', address: wallets.admin_usdt_solana, optional: true }
+      }
+    });
   }
 
   if (path === '/api/verify-manual-deposit' && method === 'POST') {
@@ -24161,47 +24375,63 @@ async function apProviderRoutes(ctx) {
     const b = await body();
     const providerName = String(b.provider || '').trim().slice(0, 80) || 'Other';
     const amount = Number(b.amount);
-    const txHash = String(b.txHash || b.tx_hash || '').trim().toLowerCase();
+    const rawTx = String(b.txHash || b.tx_hash || '').trim();
     if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent (USDT).', 400);
-    if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid transaction hash (0x + 64 hex).', 400);
-    const existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(txHash).first().catch(() => null);
+    let net = String(b.network || '').trim().toUpperCase();
+    if (!net) net = /^0x/i.test(rawTx) ? 'BSC' : 'TRC20';
+    if (net === 'EVM' || net === 'BEP20' || net === 'BSC') net = 'BSC';
+    else if (net === 'TRON' || net === 'TRC20') net = 'TRC20';
+    else return bad('Network must be TRC20 (default) or BSC (backup).', 400);
+    let txHash = rawTx.toLowerCase();
+    if (net === 'TRC20') {
+      txHash = txHash.replace(/^0x/, '');
+      if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Invalid TRON transaction hash (64 hex characters).', 400);
+    } else {
+      if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid BSC transaction hash (0x + 64 hex).', 400);
+    }
+    const methodLabel = net === 'TRC20' ? 'USDT TRC20 (Tron)' : 'USDT BSC (BEP20)';
+    const wallets = await apWalletSettings(env);
+    let existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(txHash).first().catch(() => null);
+    if (existing && Number(existing.user_id) > 0 && Number(existing.user_id) !== Number(user.id)) {
+      return bad('This transaction hash has already been used for another deposit.', 409);
+    }
+    if (existing && Number(existing.user_id) === 0) {
+      /* unclaimed incoming transfer auto-detected by reconcile — attach it to
+         the claiming user and use the amount they declared (must be <= on-chain) */
+      await env.DB.prepare("UPDATE manual_deposits SET user_id = ?, provider = ?, method = ?, network = ?, amount = ?, status = 'PENDING', reason = 'Verifying claim…' WHERE id = ?")
+        .bind(user.id, providerName, methodLabel, net, amount, existing.id).run();
+      existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first();
+    }
     if (existing) {
-      if (Number(existing.user_id) !== Number(user.id)) return bad('This transaction hash has already been used for another deposit.', 409);
       if (String(existing.status).toUpperCase() === 'COMPLETED') {
         return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: existing });
       }
       if (String(existing.status).toUpperCase() === 'REJECTED') {
         return json({ ok: false, status: 'REJECTED', message: existing.reason || 'This deposit was rejected.', deposit: existing });
       }
-      if (String(existing.status).toUpperCase() === 'FAILED') {
-        return json({ ok: false, status: 'FAILED', message: existing.reason || 'Verification failed.', deposit: existing });
-      }
-      /* pending: re-check on retry */
-      const wallets = await apWalletSettings(env);
-      const check = await apCheckBscDeposit(env, txHash, Number(existing.amount), wallets.admin_usdt_bsc);
+      const check = await apVerifyDepositByNetwork(env, net, txHash, Number(existing.amount), wallets);
       if (check.status === 'COMPLETED') {
-        await apCreditManualDeposit(env, existing, 'bscscan');
-        return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
+        await apCreditManualDeposit(env, existing, net === 'TRC20' ? 'tronscan' : 'bscscan');
+        return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
       }
       if (check.status === 'FAILED') {
         await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, existing.id).run();
-        return json({ ok: false, status: 'FAILED', message: check.reason, deposit: existing });
+        return json({ ok: false, status: 'FAILED', message: check.reason, deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
       }
       await env.DB.prepare('UPDATE manual_deposits SET reason = ? WHERE id = ?').bind(check.reason, existing.id).run();
-      return json({ ok: true, status: 'PENDING', message: check.reason || 'TX not found yet, wait 2 mins and tap Retry.', deposit: existing });
+      return json({ ok: true, status: 'PENDING', message: check.reason || 'TX not found yet, wait 2 mins and tap Retry.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
     }
     const ins = await env.DB.prepare(
-      `INSERT INTO manual_deposits (user_id, provider, method, amount, tx_hash, status, reason)
-       VALUES (?, ?, 'USDT BSC (BEP20)', ?, ?, 'PENDING', 'Checking BSCScan…')`
-    ).bind(user.id, providerName, amount, txHash).run();
+      `INSERT INTO manual_deposits (user_id, provider, method, network, amount, tx_hash, status, reason)
+       VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+    ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : 'Checking BSCScan…').run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
-    const wallets = await apWalletSettings(env);
-    const check = await apCheckBscDeposit(env, txHash, amount, wallets.admin_usdt_bsc);
+    const check = await apVerifyDepositByNetwork(env, net, txHash, amount, wallets);
     if (check.status === 'COMPLETED') {
-      await apCreditManualDeposit(env, dep, 'bscscan');
+      await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'bscscan');
       const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
-      return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: fresh });
+      return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: fresh });
     }
     if (check.status === 'FAILED') {
       await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, id).run();
@@ -24217,7 +24447,7 @@ async function apProviderRoutes(ctx) {
     const { user, error } = await requireUser(request, env);
     if (error) return error;
     await apEnsureManualSchema(env);
-    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase();
+    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase().replace(/^0x/, (url.searchParams.get('network') || '').toLowerCase() === 'bsc' ? '0x' : '');
     if (!txHash) return bad('txHash is required.', 400);
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? AND user_id = ? LIMIT 1').bind(txHash, user.id).first().catch(() => null);
     if (!dep) return json({ ok: true, status: 'PENDING', message: 'TX not found yet, wait 2 mins and tap Retry.' });
@@ -24225,8 +24455,29 @@ async function apProviderRoutes(ctx) {
     return json({
       ok: true, status: st,
       message: st === 'COMPLETED' ? 'Deposit verified and credited.' : (dep.reason || 'TX not found yet, wait 2 mins and tap Retry.'),
-      deposit: { id: dep.id, provider: dep.provider, amount: dep.amount, tx_hash: dep.tx_hash, status: st }
+      deposit: { id: dep.id, provider: dep.provider, amount: dep.amount, network: dep.network || 'TRC20', tx_hash: dep.tx_hash, status: st }
     });
+  }
+
+  /* ---- TRC20 reconcile: on-demand scan of the admin TRC20 address -------- */
+  if ((path === '/api/deposits/reconcile' || path === '/api/trc20/reconcile') && method === 'POST') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const out = await apReconcileTrc20(env, { limit: 50 });
+    return json({ ok: true, ...out, requested_by: user.id });
+  }
+  if (path === '/api/admin/reconcile-trc20' && method === 'POST') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const out = await apReconcileTrc20(env, { limit: 100 });
+    return json(out);
+  }
+  if (path === '/api/admin/trc20-incoming' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const wallets = await apWalletSettings(env);
+    const transfers = await apTronscanIncoming(env, wallets.admin_usdt_trc20, 50);
+    return json({ ok: true, admin_wallet: wallets.admin_usdt_trc20, token_contract: AP_TRC20_USDT_CONTRACT, transfers });
   }
 
   if (path === '/api/admin/payment-settings' && method === 'GET') {
@@ -24240,13 +24491,19 @@ async function apProviderRoutes(ctx) {
     if (auth.error) return auth.error;
     const b = await body();
     const cur = await apWalletSettings(env);
-    const bscIn = b.admin_usdt_bsc !== undefined ? b.admin_usdt_bsc : (b.admin_usdt_evm !== undefined ? b.admin_usdt_evm : b.admin_wallet_address);
-    const bsc = String(bscIn !== undefined ? bscIn : cur.admin_usdt_bsc).trim();
-    if (!/^0x[0-9a-fA-F]{40}$/.test(bsc)) return bad('Enter a valid BSC (BEP20) wallet address (0x + 40 hex characters).', 400);
+    const trcIn = b.admin_usdt_trc20 !== undefined ? b.admin_usdt_trc20 : (b.admin_trc20_address !== undefined ? b.admin_trc20_address : cur.admin_usdt_trc20);
+    const trc = String(trcIn).trim();
+    if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc)) return bad('Enter a valid TRC20 (Tron) wallet address (starts with T, 34 characters).', 400);
+    const bscIn = b.admin_usdt_bsc !== undefined ? b.admin_usdt_bsc : (b.admin_usdt_evm !== undefined ? b.admin_usdt_evm : cur.admin_usdt_bsc);
+    const bsc = String(bscIn).trim();
+    if (bsc && !/^0x[0-9a-fA-F]{40}$/.test(bsc)) return bad('Enter a valid BSC (BEP20) backup wallet address (0x + 40 hex characters), or leave it empty.', 400);
     const sol = String(b.admin_usdt_solana !== undefined ? b.admin_usdt_solana : cur.admin_usdt_solana).trim();
     if (sol && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(sol)) return bad('Enter a valid Solana wallet address, or leave it empty.', 400);
-    await setSetting2(env, 'admin_usdt_bsc', bsc);
-    await setSetting2(env, 'admin_usdt_evm', bsc);
+    await setSetting2(env, 'admin_usdt_trc20', trc);
+    if (bsc) {
+      await setSetting2(env, 'admin_usdt_bsc', bsc);
+      await setSetting2(env, 'admin_usdt_evm', bsc);
+    }
     await setSetting2(env, 'admin_usdt_solana', sol);
     return json({ ok: true, message: 'Wallet settings saved.', settings: await apWalletSettings(env) });
   }
@@ -24329,6 +24586,7 @@ async function apProviderRoutes(ctx) {
       return json({ ok: true, message: 'Deposit rejected.', status: 'REJECTED' });
     }
     if (action === 'approve') {
+      if (!(Number(dep.user_id) > 0)) return bad('This auto-detected transfer is not linked to a user yet. Ask the investor to submit it from the Verify Deposit screen, or reject it.', 400);
       if (String(dep.status).toUpperCase() === 'COMPLETED' && Number(dep.credited) === 1) {
         return json({ ok: true, message: 'Deposit was already approved and credited.', status: 'COMPLETED' });
       }
@@ -24340,10 +24598,16 @@ async function apProviderRoutes(ctx) {
       return json({ ok: true, message: 'Deposit is already completed.', status: 'COMPLETED' });
     }
     const wallets = await apWalletSettings(env);
-    const check = await apCheckBscDeposit(env, dep.tx_hash, Number(dep.amount), wallets.admin_usdt_bsc);
+    const net = String(dep.network || 'TRC20').toUpperCase() === 'BSC' ? 'BSC' : 'TRC20';
+    const check = await apVerifyDepositByNetwork(env, net, dep.tx_hash, Number(dep.amount), wallets);
     if (check.status === 'COMPLETED') {
-      await apCreditManualDeposit(env, dep, 'bscscan');
-      return json({ ok: true, message: 'Verified on BSCScan and credited.', status: 'COMPLETED', amount: check.amount });
+      if (Number(dep.user_id) > 0) {
+        await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'bscscan');
+        return json({ ok: true, message: net === 'TRC20' ? 'Verified on Tronscan and credited.' : 'Verified on BSCScan and credited.', status: 'COMPLETED', amount: check.amount });
+      }
+      await env.DB.prepare("UPDATE manual_deposits SET status = 'PENDING', reason = ? WHERE id = ?")
+        .bind(`Verified on-chain (${check.amount.toFixed(4)} USDT) — awaiting claim by investor`, id).run();
+      return json({ ok: true, message: `Verified on-chain (${check.amount.toFixed(4)} USDT). Waiting for the investor to claim it on the Verify Deposit screen.`, status: 'PENDING', amount: check.amount });
     }
     if (check.status === 'FAILED') {
       await env.DB.prepare("UPDATE manual_deposits SET status = 'FAILED', reason = ? WHERE id = ?").bind(check.reason, id).run();
@@ -31585,6 +31849,12 @@ var worker = {
        incoming USDT that no customer has claimed and match it to a pending
        deposit (see apPixReconcile). Never throws into the cron. */
     if (cron === "*/10 * * * *") {
+      try {
+        const trc = await apReconcileTrc20(env, { limit: 50 });
+        await beat(env, "trc20_reconciler", { ok: !!trc.ok, detail: { scanned: trc.scanned, created: trc.created, credited: trc.credited, admin_wallet: trc.admin_wallet } });
+      } catch (e) {
+        await beat(env, "trc20_reconciler", { ok: false, detail: { error: String(e && e.message || e).slice(0, 240) } });
+      }
       try {
         const rec = await apPixReconcile(env, { trigger: 'cron' });
         await beat(env, "pix_reconciler", {

@@ -64,8 +64,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612037;
-    private static final String VERSION_NAME = "1.2.3";
+    private static final int VERSION_CODE = 202612038;
+    private static final String VERSION_NAME = "1.2.4";
 
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 
@@ -205,22 +205,33 @@ public class MainActivity extends Activity {
     public class InternalBrowserBridge {
         @JavascriptInterface
         public void openInternalBrowser(final String url, final String providerName, final String providerId,
-                                        final String bscWallet, final String solanaWallet, final String network) {
+                                        final String trc20Wallet, final String bscWallet,
+                                        final String solanaWallet, final String network) {
             runOnUiThread(new Runnable() {
                 public void run() {
-                    showInternalBrowser(url, providerName, providerId, bscWallet, solanaWallet, network);
+                    showInternalBrowser(url, providerName, providerId, trc20Wallet, bscWallet, solanaWallet, network);
                 }
             });
         }
     }
 
     private void showInternalBrowser(String url, String providerName, String providerId,
-                                     String bscWallet, String solanaWallet, String network) {
+                                     String trc20Wallet, String bscWallet,
+                                     String solanaWallet, String network) {
         if (internalOverlay != null) closeInternalBrowser(null);
         internalProviderName = providerName == null ? "Provider" : providerName;
         boolean sol = "solana".equalsIgnoreCase(network) && solanaWallet != null && solanaWallet.length() > 0;
-        internalNetwork = sol ? "Solana (SOL)" : "BSC (BEP20)";
-        internalAddress = sol ? solanaWallet : (bscWallet == null ? "" : bscWallet);
+        boolean bsc = !sol && "bsc".equalsIgnoreCase(network) && bscWallet != null && bscWallet.length() > 0;
+        if (sol) {
+            internalNetwork = "Solana (SOL)";
+            internalAddress = solanaWallet;
+        } else if (bsc) {
+            internalNetwork = "BSC (BEP20)";
+            internalAddress = bscWallet;
+        } else {
+            internalNetwork = "TRC20 (Tron)";
+            internalAddress = trc20Wallet == null ? "" : trc20Wallet;
+        }
 
         final FrameLayout overlay = new FrameLayout(this);
         overlay.setBackgroundColor(Color.WHITE);
@@ -511,7 +522,7 @@ public class MainActivity extends Activity {
             }
             /* Keep provider / external web pages inside AssetPulse's native
                internal WebView — never hand them to Chrome. */
-            showInternalBrowser(uri.toString(), host, "", "", "", "bsc");
+            showInternalBrowser(uri.toString(), host, "", "", "", "", "trc20");
             return true;
         }
         if (scheme.equals("tel") || scheme.equals("mailto") || scheme.equals("whatsapp")
