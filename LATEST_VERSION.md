@@ -6,28 +6,23 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.15-0227` |
-| Built at | `2026-12-15 02:27 UTC` (deploy pending — the sandbox Cloudflare token was rejected; see the build note) |
+| Version | `2026.12.15-0311` |
+| Published at | `2026-12-15 03:11 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
+| Pages deployment | `74d7bd15` → https://74d7bd15.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`) |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `main` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
+| Build commit | `01a923aa0637591439e69e861de0a4746a0a7e02` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; this build's `/version.json` stamp `2026.12.15-0227` goes live on the next successful `tools/publish.sh` run |
-| Worker (API) | `app` — content-only upload with this build; 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); routes `/api/checkout/swapper`, `/api/deposits/pix/*`, `/api/invoices/:id/status`, `/api/webhooks/swapper`, `/api/pool/card.png`, `/api/pool/chart.png` |
+| API Worker | `app` — content-only upload, worker deployment `818fa7fcb7c840238592f943260d9ecf`; **41 bindings preserved (37 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, Hyperdrive)** and the **four crons unchanged** (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`) |
+| Pages env vars | production **30** vars / preview **11** vars, none removed; `SWAPPER_API_KEY` added as `secret_text` to both, treasury vars (`ADMIN_EVM_ADDRESS`, `ADMIN_USDT_TRC20_ADDRESS`, `ADMIN_BTC_ADDRESS`) confirmed present in both |
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
-> **Build note:** this revision is committed to `main` in the working clone but was
-> not deployed or pushed: the sandbox `CLOUDFLARE` and `GITHUB` variables both held
-> the same Cloudflare-style token (`cfk_…`), which Cloudflare rejected with
-> `Authentication error [code: 10000]` and GitHub rejected with `Bad credentials`.
-> Run `tools/publish.sh` with a valid Pages token, then push and move the tag.
-
-## What changed in 2026.12.15-0227
+## What changed in 2026.12.15-0311
 
 - **One funding card on `/buy-crypto`.** The legacy “Fund your account” card is
   gone: no asset picker, no amount/currency block, no copy-the-treasury-address
@@ -67,7 +62,28 @@
   reachable from the admin toggle.
 - **Version stamping.** `tools/stamp-version.mjs` now writes the same version to
   `version.json`, `package.json` and `sw.js` (`SW_BUILD`); this build is
-  `2026.12.15-0227` in all three. `account.js` cache key bumped 118 → 119.
+  `2026.12.15-0311` in all three. `account.js` cache key bumped 118 → 119.
+
+### Verified on the live build (2026.12.15-0311)
+
+- `/buy-crypto` **200** (37,804 bytes with a cache-buster), `/version.json` **200**,
+  `/assets/tier.js` **200**, `/api/checkout/swapper` **200**, `/api/pix/config` **200**.
+- Served `/buy-crypto` contains **0** case-insensitive occurrences of `transak`,
+  `moonpay`, `trc-20`, `trc20` and `bitcoin`; **5** `<iframe>` tags / **5** distinct
+  `deposit.swapper.finance` `src` URLs (chains 137, 56, 8453, 42161, 1, each once);
+  the Pix tab (`id="tab-PIX"`, `id="panelPix"`) and the tier module
+  (`assets/tier.js`, `applyTierTheme`) are present; `node --check` passes on the
+  served inline module.
+- `/api/checkout/swapper` returns **5** EVM assets with `evm: true` and the EVM
+  treasury; no `TRC20`, `TRON` or `BTC` string remains in the response.
+- Worker `app` answers on `https://app.assetpulse.workers.dev` (`/api/pix/config`
+  **200**). `POST /api/webhooks/swapper` without a signature returns **401
+  "Invalid webhook signature"** (not `503 "Webhook secret missing"`), which proves
+  `SWAPPER_WEBHOOK_SECRET` is present.
+- Telegram test post: **not sent** — `/api/admin/telegram/test` requires an admin
+  session and returned **401** `{"ok":false,"error":"Please sign in to continue."}`
+  from both the Pages host and the worker host. No admin credential exists in the
+  sandbox, so the live post itself is unverified.
 
 ## What changed in 2026.12.15-0140
 
