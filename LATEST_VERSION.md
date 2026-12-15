@@ -6,23 +6,23 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.15-0311` |
-| Published at | `2026-12-15 03:11 UTC` |
+| Version | `2026.12.15-0313` |
+| Published at | `2026-12-15 03:13 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `74d7bd15` → https://74d7bd15.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`) |
+| Pages deployment | `3ffc0eb8` → https://3ffc0eb8.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`) |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `01a923aa0637591439e69e861de0a4746a0a7e02` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
+| Build commit | `aee1eee5cef43b1c4fa03bb301d1fe1f3591199e` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `818fa7fcb7c840238592f943260d9ecf`; **41 bindings preserved (37 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, Hyperdrive)** and the **four crons unchanged** (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`) |
+| API Worker | `app` — content-only upload, worker deployment `668d6490-7104-4da2-9c35-2eab976222bf`; **41 bindings preserved (37 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, Hyperdrive)** and the **four crons unchanged** (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`) |
 | Pages env vars | production **30** vars / preview **11** vars, none removed; `SWAPPER_API_KEY` added as `secret_text` to both, treasury vars (`ADMIN_EVM_ADDRESS`, `ADMIN_USDT_TRC20_ADDRESS`, `ADMIN_BTC_ADDRESS`) confirmed present in both |
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
-## What changed in 2026.12.15-0311
+## What changed in 2026.12.15-0313
 
 - **One funding card on `/buy-crypto`.** The legacy “Fund your account” card is
   gone: no asset picker, no amount/currency block, no copy-the-treasury-address
@@ -62,11 +62,11 @@
   reachable from the admin toggle.
 - **Version stamping.** `tools/stamp-version.mjs` now writes the same version to
   `version.json`, `package.json` and `sw.js` (`SW_BUILD`); this build is
-  `2026.12.15-0311` in all three. `account.js` cache key bumped 118 → 119.
+  `2026.12.15-0313` in all three. `account.js` cache key bumped 118 → 119.
 
-### Verified on the live build (2026.12.15-0311)
+### Verified on the live build (2026.12.15-0313)
 
-- `/buy-crypto` **200** (37,804 bytes with a cache-buster), `/version.json` **200**,
+- `/buy-crypto` **200** (37,804 bytes with a cache-buster), `/version.json` **200** (`2026.12.15-0313`),
   `/assets/tier.js` **200**, `/api/checkout/swapper` **200**, `/api/pix/config` **200**.
 - Served `/buy-crypto` contains **0** case-insensitive occurrences of `transak`,
   `moonpay`, `trc-20`, `trc20` and `bitcoin`; **5** `<iframe>` tags / **5** distinct
@@ -84,6 +84,13 @@
   session and returned **401** `{"ok":false,"error":"Please sign in to continue."}`
   from both the Pages host and the worker host. No admin credential exists in the
   sandbox, so the live post itself is unverified.
+
+> **Deploy note.** `tools/publish.sh` ran twice by hand (deployments `17912c7f`
+> then `74d7bd15`, versions `2026.12.15-0310/0311`), then the push to `main`
+> triggered `.github/workflows/publish.yml`, which re-stamped and published
+> `2026.12.15-0313` (deployment `3ffc0eb8`, commit `aee1eee`). That is the live
+> stamp recorded above. The workflow also re-uploaded the same worker bundle
+> (content-only PUT, deployment `668d6490-7104-4da2-9c35-2eab976222bf`).
 
 ## What changed in 2026.12.15-0140
 
