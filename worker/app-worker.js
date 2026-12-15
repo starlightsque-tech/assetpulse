@@ -17714,14 +17714,11 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
         const lbl = s.rate.toFixed(2) + '%';
         c.text(x + bw / 2 - c.textWidth(lbl, 2) / 2, y - 22, lbl, 2, TEXT);
       }
-      const d = s.day ? s.day.slice(5) : '';
+      const d = (s.day ? s.day.slice(5) : '') + (s.rate > maxRate ? '*' : '');
       c.text(x + bw / 2 - c.textWidth(d, 2) / 2, chartY + chartH + 14, d, 2, DIM);
     });
   }
-  if (capped) {
-    const over = series.filter((s) => s.rate > maxRate).map((s) => `${s.day.slice(5)} ${s.rate.toFixed(2)}%`).join('  ');
-    c.text(chartX, chartY + chartH + 44, 'CLIPPED TO SCALE: ' + over, 2, AMBER);
-  }
+
   c.hline(chartX, chartX + chartW, chartY + chartH, [70, 86, 112]);
   c.vline(chartX, chartY, chartY + chartH, [70, 86, 112]);
 
@@ -17750,7 +17747,10 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
   c.text(300, 500, 'PLANS  ' + String(plans || 0), 2, BLUE);
   c.text(450, 500, 'DISTRIBUTION  ' + (distributed ? 'COMPLETED' : 'PENDING'), 2, distributed ? GREEN : AMBER);
   c.text(48, 540, 'SETTLED FROM INVESTOR_POOL_DAILY  \u00B7  ASSETPULSE-APP.PAGES.DEV', 2, DIM);
-  c.text(48, 570, 'EVERY FIGURE IS THE SAME SETTLEMENT ROW THE INVEST PAGE READS.', 2, [90, 105, 130]);
+  const footNote = capped
+    ? series.filter((s) => s.rate > maxRate).map((s) => s.day.slice(5) + ' AT ' + s.rate.toFixed(2) + '% IS CLIPPED TO THE SCALE ABOVE (MARKED *).').join(' ')
+    : 'EVERY FIGURE IS THE SAME SETTLEMENT ROW THE INVEST PAGE READS.';
+  c.text(48, 570, footNote, 2, capped ? AMBER : [90, 105, 130]);
   return apPngEncode(W, H, c.px);
 }
 function apNewsCardPng({ title, source, day, index }) {
