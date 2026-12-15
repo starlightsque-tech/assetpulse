@@ -1,0 +1,303 @@
+/* AssetPulse — in-app internal browser overlay for provider checkouts.
+   Plain ES module. Keeps the deposit page mounted underneath (fixed overlay).
+   Never opens an external browser: the provider runs inside the iframe on web
+   and inside the native in-app WebView when the Android bridge is present. */
+
+import { copyToClipboard, providerLogoHtml, tDep, injectDepositStyles } from './deposit-ui.js?v=2';
+
+const DEFAULT_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
+const BACKUP_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-top-navigation-by-user-activation';
+const ALLOW = 'payment; clipboard-write; camera; microphone';
+
+export function buildProviderUrl(provider, walletAddress) {
+  const raw = String((provider && (provider.website || provider.url)) || '').trim();
+  const id = String((provider && provider.id) || '').toLowerCase();
+  /* Paybis: direct link mode — no API key, no widget, no wallet query. */
+  if (id === 'paybis') return 'https://paybis.com';
+  if (!raw) return '';
+  let url;
+  try { url = new URL(raw); } catch (_) { return raw; }
+  const supports = provider && provider.supports_wallet_query !== false && provider.supportsWalletQuery !== false;
+  if (supports && walletAddress) {
+    try { url.searchParams.set('walletAddress', walletAddress); } catch (_) {}
+  }
+  return url.toString();
+}
+
+function nativeInternalBridge() {
+  try {
+    const b = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
+    if (b && typeof b.openInternalBrowser === 'function') return b;
+  } catch (_) {}
+  return null;
+}
+
+export function openInternalBrowserTab(opts = {}) {
+  injectDepositStyles();
+  const provider = opts.provider || {};
+  const lang = opts.lang || 'en';
+  const t = (k, vars) => tDep(lang, k, vars || {});
+  let network = opts.network === 'evm' ? 'evm' : 'trc20';
+  const trc20Wallet = String(opts.walletTrc20 || (network === 'trc20' ? opts.walletAddress : '') || DEFAULT_WALLET).trim();
+  const evmWallet = String(opts.walletEvm || (network === 'evm' ? opts.walletAddress : '') || BACKUP_WALLET).trim();
+  const walletFor = (n) => n === 'evm' ? evmWallet : trc20Wallet;
+  let walletAddress = walletFor(network);
+  const providerName = provider.name || provider.id || 'Provider';
+  let url = buildProviderUrl(provider, walletAddress);
+
+  /* remove any previous overlay */
+  const prev = document.getElementById('ap-ib-overlay');
+  if (prev) prev.remove();
+
+  const root = document.createElement('div');
+  root.id = 'ap-ib-overlay';
+  root.className = 'ap-ib-overlay';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.innerHTML = `
+    <div class="ap-ib-top">
+      <button type="button" class="ap-ib-btn" data-ib-back>${escapeHtml(t('backToProvidersBar'))}</button>
+      <button type="button" class="ap-ib-btn" data-ib-forward title="Forward">→</button>
+      <button type="button" class="ap-ib-btn" data-ib-refresh title="Refresh">↻</button>
+      <div class="ap-ib-title">${escapeHtml(t('secureCheckout', { provider: providerName }))}</div>
+      <button type="button" class="ap-ib-btn" data-ib-x>${escapeHtml(t('backToAssetPulse'))}</button>
+    </div>
+    <div class="ap-ib-progress indeterminate" data-ib-progress></div>
+    <div class="ap-ib-body" data-ib-body></div>
+    <div class="ap-ib-bottom">
+      <button type="button" class="ap-ib-btn" data-ib-addr>${escapeHtml(t('showAdminAddress'))}</button>
+      <button type="button" class="ap-ib-btn" data-ib-help>${escapeHtml(t('needHelp'))}</button>
+      <button type="button" class="ap-ib-btn ap-ib-primary" data-ib-sent>${escapeHtml(t('iHaveSent'))}</button>
+    </div>`;
+  document.body.appendChild(root);
+
+  const body = root.querySelector('[data-ib-body]');
+  const progress = root.querySelector('[data-ib-progress]');
+  let frame = null;
+  let blockedShown = false;
+  let loadTimer = null;
+  let closed = false;
+
+  const finishProgress = () => {
+    progress.classList.remove('indeterminate');
+    progress.style.width = '100%';
+  };
+
+  const interceptLinksIn = (doc, baseUrl) => {
+    if (!doc || doc.__apIbLinks) return;
+    doc.__apIbLinks = true;
+    doc.addEventListener('click', (e) => {
+      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a) return;
+      const href = a.getAttribute('href') || '';
+      if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return;
+      let abs = '';
+      try { abs = new URL(href, baseUrl || url).toString(); } catch (_) { return; }
+      if (!/^https?:/i.test(abs)) return;
+      /* Keep every provider link inside this internal tab. */
+      e.preventDefault();
+      e.stopPropagation();
+      if (frame) mountFrame(abs);
+    }, true);
+    try {
+      if (doc.defaultView) {
+        doc.defaultView.open = (href) => {
+          try {
+            const abs = new URL(String(href || ''), baseUrl || url).toString();
+            if (/^https?:/i.test(abs) && frame) mountFrame(abs);
+          } catch (_) {}
+          return null;
+        };
+      }
+    } catch (_) {}
+  };
+
+  const showBlocked = (reason) => {
+    if (blockedShown || closed) return;
+    blockedShown = true;
+    if (frame) { try { frame.remove(); } catch (_) {} frame = null; }
+    body.innerHTML = `<div class="ap-ib-blocked">
+      <div style="font-size:30px">🔒</div>
+      <p>${escapeHtml(t('embeddedBlocked'))}</p>
+      <button type="button" class="ap-ib-btn" data-ib-retry>${escapeHtml(t('retry'))}</button>
+      <div class="ap-dep-note">${escapeHtml(providerName)} · ${escapeHtml(provider.fee || '')}</div>
+    </div>`;
+    const retry = body.querySelector('[data-ib-retry]');
+    if (retry) retry.onclick = () => mountFrame(url);
+    finishProgress();
+  };
+
+  const mountFrame = (src) => {
+    url = src || url;
+    blockedShown = false;
+    body.innerHTML = '';
+    progress.classList.remove('indeterminate');
+    progress.style.width = '15%';
+    frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', SANDBOX);
+    frame.setAttribute('allow', ALLOW);
+    frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    frame.setAttribute('title', `${providerName} secure checkout`);
+    frame.style.cssText = 'flex:1;width:100%;border:0;min-height:0;background:#fff';
+    frame.src = src;
+    let loaded = false;
+    frame.addEventListener('load', () => {
+      loaded = true;
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+      try { interceptLinksIn(frame.contentDocument, src); } catch (_) {}
+      setTimeout(() => {
+        if (closed || blockedShown) return;
+        /* a refused frame often resolves to an empty about:blank document */
+        try {
+          const doc = frame && frame.contentDocument;
+          if (doc && doc.location && doc.location.href === 'about:blank' && !doc.body) return showBlocked('blank');
+        } catch (_) {}
+        finishProgress();
+      }, 350);
+    });
+    frame.addEventListener('error', () => showBlocked('error'));
+    body.appendChild(frame);
+    loadTimer = setTimeout(() => { if (!loaded) showBlocked('timeout'); }, 6500);
+  };
+
+  /* Native in-app WebView overlay (Android app). Never an external browser. */
+  const bridge = nativeInternalBridge();
+  if (bridge) {
+    try {
+      window.__apInternalBrowserClosed = (result) => {
+        window.__apInternalBrowserClosed = null;
+        cleanup();
+        if (result === 'help') { if (typeof opts.onClose === 'function') opts.onClose('help'); }
+        else if (result === 'back') { if (typeof opts.onClose === 'function') opts.onClose('back'); }
+        else if (typeof opts.onSent === 'function') opts.onSent(provider);
+      };
+      body.innerHTML = `<div class="ap-ib-blocked"><div style="font-size:30px">🔒</div><p>${escapeHtml(t('secureCheckout', { provider: providerName }))}</p><div class="ap-dep-note">${escapeHtml(providerName)}</div></div>`;
+      finishProgress();
+      Promise.resolve(bridge.openInternalBrowser(url, providerName, String(provider.id || ''), trc20Wallet, evmWallet, network)).catch(() => {});
+    } catch (_) { mountFrame(url); }
+  } else {
+    mountFrame(url);
+  }
+
+  /* Intercept any link inside the overlay shell so it never leaves the tab. */
+  root.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const href = a.getAttribute('href') || '';
+    if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return;
+    let abs = '';
+    try { abs = new URL(href, url).toString(); } catch (_) { return; }
+    if (!/^https?:/i.test(abs)) return;
+    e.preventDefault();
+    if (frame) mountFrame(abs);
+  }, true);
+
+  /* ---- bottom sheet: admin address ---- */
+  let sheet = null;
+  const closeSheet = () => { if (sheet) { sheet.remove(); sheet = null; } };
+  const openSheet = () => {
+    closeSheet();
+    sheet = document.createElement('div');
+    sheet.className = 'ap-sheet-backdrop';
+    sheet.innerHTML = `<div class="ap-sheet" role="dialog" aria-modal="true">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div>
+          <div style="font-size:13px;font-weight:800;color:#111418">${escapeHtml(t('secureWallet'))}</div>
+          <div class="ap-dep-note">${escapeHtml(t('sendUsdtTo'))}</div>
+        </div>
+        <button type="button" class="ap-ib-btn" data-sheet-x>✕</button>
+      </div>
+      <div style="display:flex;gap:6px;margin:10px 0">
+        <button type="button" class="ap-ib-btn" data-sheet-net="trc20" style="${network === 'trc20' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkTrc20'))}</button>
+        <button type="button" class="ap-ib-btn" data-sheet-net="evm" style="${network === 'evm' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">${escapeHtml(t('networkEvm'))}</button>
+      </div>
+      <div class="ap-dep-note" data-sheet-note style="margin-bottom:8px">${escapeHtml(network === 'evm' ? t('networkEvmNote') : '')}</div>
+      <div class="ap-dep-label" style="margin-bottom:4px">${escapeHtml(t('addressLabel'))}</div>
+      <div class="ap-ib-addr" data-sheet-addr style="font-size:15px">${escapeHtml(walletAddress)}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+        <span class="ap-chip" data-sheet-chip style="background:#ede9fe;color:#5b21b6;font-weight:700">${escapeHtml(t(network === 'evm' ? 'networkEvmShort' : 'networkTrc20Short'))}</span>
+        <button type="button" class="ap-ib-btn" data-sheet-copy>${escapeHtml(t('copyAddress'))}</button>
+      </div>
+      <div class="ap-dep-warn" data-sheet-warn>${escapeHtml(t(network === 'evm' ? 'sendOnlyWarningEvm' : 'sendOnlyWarningTrc20'))}</div>
+      <div class="ap-dep-note" data-sheet-provider-note style="margin-top:10px">${escapeHtml(t(network === 'evm' ? 'copyForProviderEvm' : 'copyForProviderTrc20', { provider: providerName }))}</div>
+      <button type="button" class="ap-dep-purple" style="margin-top:12px" data-sheet-copy2>${escapeHtml(t('copyAddress'))}</button>
+    </div>`;
+    document.body.appendChild(sheet);
+    const doCopy = async () => {
+      const ok = await copyToClipboard(walletAddress);
+      if (window.APToast) { try { window.APToast(ok ? t('copied') : t('copyFailed'), ok ? 'ok' : 'err'); } catch (_) {} }
+      const btn = sheet && sheet.querySelector('[data-sheet-copy]');
+      if (btn) btn.textContent = ok ? '✓ ' + t('copied') : t('copyAddress');
+    };
+    const paintSheetNetwork = () => {
+      if (!sheet) return;
+      const addr = sheet.querySelector('[data-sheet-addr]');
+      if (addr) addr.textContent = walletAddress;
+      const chip = sheet.querySelector('[data-sheet-chip]');
+      if (chip) chip.textContent = t(network === 'evm' ? 'networkEvmShort' : 'networkTrc20Short');
+      const note = sheet.querySelector('[data-sheet-note]');
+      if (note) note.textContent = network === 'evm' ? t('networkEvmNote') : '';
+      const warn = sheet.querySelector('[data-sheet-warn]');
+      if (warn) warn.textContent = t(network === 'evm' ? 'sendOnlyWarningEvm' : 'sendOnlyWarningTrc20');
+      const pnote = sheet.querySelector('[data-sheet-provider-note]');
+      if (pnote) pnote.textContent = t(network === 'evm' ? 'copyForProviderEvm' : 'copyForProviderTrc20', { provider: providerName });
+      sheet.querySelectorAll('[data-sheet-net]').forEach((b) => {
+        const on = b.dataset.sheetNet === network;
+        b.style.background = on ? '#5b21b6' : '';
+        b.style.color = on ? '#fff' : '';
+        b.style.borderColor = on ? '#5b21b6' : '';
+      });
+    };
+    sheet.querySelectorAll('[data-sheet-net]').forEach((b) => {
+      b.onclick = () => {
+        network = b.dataset.sheetNet === 'evm' ? 'evm' : 'trc20';
+        walletAddress = walletFor(network);
+        url = buildProviderUrl(provider, walletAddress);
+        paintSheetNetwork();
+        if (frame) mountFrame(url);
+      };
+    });
+    sheet.querySelector('[data-sheet-x]').onclick = closeSheet;
+    sheet.querySelector('[data-sheet-copy]').onclick = doCopy;
+    sheet.querySelector('[data-sheet-copy2]').onclick = doCopy;
+    sheet.onclick = (e) => { if (e.target === sheet) closeSheet(); };
+  };
+
+  const cleanup = () => {
+    closed = true;
+    if (loadTimer) clearTimeout(loadTimer);
+    closeSheet();
+    try { root.remove(); } catch (_) {}
+  };
+  const close = () => {
+    cleanup();
+    if (typeof opts.onClose === 'function') opts.onClose('back');
+  };
+  const finishSent = () => {
+    cleanup();
+    if (typeof opts.onSent === 'function') opts.onSent(provider);
+  };
+
+  root.querySelector('[data-ib-back]').onclick = close;
+  root.querySelector('[data-ib-forward]').onclick = () => { try { frame && frame.contentWindow.history.forward(); } catch (_) {} };
+  root.querySelector('[data-ib-refresh]').onclick = () => {
+    if (frame) { try { frame.contentWindow.location.reload(); } catch (_) { mountFrame(url); } }
+    else mountFrame(url);
+  };
+  root.querySelector('[data-ib-x]').onclick = finishSent;
+  root.querySelector('[data-ib-addr]').onclick = openSheet;
+  root.querySelector('[data-ib-help]').onclick = () => {
+    try { if (window.APSupport && typeof window.APSupport.open === 'function') return window.APSupport.open(); } catch (_) {}
+    try { if (window.openSupportChat) return window.openSupportChat(); } catch (_) {}
+    location.hash = '#support';
+  };
+  root.querySelector('[data-ib-sent]').onclick = finishSent;
+
+  return { close, root, url, showBlocked, openSheet };
+}
+
+/* Compatibility alias used by the deposit flow. */
+export const openProviderBrowser = openInternalBrowserTab;
+
+function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }

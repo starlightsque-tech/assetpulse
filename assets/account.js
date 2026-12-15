@@ -10,6 +10,8 @@ import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=2';
+import { openInternalBrowserTab } from './internal-browser.js?v=3';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
 const avatarHtml = (u, px = 28) => {
@@ -260,7 +262,7 @@ VIEWS.dashboard = async () => {
           <h2 class="display text-[13.5px] font-bold">Fund account</h2>
           <p class="mt-0.5 text-[11.5px] leading-relaxed text-muted">Buy and send crypto to the AssetPulse admin address to fund your account.</p>
         </div>
-        <a class="btn btn-dark btn-sm shrink-0" href="/buy-crypto">Fund account</a>
+        <a class="btn btn-dark btn-sm shrink-0" href="/deposit">Fund account</a>
       </div>
     </div>
 
@@ -564,412 +566,345 @@ function openChat() {
 /* --------------------------------------------------------------- deposit */
 
 VIEWS.deposit = async () => {
+  injectDepositStyles();
   loading();
   const d = await loadMe();
   if (!d.user) return gate();
-  /* Email verification is the channel most investors choose. Once chosen, the
-     deposit page is open to them (the link only secures the account); an account
-     that chose Telegram verification opens it after it has started the bot. */
   if (!d.user.canTransact && !d.user.emailVerified) {
     return view(`<div class="mx-auto max-w-md"><div class="card card-pad text-center">
       <h1 class="display text-[18px] font-bold">Verify your account first</h1>
       <p class="mt-2 text-[12.5px] text-muted">Deposits unlock once your account is verified on the channel you chose at sign-up. Open the verification link sent to ${esc(d.user.email)} or start the Telegram bot.</p>
       <a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`);
   }
-  const [pay, lim, hist] = await Promise.all([api('/api/pay-methods'), api('/api/limits'), api('/api/deposits')]);
-  const recent = (hist.deposits || []).slice(0, 5);
-  const prices = d.balances.prices || {};
-  /* On-chain deposits stay on EVM networks only: the old Build's BTC (and the
-     TRC-20 address) are no longer offered from the app. */
-  const enabledCoins = ['USDT', 'BNB', 'ETH'].filter((a) => pay.crypto?.[a]?.enabled && pay.crypto[a].address);
-  const methods = (pay.methods || []).filter((m) => m.enabled);
-  const draft = d.draft;
+
+  let providerResp = null;
+  try { providerResp = await api('/api/providers'); } catch (_) { providerResp = null; }
+  const rawList = providerResp && Array.isArray(providerResp.providers) ? providerResp.providers : PROVIDER_DEFAULTS;
+  const providers = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS);
+  const TRC20_FALLBACK = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
+  const EVM_FALLBACK = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+  const trc20Address = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.walletAddress || providerResp.admin_wallet_address)) || TRC20_FALLBACK).trim();
+  const evmAddress = String((providerResp && (providerResp.admin_usdt_evm || providerResp.admin_usdt_bsc || providerResp.admin_evm_address)) || EVM_FALLBACK).trim();
+  const walletFor = (network) => network === 'evm' ? evmAddress : trc20Address;
+  let hist = null;
+  try { hist = await api('/api/deposits'); } catch (_) {}
+  const recent = (hist && hist.deposits || []).slice(0, 5);
 
   const state = {
-    step: 1,              // 1 method · 2 coin · 3 address+amount · 4 slip · 5 success
-    method: null,
-    asset: (enabledCoins[0] || 'USDT'),
-    usd: draft && draft.asset ? +(draft.amount * (prices[draft.asset] || 0)).toFixed(2) : '',
-    code: '',
-    slip: null,
+    country: 'NG',
+    countryTouched: false,
+    method: 'all',
+    selectedId: '',
+    network: 'trc20',
+    lang: 'en',
   };
+  try { state.selectedId = localStorage.getItem('ap_selected_provider') || ''; } catch (_) {}
+  state.lang = detectDepositLang(state.country, state.countryTouched);
+  let pollTimer = null;
+  const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+  const host = $('#view');
 
-  const L = lim.limits || {};
-  const tierLabel = lim.tierName || ({ free: 'Free', premium: 'Premium', supreme: 'Supreme', unlimited: 'VIP' }[lim.tier]) || lim.tier || 'Free';
-  const dailyLeft = L.deposit_daily ? Math.max(0, L.deposit_daily - (lim.used?.deposit || 0)) : null;
-  const limitLine = `<div class="rounded-lg bg-page px-3 py-2 text-[10.5px] text-muted">
-    <b class="text-ink">${esc(tierLabel)} limits</b> · single deposit ${L.deposit_once ? fmtUSD(L.deposit_once, 0) : 'unlimited'} ·
-    daily ${L.deposit_daily ? `${fmtUSD(dailyLeft, 0)} left of ${fmtUSD(L.deposit_daily, 0)}` : 'unlimited'}
-  </div>`;
-
-  const METHOD_ICON = { crypto: 'wallet', giftcard: 'docs', loan: 'percent' };
-
-  /* Tell the guided worker that the investor really did a step. The worker
-     only moves on when the matching step reports its milestone, so it can
-     never run ahead of the person using the app. */
-  const guide = (key, data) => {
-    try {
-      if (window.APSupport && typeof window.APSupport.milestone === 'function') {
-        window.APSupport.milestone(key, data || {});
-      }
-    } catch (_) {}
+  const saveSelected = () => { try { if (state.selectedId) localStorage.setItem('ap_selected_provider', state.selectedId); else localStorage.removeItem('ap_selected_provider'); } catch (_) {} };
+  const tr = (k, vars) => tDep(state.lang, k, vars || {});
+  const countryOptions = () => [
+    ['NG', 'Nigeria - NGN'],
+    ['BR', 'Brazil - BRL'],
+    ['OTHER', 'Other - USD'],
+  ];
+  const methodLabel = (m) => {
+    if (m === 'all') return tr('allMethods');
+    if (m === 'bank') return tr('bankTransfer');
+    if (m === 'card') return tr('card');
+    if (m === 'pix') return tr('pix');
+    return m;
   };
-
-  const shellHtml = (inner, step) => `
-    <div class="mx-auto max-w-[680px] space-y-3">
-      <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a><h1 class="display text-[18px] font-bold">Deposit</h1></div>
-      <div class="flex items-center gap-2">
-        ${[1, 2, 3, 4].map((n) => `<div class="flex flex-1 items-center gap-1.5">
-          <span class="grid h-6 w-6 place-items-center rounded-full text-[10.5px] font-bold ${step >= n ? 'bg-blue text-white' : 'bg-[#eef0f4] text-muted'}">${n}</span>
-          <span class="hidden text-[10px] sm:block ${step >= n ? 'font-semibold' : 'text-muted'}">${['Method', 'Coin', 'Payment', 'Slip'][n - 1]}</span>
-          ${n < 4 ? '<span class="h-px flex-1 bg-line"></span>' : ''}
+  const payHint = () => {
+    if (state.country === 'BR') return tr('payWithPix');
+    if (state.method === 'bank') return tr('payWithBank');
+    return state.lang === 'pt' ? 'Pagar com Cartão' : 'Pay with Card';
+  };
+  const recentHtml = () => recent.length ? `<div class="ap-dep-card">
+      <h2 style="font-size:13.5px;font-weight:700">${esc(tr('recentDeposits'))}</h2>
+      <div class="mt-2 divide-y divide-line">
+        ${recent.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
+          <div><b>${fmtUSD(x.usd_value || x.amount || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span></div>
+          <span class="${x.status === 'approved' ? 'badge-live' : x.status === 'declined' ? 'badge-warn' : 'badge-on'}">${esc(x.status)}</span>
         </div>`).join('')}
       </div>
-      ${inner}
-    </div>`;
+    </div>` : '';
 
-  const copyText = async (text) => {
-    try { await navigator.clipboard.writeText(text); toast('Address copied.'); return true; }
-    catch { toast('Copy failed — press and hold the address to copy it.', 'err'); return false; }
-  };
-
-  /* ---------------------------------------------------------- 1 · method */
-  const methodStep = () => {
-    state.step = 1;
-    view(shellHtml(`
-      ${limitLine}
-      <a class="card flex items-center gap-3 p-3" href="/buy-crypto" style="text-decoration:none">
-        <span class="grid h-10 w-10 place-items-center rounded-full" style="background:rgba(16,185,129,.12);color:#10b981;font-weight:700">↗</span>
-        <span class="flex-1"><span class="display block text-[13px] font-bold">Buy crypto with card, PIX or bank</span>
-        <span class="block text-[10.5px] text-muted">Swapper Finance and the AssetPulse Pix checkout — both open inside AssetPulse.</span></span>
-        <span class="text-muted">→</span>
-      </a>
-      <div class="card p-4" data-deposit-methods>
-        <h2 class="display text-[13.5px] font-bold">Choose how you want to deposit</h2>
-        <p class="mt-1 text-[11px] text-muted">Select any payment method you want to use. Every method below is live right now.</p>
-        <div class="mt-3 space-y-2">
-          ${methods.map((m) => `<button type="button" class="w-full rounded-xl border border-line bg-white p-3 text-left transition hover:shadow-md" data-method="${m.id}">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2.5">
-                <span class="grid h-9 w-9 place-items-center rounded-full bg-[#eef4ff] text-blue">${ICONS[METHOD_ICON[m.id]] || ICONS.coins}</span>
-                <span><span class="display block text-[12.5px] font-bold">${esc(m.label)}</span>
-                <span class="block text-[10.5px] text-muted">${esc(m.note || '')}</span></span>
-              </div>
-              <span class="text-muted">→</span>
-            </div>
-          </button>`).join('')}
-          ${methods.length ? '' : `<div class="rounded-xl border border-warn-line bg-warn-bg p-3 text-[11.5px] text-[#6d5a1d]">No payment method is open right now. Please contact support.</div>`}
+  const detailHtml = (p) => {
+    if (!p) return '';
+    const warning = (p.id === 'paybis' && state.country === 'BR')
+      ? (p.warning || 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.')
+      : '';
+    const methods = (p.methods || []).map((m) => `<span class="ap-chip">${esc(m)}</span>`).join('');
+    const countries = (p.countries || []).map((c) => `<span class="ap-chip">${esc(c)}</span>`).join('');
+    return `<div class="ap-dep-card" data-provider-detail>
+      <div class="ap-detail-head">
+        ${providerLogoHtml(p, 54)}
+        <div style="min-width:0;flex:1">
+          <h2 style="font-size:17px;font-weight:800">${esc(p.name)}</h2>
+          <div class="ap-dep-note" style="font-weight:600;color:#41556f">${esc(tr('bestFor'))}: ${esc(p.best_for || '—')}</div>
+          <div class="ap-meta-row"><span class="ap-meta">★ ${Number(p.rating || 0).toFixed(1)}</span><span class="ap-meta">⏱ ${esc(p.time || '—')}</span></div>
         </div>
       </div>
-      ${recent.length ? `<div class="card p-4">
-        <h2 class="display text-[13.5px] font-bold">Recent deposits</h2>
-        <div class="mt-2 divide-y divide-line">
-          ${recent.map((x) => `<a class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]" href="${x.status === 'approved' ? '/portal?tx=AP-D' + String(x.id).padStart(6, '0') : '/portal'}" style="text-decoration:none">
-            <div><b>${fmtUSD(x.usd_value || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span>${x.status === 'approved' ? '<span class="text-blue" style="margin-left:6px">Track ↗</span>' : ''}</div>
-            <span class="${x.status === 'approved' ? 'badge-live' : x.status === 'declined' ? 'badge-warn' : 'badge-on'}">${esc(x.status)}</span>
-          </a>`).join('')}
-        </div>
-      </div>` : ''}`, 1));
-
-    $$('[data-method]').forEach((btn) => (btn.onclick = () => {
-      state.method = btn.dataset.method;
-      state.slip = null;
-      guide('deposit:method', { method: state.method });
-      if (state.method === 'crypto') {
-        if (!enabledCoins.length) return toast('No crypto coin is configured right now.', 'err');
-        coinStep();
-      } else if (state.method === 'giftcard') giftDetails();
-      else loanDetails();
-    }));
+      <p class="ap-dep-note" style="margin-top:10px;font-size:12px">${esc(p.description || '')}</p>
+      <div class="ap-detail-grid">
+        <div class="ap-detail-cell"><div class="k">${esc(tr('fee'))}</div><div class="v">${esc(p.fee || '—')}${p.fee_detail ? `<div class="ap-dep-note" style="font-weight:400;margin-top:2px">${esc(p.fee_detail)}</div>` : ''}</div></div>
+        <div class="ap-detail-cell"><div class="k">${esc(tr('time'))}</div><div class="v">${esc(p.time || '—')}</div></div>
+        <div class="ap-detail-cell"><div class="k">${esc(tr('rating'))}</div><div class="v">★ ${Number(p.rating || 0).toFixed(1)}</div></div>
+        <div class="ap-detail-cell" style="grid-column:span 2"><div class="k">${esc(tr('methods'))}</div><div class="ap-chips" style="margin-top:4px">${methods || '—'}</div></div>
+        <div class="ap-detail-cell"><div class="k">${esc(tr('countries'))}</div><div class="ap-chips" style="margin-top:4px">${countries || '—'}</div></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
+        <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">1. ${esc(payHint())}</span>
+        <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">2. ${esc(tr('withdrawTo'))}</span>
+        <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">3. ${esc(tr('copyAddress'))}</span>
+      </div>
+      ${warning ? `<div class="ap-dep-warn" style="margin-top:12px">${esc(warning)}</div>` : ''}
+      <button type="button" class="ap-dep-purple" style="margin-top:14px" data-continue="${esc(p.id)}">${esc(tr('continueWith', { provider: p.name }))}</button>
+    </div>`;
   };
 
-  /* ------------------------------------------------------------ 2 · coin */
-  const coinStep = () => {
-    state.step = 2;
-    view(shellHtml(`
-      ${limitLine}
-      <div class="card p-4">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="display text-[13.5px] font-bold">Choose a crypto</h2>
-          <button class="btn btn-ghost btn-sm" data-back>← Method</button>
-        </div>
-        <p class="mt-1 text-[11px] text-muted">Select one crypto you want to deposit. You will only see the address for the coin you pick.</p>
-        <div class="mt-3 space-y-2">
-          ${enabledCoins.map((a) => `<button type="button" class="w-full rounded-xl border border-line bg-white p-3 text-left transition hover:shadow-md" data-coin="${a}">
-            <div class="flex items-center justify-between">
-              <span class="flex items-center gap-2.5">
-                <span class="grid h-9 w-9 place-items-center rounded-full bg-[#eef4ff] text-[11px] font-bold text-blue">${a.slice(0, 1)}</span>
-                <span><b class="display block text-[12.5px]">${a}</b><span class="text-[10.5px] text-muted">${esc(pay.crypto[a]?.network || '')} network</span></span>
-              </span>
-              <span class="text-muted">→</span>
-            </div>
-          </button>`).join('')}
-        </div>
-      </div>`, 2));
-
-    const back = $('[data-back]'); if (back) back.onclick = methodStep;
-    $$('[data-coin]').forEach((b) => (b.onclick = () => {
-      state.asset = b.dataset.coin;
-      state.slip = null;
-      guide('deposit:coin', { asset: state.asset });
-      detailsStep();
-    }));
-  };
-
-  /* -------------------------------------------------- 3 · address + amount */
-  const detailsStep = () => {
-    state.step = 3;
-    view(shellHtml(`
-      ${limitLine}
-      <div class="card p-4">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="display text-[13.5px] font-bold">${state.asset} deposit</h2>
-          <button class="btn btn-ghost btn-sm" data-back>← Coin</button>
-        </div>
-        <p class="mt-1 text-[11px] text-muted">Send ${state.asset} to this address, then enter the USD amount you are sending.</p>
-        <div class="mt-3 rounded-xl border border-line bg-page p-3">
-          <div class="flex items-center justify-between gap-2">
-            <div class="label-xs">${state.asset} address · ${esc(pay.crypto[state.asset]?.network || '')}</div>
-            <button class="btn btn-ghost btn-sm" data-copy>Copy</button>
+  const renderHome = () => {
+    stopPoll();
+    const filtered = filterProviders(providers, { country: state.country, method: state.method });
+    if (state.selectedId && !filtered.some((p) => p.id === state.selectedId)) {
+      state.selectedId = '';
+      saveSelected();
+    }
+    const selected = filtered.find((p) => p.id === state.selectedId) || null;
+    const methodsForCountry = paymentMethodsForCountry(state.country);
+    if (!methodsForCountry.some(([m]) => m === state.method)) state.method = 'all';
+    host.innerHTML = `<div class="ap-dep mx-auto max-w-[780px] space-y-3">
+      <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a></div>
+      <div>
+        <h1 class="display" style="font-size:21px;font-weight:800">${esc(tr('title'))}</h1>
+        <p class="ap-dep-note" style="margin-top:5px;font-size:12.5px">${esc(tr('subtitle'))}</p>
+      </div>
+      <div class="ap-dep-card" data-network-card>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div>
+            <h2 style="font-size:13.5px;font-weight:700">AssetPulse USDT deposit address</h2>
+            <div class="ap-dep-note">Default: USDT TRC20 (Tron). EVM is a backup — choose it only if the TRC20 network is unavailable.</div>
           </div>
-          <div class="numeric mt-1 break-all text-[12px] font-semibold" data-address>${esc(pay.crypto[state.asset]?.address || '')}</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="ap-ib-btn ${state.network === 'trc20' ? 'ap-dep-purple' : ''}" data-net="trc20" style="${state.network === 'trc20' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">TRC20 (default)</button>
+            <button type="button" class="ap-ib-btn ${state.network === 'evm' ? 'ap-dep-purple' : ''}" data-net="evm" style="${state.network === 'evm' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">EVM backup</button>
+          </div>
         </div>
-        <a class="btn btn-ghost btn-sm mt-2 w-full" style="justify-content:center" href="https://www.bybit.com/fiat/trade/express/home" target="_blank" rel="noopener">
-          Buy ${state.asset} with card on Bybit →
-        </a>
-        <p class="mt-1 text-[10px] text-muted">No crypto yet? Buy ${state.asset} on Bybit with a card or bank transfer, then send it to the address above.</p>
-        <label class="field-label mt-3" for="dep-amount">Amount you are sending (USD)</label>
-        <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
-          <input class="field numeric" id="dep-amount" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
-        <p class="mt-1 text-[10.5px] text-muted">You send <b class="text-ink" data-coin-amount>—</b> ${state.asset} at today's rate.</p>
-        <button class="btn btn-dark mt-4 w-full" data-proceed>Proceed</button>
-        <p class="mt-2 text-[10.5px] text-muted">Next you will upload the payment slip and submit the deposit.</p>
-      </div>`, 3));
-
-    const back = $('[data-back]'); if (back) back.onclick = coinStep;
-    const addr = pay.crypto[state.asset]?.address || '';
-    $('[data-copy]').onclick = async () => { const ok = await copyText(addr); if (ok) guide('deposit:copy', { asset: state.asset }); };
-
-    const usdInput = $('[data-usd]');
-    const coinOut = $('[data-coin-amount]');
-    const refresh = () => {
-      const price = prices[state.asset] || 0;
-      state.usd = +usdInput.value || '';
-      coinOut.textContent = price ? fmtNum((+(state.usd || 0)) / price, state.asset === 'USDT' ? 2 : 6) : '—';
-    };
-    /* The worker must move on the moment the investor stops typing — no blur,
-       no button press, no delay. */
-    let amountTimer = null;
-    const amountSettled = () => {
-      const v = +usdInput.value || 0;
-      if (v > 0) guide('deposit:amount', { asset: state.asset, amount: v });
-    };
-    usdInput.oninput = () => {
-      refresh();
-      clearTimeout(amountTimer);
-      amountTimer = setTimeout(amountSettled, 550);
-    };
-    usdInput.onchange = amountSettled;
-    usdInput.onblur = amountSettled;
-    refresh();
-
-    $('[data-proceed]').onclick = () => {
-      if (!(+(state.usd || 0) > 0)) return toast('Enter the amount you are depositing.', 'err');
-      guide('deposit:proceed', { asset: state.asset, amount: +state.usd });
-      slipStep();
-    };
-  };
-
-  /* -------------------------------------------------------- 4 · payment slip */
-  const slipStep = () => {
-    state.step = 4;
-    view(shellHtml(`
-      <div class="card p-4">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="display text-[14px] font-bold">Upload your payment slip</h2>
-          <button class="btn btn-ghost btn-sm" data-back>← Amount</button>
+        <div class="ap-ib-addr" data-net-addr style="margin-top:10px">${esc(walletFor(state.network))}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
+          <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">${state.network === 'evm' ? 'EVM · BSC (BEP20) — backup' : 'USDT · TRC20 (Tron) — default'}</span>
+          <button type="button" class="ap-ib-btn" data-net-copy>Copy address</button>
         </div>
-        <div class="mt-2 rounded-xl bg-page p-3 text-[11.5px] leading-relaxed text-muted">
-          <b class="text-ink">${state.asset} · ${fmtUSD(+(state.usd || 0))}</b><br>
-          Click the button below to upload a picture/screenshot of your deposit or payment slip, then click Submit to submit your payment for confirmation.
+        <div class="ap-dep-warn" style="margin-top:8px">${state.network === 'evm' ? 'EVM backup — use only when TRC20 is unavailable. Send ONLY USDT on BSC (BEP20), or funds will be lost.' : 'Send ONLY USDT on TRC20 (Tron), or funds will be lost.'}</div>
+      </div>
+      <div class="ap-dep-card grid gap-3 sm:grid-cols-2">
+        <div>
+          <label class="ap-dep-label" for="ap-country-sel">${esc(tr('country'))}</label>
+          <select class="ap-dep-select" id="ap-country-sel" data-country-select>
+            ${countryOptions().map(([v, l]) => `<option value="${v}" ${v === state.country ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+          </select>
         </div>
-        <input type="file" accept="image/*" data-slip hidden />
-        <button type="button" class="btn btn-ghost mt-3 w-full" data-upload>📎 Click to upload payment slip</button>
-        <div class="mt-2 hidden rounded-xl border border-line p-2" data-preview-wrap>
-          <img alt="Payment slip preview" class="max-h-[240px] w-full rounded-lg object-contain" data-preview />
-        </div>
-        <p class="mt-1 text-[10px] text-muted" data-slip-note>PNG, JPG or a screenshot from your gallery.</p>
-        <button class="btn btn-dark mt-4 w-full" data-submit disabled>Submit deposit</button>
-        <p class="mt-2 text-[10.5px] text-muted">Your deposit stays in review until our team confirms the payment.</p>
-      </div>`, 4));
-
-    const back = $('[data-back]'); if (back) back.onclick = detailsStep;
-    const file = $('[data-slip]');
-    const submit = $('[data-submit]');
-    $('[data-upload]').onclick = () => file.click();
-    file.onchange = async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      try {
-        state.slip = await readImage(f, 1100, 0.75);
-        $('[data-preview]').src = state.slip;
-        $('[data-preview-wrap]').classList.remove('hidden');
-        $('[data-slip-note]').textContent = 'Payment slip attached ✓';
-        $('[data-slip-note]').className = 'mt-1 text-[10px] text-green';
-        submit.disabled = false;
-        guide('deposit:slip', { asset: state.asset });
-      } catch { toast('Could not read that image. Try another photo.', 'err'); }
-    };
-    submit.onclick = () => submitDeposit(submit, true);
-  };
-
-  /* --------------------------------------------------------- 5 · submitted */
-  const successStep = (r) => {
-    state.step = 5;
-    view(`<div class="mx-auto max-w-[620px] space-y-3">
-      <div class="card card-pad text-center">
-        <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#e7f8f0] text-[26px]">✅</div>
-        <h1 class="display mt-3 text-[18px] font-bold">Deposit submitted successfully</h1>
-        <p class="mt-2 text-[12.5px] leading-relaxed text-muted">
-          Your deposit of <b class="text-ink">${fmtUSD(+(state.usd || 0))}</b> in <b class="text-ink">${esc(state.asset)}</b> is pending
-          and currently being processed by the Assetpulse team within 24hrs.
-        </p>
-        <p class="mt-2 text-[11.5px] text-muted">${esc((r && r.message) || 'Your payment is queued for review.')}</p>
-        <div class="mt-4 flex flex-col gap-2">
-          <button class="btn btn-dark w-full" data-open-chat>Return to support chat</button>
-          <a class="btn btn-ghost w-full" style="justify-content:center" href="/dashboard">Back to dashboard</a>
+        <div>
+          <label class="ap-dep-label" for="ap-method-sel">${esc(tr('paymentMethod'))}</label>
+          <select class="ap-dep-select" id="ap-method-sel" data-method-select>
+            ${paymentMethodsForCountry(state.country).map(([v]) => `<option value="${v}" ${v === state.method ? 'selected' : ''}>${esc(methodLabel(v))}</option>`).join('')}
+          </select>
         </div>
       </div>
-    </div>`);
-    const open = () => { try { if (window.APSupport) window.APSupport.open(); } catch (_) {} };
-    $('[data-open-chat]').onclick = open;
-    setTimeout(open, 1800);
-  };
-
-  const submitDeposit = async (btn, fromSlipStep) => {
-    const usd = +(state.usd || 0);
-    if (!(usd > 0)) return toast('Enter the amount you are depositing.', 'err');
-    if (L.deposit_once && usd > L.deposit_once) return toast(`Your ${lim.tier} account allows single deposits up to ${fmtUSD(L.deposit_once, 0)}.`, 'err');
-    if (dailyLeft !== null && usd > dailyLeft) return toast(`Your daily deposit limit leaves ${fmtUSD(dailyLeft, 0)} for today.`, 'err');
-    if (!state.slip) return toast('Upload a photo of your payment slip.', 'err');
-    if (state.method === 'giftcard' && !state.code.trim()) return toast('Enter the gift card code.', 'err');
-
-    const payload = { method: state.method, usd };
-    if (state.method === 'crypto') {
-      const price = prices[state.asset] || 0;
-      if (!price) return toast(`No price is configured for ${state.asset}.`, 'err');
-      payload.asset = state.asset;
-      payload.amount = +(usd / price).toFixed(6);
-    } else if (state.method === 'giftcard') {
-      payload.amount = usd;
-      payload.giftCode = state.code.trim();
-    } else {
-      payload.amount = usd;
-    }
-    if (state.slip) payload.slip = state.slip;
-
-    btn.disabled = true;
-    btn.textContent = 'Submitting…';
-    try {
-      const r = await api('/api/deposit', { method: 'POST', body: JSON.stringify(payload) });
-      guide('deposit:submit', { asset: state.asset, amount: usd, method: state.method });
-      toast(r.message || 'Deposit submitted.');
-      if (fromSlipStep) successStep(r);
-      else setTimeout(() => successStep(r), 400);
-    } catch (err) {
-      toast(err.message, 'err');
-      btn.disabled = false;
-      btn.textContent = 'Submit deposit';
-    }
-  };
-
-  const slipField = () => `
-    <div class="mt-3"><label class="field-label">Payment slip (photo or screenshot)</label>
-      <input type="file" accept="image/*" class="field" data-slip />
-      <p class="mt-1 text-[10px] text-muted" data-slip-note>Attach proof of payment so our team can verify it faster.</p>
+      <div class="ap-dep-card">
+        <div data-dd-host></div>
+        ${filtered.length === 0 ? `<div class="ap-dep-note" data-empty-filter style="margin-top:10px">${esc(tr('noProvider'))}</div>` : ''}
+        <div data-detail-host style="margin-top:12px">${detailHtml(selected)}</div>
+      </div>
+      <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>
+      <div class="ap-dep-disclaimer">${esc(tr('disclaimer'))}</div>
+      ${recentHtml()}
     </div>`;
 
-  const wireSlip = () => {
-    const input = $('[data-slip]');
-    if (!input) return;
-    input.onchange = async (e) => {
-      const f = e.target.files?.[0];
-      if (!f) return;
-      try {
-        state.slip = await readImage(f, 1100, 0.75);
-        $('[data-slip-note]').textContent = 'Slip attached ✓';
-        $('[data-slip-note]').className = 'mt-1 text-[10px] text-green';
-      } catch { toast('Could not read that image. Try another photo.', 'err'); }
+    const detailHost = host.querySelector('[data-detail-host]');
+    const paintDetail = (p) => {
+      if (!detailHost) return;
+      detailHost.innerHTML = detailHtml(p);
+      const btn = detailHost.querySelector('[data-continue]');
+      if (btn && p) btn.onclick = () => {
+        saveSelected();
+        openInternalBrowserTab({
+          provider: p,
+          walletAddress: walletFor(state.network),
+          network: state.network,
+          walletTrc20: trc20Address,
+          walletEvm: evmAddress,
+          lang: state.lang,
+          onClose: () => {},
+          onSent: (used) => { state.selectedId = used && used.id ? used.id : state.selectedId; saveSelected(); renderVerify(used || p); },
+        });
+      };
     };
+    const ddHost = host.querySelector('[data-dd-host]');
+    createProviderDropdown(ddHost, {
+      providers: filtered,
+      value: state.selectedId,
+      label: tr('chooseProvider'),
+      placeholder: tr('chooseProvider'),
+      searchPlaceholder: tr('searchProvider'),
+      emptyText: tr('noProvider'),
+      t: (k) => tr(k),
+      onChange: (id, p) => {
+        state.selectedId = id;
+        saveSelected();
+        paintDetail(p);
+      },
+    });
+    host.querySelectorAll('[data-net]').forEach((b) => { b.onclick = () => { state.network = b.dataset.net === 'evm' ? 'evm' : 'trc20'; renderHome(); }; });
+    const netCopy = host.querySelector('[data-net-copy]');
+    if (netCopy) netCopy.onclick = async () => {
+      const ok = await copyToClipboard(walletFor(state.network));
+      toast(ok ? 'Address copied.' : 'Copy failed.', ok ? 'ok' : 'err');
+    };
+    const cs = host.querySelector('[data-country-select]');
+    if (cs) cs.onchange = () => {
+      state.country = cs.value;
+      state.countryTouched = true;
+      state.method = 'all';
+      state.lang = detectDepositLang(state.country, true);
+      renderHome();
+    };
+    const ms = host.querySelector('[data-method-select]');
+    if (ms) ms.onchange = () => { state.method = ms.value; renderHome(); };
+    if (selected) {
+      const btn = detailHost.querySelector('[data-continue]');
+      if (btn) btn.onclick = () => {
+        saveSelected();
+        openInternalBrowserTab({
+          provider: selected,
+          walletAddress: walletFor(state.network),
+          network: state.network,
+          walletTrc20: trc20Address,
+          walletEvm: evmAddress,
+          lang: state.lang,
+          onClose: () => {},
+          onSent: (used) => { state.selectedId = used && used.id ? used.id : selected.id; saveSelected(); renderVerify(used || selected); },
+        });
+      };
+    }
   };
 
-  const renderDetails = () => {
-    const bodyFor = (inner) => shellHtml(`
-      ${limitLine}
-      <div class="card p-4">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="display text-[13.5px] font-bold">${state.method === 'giftcard' ? 'Gift card' : 'Loan funds'}</h2>
-          <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
+  const renderVerify = (usedProvider) => {
+    stopPoll();
+    let selectedId = usedProvider && usedProvider.id ? usedProvider.id : '';
+    if (selectedId === 'other') selectedId = 'other';
+    let lastTx = '';
+    host.innerHTML = `<div class="ap-dep mx-auto max-w-[680px] space-y-3">
+      <button type="button" class="ap-ib-btn" data-verify-back>${esc(tr('backToDeposit'))}</button>
+      <div class="ap-dep-card">
+        <h1 class="display" style="font-size:20px;font-weight:800">${esc(tr('verifyTitle'))}</h1>
+        <div style="margin-top:14px" data-verify-dd></div>
+        <div style="margin-top:12px">
+          <label class="ap-dep-label" for="ap-v-amount">${esc(tr('amountSent'))}</label>
+          <input class="ap-dep-select" id="ap-v-amount" data-v-amount type="number" min="0" step="0.01" placeholder="100.00" />
         </div>
-        ${inner}
-      </div>`, 3);
-    view(bodyFor(''));
-
-    const back = $('[data-back]');
-    if (back) back.onclick = methodStep;
-  };
-
-  const giftDetails = () => {
-    renderDetails();
-    const card = $('.card.p-4');
-    card.innerHTML = `
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="display text-[13.5px] font-bold">Gift card</h2>
-        <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
+        <div style="margin-top:12px">
+          <label class="ap-dep-label" for="ap-v-tx">${esc(tr('txHash'))}</label>
+          <input class="ap-dep-select" id="ap-v-tx" data-v-tx placeholder="0x..." autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
+        </div>
+        <button type="button" class="ap-dep-purple" style="margin-top:14px" data-v-submit>${esc(tr('submitVerification'))}</button>
+        <div data-v-status style="margin-top:12px"></div>
       </div>
-      <p class="mt-1 text-[11px] text-muted">${esc(pay.giftcard.note || '')}</p>
-      ${pay.giftcard.accepted ? `<div class="mt-2 flex flex-wrap gap-1"><span class="label-xs mr-1">Accepted</span>${pay.giftcard.accepted.split(',').map((x) => `<span class="badge-on">${esc(x.trim())}</span>`).join('')}</div>` : ''}
-      ${pay.giftcard.instructions ? `<div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">${esc(pay.giftcard.instructions)}</div>` : ''}
-      <label class="field-label mt-3">Gift card code</label>
-      <input class="field" data-code placeholder="Enter the card code exactly as printed" value="${esc(state.code)}" />
-      <label class="field-label mt-3">Amount on the card (USD)</label>
-      <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
-        <input class="field numeric" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
-      ${slipField()}
-      <button class="btn btn-dark mt-4 w-full" data-submit>Submit deposit</button>
-      <p class="mt-2 text-[10.5px] text-muted">Your deposit is credited once our team redeems and confirms the card.</p>`;
+      <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>
+    </div>`;
 
-    $('[data-back]').onclick = methodStep;
-    $('[data-code]').oninput = (e) => { state.code = e.target.value; };
-    $('[data-usd]').oninput = (e) => { state.usd = +e.target.value || ''; };
-    wireSlip();
-    $('[data-submit]').onclick = (e) => submitDeposit(e.currentTarget, false);
+    const ddHost = host.querySelector('[data-verify-dd]');
+    const dd = createProviderDropdown(ddHost, {
+      providers: providers.slice(),
+      value: selectedId,
+      label: tr('providerUsed'),
+      placeholder: tr('providerUsed'),
+      searchPlaceholder: tr('searchProvider'),
+      t: (k) => tr(k),
+      allowOther: true,
+      onChange: (id) => { selectedId = id; },
+    });
+    if (usedProvider && usedProvider.id === 'other') dd.setValue('other');
+
+    const statusBox = host.querySelector('[data-v-status]');
+    const paintStatus = (kind, title, message, extraHtml = '') => {
+      const colors = kind === 'ok' ? ['#ecfdf5', '#a7f3d0', '#065f46'] : kind === 'err' ? ['#fef2f2', '#fecaca', '#991b1b'] : ['#fffbeb', '#fde68a', '#92400e'];
+      statusBox.innerHTML = `<div style="border:1px solid ${colors[1]};background:${colors[0]};color:${colors[2]};border-radius:12px;padding:12px;font-size:12px;line-height:1.55">
+        <div style="font-weight:800;margin-bottom:3px">${esc(title)}</div>
+        <div>${esc(message)}</div>
+        ${extraHtml || ''}
+      </div>`;
+    };
+
+    const pollStatus = (txHash) => {
+      stopPoll();
+      pollTimer = setInterval(async () => {
+        try {
+          const r = await api(`/api/deposit-status?txHash=${encodeURIComponent(txHash)}`);
+          if (r && r.status === 'COMPLETED') {
+            stopPoll();
+            paintStatus('ok', tr('verifiedTitle'), r.message || tr('verifiedTitle'), txLinkHtml(txHash));
+          } else if (r && (r.status === 'FAILED' || r.status === 'REJECTED')) {
+            stopPoll();
+            paintStatus('err', tr('failedTitle'), r.message || tr('failedTitle'), txLinkHtml(txHash));
+          } else if (r && r.message) {
+            paintStatus('pending', tr('pendingTitle'), r.message, txLinkHtml(txHash));
+          }
+        } catch (_) {}
+      }, 10000);
+    };
+    const txLinkHtml = (txHash) => txHash ? `<div style="margin-top:6px"><a href="https://bscscan.com/tx/${encodeURIComponent(txHash)}" target="_blank" rel="noopener" style="text-decoration:underline;word-break:break-all">${esc(txHash)} ↗</a></div>` : '';
+
+    const submit = async () => {
+      const amountEl = host.querySelector('[data-v-amount]');
+      const txEl = host.querySelector('[data-v-tx]');
+      const btn = host.querySelector('[data-v-submit]');
+      const amount = Number(amountEl.value);
+      const txHash = String(txEl.value || '').trim();
+      if (!(amount > 0)) return toast(tr('amountSent') + ' > 0', 'err');
+      if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid transaction hash (0x + 64 hex).', 'err');
+      const provObj = providers.find((p) => p.id === selectedId);
+      const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : selectedId);
+      lastTx = txHash;
+      btn.disabled = true; btn.textContent = '...';
+      paintStatus('pending', tr('pendingTitle'), tr('pendingMsg'), txLinkHtml(txHash));
+      try {
+        const r = await api('/api/verify-manual-deposit', { method: 'POST', body: JSON.stringify({ provider: providerName, amount, txHash }) });
+        if (r && r.status === 'COMPLETED') {
+          stopPoll();
+          paintStatus('ok', tr('verifiedTitle'), r.message || 'Deposit verified and credited.', txLinkHtml(txHash));
+        } else if (r && r.status === 'FAILED') {
+          stopPoll();
+          paintStatus('err', tr('failedTitle'), r.message || 'Verification failed.', txLinkHtml(txHash));
+        } else {
+          const msg = r && r.message ? r.message : tr('pendingMsg');
+          paintStatus('pending', tr('pendingTitle'), msg, txLinkHtml(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
+          const retry = statusBox.querySelector('[data-v-retry]');
+          if (retry) retry.onclick = () => submit();
+          pollStatus(txHash);
+        }
+      } catch (err) {
+        const msg = (err && err.message) || 'Verification request failed.';
+        if (/sign in|401|403/i.test(msg)) paintStatus('err', tr('failedTitle'), msg, txLinkHtml(txHash));
+        else {
+          paintStatus('pending', tr('pendingTitle'), msg || tr('pendingMsg'), txLinkHtml(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
+          const retry = statusBox.querySelector('[data-v-retry]');
+          if (retry) retry.onclick = () => submit();
+          pollStatus(txHash);
+        }
+      } finally {
+        btn.disabled = false; btn.textContent = tr('submitVerification');
+      }
+    };
+    host.querySelector('[data-v-submit]').onclick = submit;
+    host.querySelector('[data-verify-back]').onclick = () => { stopPoll(); renderHome(); };
   };
 
-  const loanDetails = () => {
-    renderDetails();
-    const card = $('.card.p-4');
-    card.innerHTML = `
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="display text-[13.5px] font-bold">Loan funds</h2>
-        <button class="btn btn-ghost btn-sm" data-back>← Change method</button>
-      </div>
-      <p class="mt-1 text-[11px] text-muted">${esc(pay.loan.note || '')}</p>
-      ${pay.loan.instructions ? `<div class="mt-3 rounded-xl bg-page p-3 text-[11px] leading-relaxed text-muted">${esc(pay.loan.instructions)}</div>` : ''}
-      <label class="field-label mt-3">Loan amount to deposit (USD)</label>
-      <div class="flex items-center gap-1"><span class="text-[12px] text-muted">$</span>
-        <input class="field numeric" data-usd type="number" min="0" step="0.01" placeholder="100.00" value="${state.usd || ''}" /></div>
-      ${slipField()}
-      <button class="btn btn-dark mt-4 w-full" data-submit>Submit deposit</button>
-      <p class="mt-2 text-[10.5px] text-muted">Only submit loan funds that were already approved on your account.</p>`;
-
-    $('[data-back]').onclick = methodStep;
-    $('[data-usd]').oninput = (e) => { state.usd = +e.target.value || ''; };
-    wireSlip();
-    $('[data-submit]').onclick = (e) => submitDeposit(e.currentTarget, false);
-  };
-
-  methodStep();
+  renderHome();
 };
 
 /* ---------------------------------------------------------------- invest */
@@ -2278,7 +2213,7 @@ VIEWS.admin = async () => {
     ['upgrades', 'Upgrades'], ['loans', 'Loans'], ['reversals', 'Reversals'], ['users', 'Users'], ['chat', 'Chat'], ['disputes', 'Disputes'], ['guides', 'Guides'], ['knowledge', 'Knowledge'],
     ['cases', 'Case tracker'], ['emran', 'Emran'], ['brain', 'Brain Box'], ['worker', 'Worker training'], ['rules', 'Worker rules'], ['telegram', 'Telegram bot'], ['suggestions', 'Suggestions'], ['plans', 'Plans'], ['programs', 'Programs'],
     ['wheel', 'Lucky wheel'], ['notices', 'Notices'], ['certificate', 'Certificate'], ['site', 'Site version'],
-    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['capitalsources', 'Capital sources'], ['indexfee', 'Index funding fee'], ['traderesults', 'Trade results'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
+    ['transactions', 'Transactions'], ['stocks', 'Stocks'], ['portal', 'Trade portal'], ['capitalsources', 'Capital sources'], ['indexfee', 'Index funding fee'], ['traderesults', 'Trade results'], ['pools', 'Payout pools'], ['book', 'Trade book'], ['payments', 'Payment methods'], ['providers', 'Payment providers'], ['limits', 'Limits & tiers'], ['homestats', 'Home stats'], ['charges', 'Charges & fees'], ['oldversion', 'Old version'],
     ['content', 'Page content'], ['faqs', 'FAQ'], ['reviews', 'Reviews'], ['email', 'Email studio'], ['settings', 'Settings'], ['buttonlinks', 'Button links'],
   ];
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
@@ -2286,6 +2221,7 @@ VIEWS.admin = async () => {
       <div><h1 class="display text-[18px] font-bold">Admin console</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side · support build v4</p></div>
       <div class="flex items-center gap-1.5">
         <a class="btn btn-green btn-sm" href="/admin/tracker">Live visitor tracker</a>
+        <a class="btn btn-ghost btn-sm" href="/admin?tab=providers">Payment providers</a>
         <a class="btn btn-ghost btn-sm" href="/admin/pix">PIX deposits</a>
         <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
       </div>
@@ -2381,6 +2317,202 @@ VIEWS.admin = async () => {
 };
 
 const ADMIN_TABS = {};
+
+/* ------------------------------------------- payment providers & wallets */
+
+ADMIN_TABS.providers = async (panel) => {
+  const [provResp, settingsResp] = await Promise.all([
+    api('/api/admin/providers'),
+    api('/api/admin/payment-settings').catch(() => ({ settings: {} })),
+  ]);
+  const providers = (provResp && provResp.providers) || [];
+  const settings = (settingsResp && (settingsResp.settings || settingsResp)) || {};
+  let deposits = [];
+  try { const r = await api('/api/admin/manual-deposits'); deposits = (r && r.deposits) || []; } catch (_) { deposits = []; }
+
+  const escAttr = (v) => esc(v ?? '');
+  panel.innerHTML = `<div class="space-y-3">
+    <div class="card p-4">
+      <h2 class="display text-[13.5px] font-bold">Admin USDT Wallet Addresses</h2>
+      <p class="mt-1 text-[11px] text-muted">Default USDT deposit address is TRC20 (Tron). The EVM address is offered as a selectable backup in the deposit flow when TRC20 is unavailable. Never send funds to any other address.</p>
+      <div class="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label class="field-label">Admin USDT TRC20 Address — Default (T...)</label>
+          <input class="field font-mono text-[11.5px]" data-w-trc value="${escAttr(settings.admin_usdt_trc20 || settings.admin_trc20_address || 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP')}" placeholder="T..." />
+        </div>
+        <div>
+          <label class="field-label">Admin USDT EVM Address — Backup (0x...)</label>
+          <input class="field font-mono text-[11.5px]" data-w-evm value="${escAttr(settings.admin_usdt_evm || settings.admin_usdt_bsc || '0xC52848f92e2a778E3099908F3e9c01c2106375E0')}" placeholder="0x..." />
+        </div>
+        <div>
+          <label class="field-label">Admin USDT Solana Address (optional)</label>
+          <input class="field font-mono text-[11.5px]" data-w-sol value="${escAttr(settings.admin_usdt_solana || '')}" placeholder="Solana address (optional)" />
+        </div>
+      </div>
+      <button type="button" class="btn btn-dark mt-3" data-w-save>Save wallet settings</button>
+    </div>
+
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="display text-[13.5px] font-bold">Payment Settings &gt; Providers</h2>
+          <p class="mt-0.5 text-[11px] text-muted">Edit provider links, fees, methods, countries, order and visibility. Disabled providers are hidden from the deposit directory.</p>
+        </div>
+        <button type="button" class="btn btn-dark btn-sm" data-p-add>+ Add provider</button>
+      </div>
+      <div class="table-wrap mt-3"><table class="data">
+        <thead><tr><th>Order</th><th>Provider</th><th>Best for</th><th>Fee</th><th>Time</th><th>Methods</th><th>Countries</th><th>Enabled</th><th>Actions</th></tr></thead>
+        <tbody>${providers.map((p) => `<tr>
+          <td class="numeric">${esc(String(p.order ?? p.order_num ?? ''))}</td>
+          <td><b>${esc(p.name)}</b><div class="text-[10px] text-muted">${esc(p.id)} · ${esc(p.website || '')}</div></td>
+          <td class="text-[11px]">${esc(p.best_for || '')}</td>
+          <td class="text-[11px]">${esc(p.fee || '')}</td>
+          <td class="text-[11px]">${esc(p.time || '')}</td>
+          <td class="text-[10.5px]">${esc((p.methods || []).join(', '))}</td>
+          <td class="text-[10.5px]">${esc((p.countries || []).join(', '))}</td>
+          <td><button type="button" class="btn btn-ghost btn-sm" data-p-toggle="${escAttr(p.id)}" data-p-enabled="${p.enabled ? '1' : '0'}">${p.enabled ? 'ON' : 'OFF'}</button></td>
+          <td><div class="flex gap-1"><button type="button" class="btn btn-ghost btn-sm" data-p-edit="${escAttr(p.id)}">Edit</button><button type="button" class="btn btn-ghost btn-sm text-red-600" data-p-del="${escAttr(p.id)}">Delete</button></div></td>
+        </tr>`).join('') || '<tr><td colspan="9" class="py-4 text-center text-[12px] text-muted">No providers configured.</td></tr>'}</tbody>
+      </table></div>
+    </div>
+
+    <div class="card p-4" data-p-editor style="display:none"></div>
+
+    <div class="card p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (TRC20 / EVM)</h2>
+        <span class="badge-on">${deposits.length}</span>
+      </div>
+      <div class="table-wrap mt-3"><table class="data">
+        <thead><tr><th>Provider</th><th>User</th><th>Method</th><th>Amount</th><th>TX Hash</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>${deposits.map((d) => `<tr>
+          <td><b>${esc(d.provider)}</b><div class="text-[10px] text-muted">${esc(dateShort(d.created_at))}</div></td>
+          <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')}</div></td>
+          <td class="text-[11px]">${esc(d.method || 'USDT BSC (BEP20)')}</td>
+          <td class="numeric">${Number(d.amount || 0).toFixed(2)} USDT</td>
+          <td><a class="font-mono text-[10.5px]" href="https://bscscan.com/tx/${escAttr(d.tx_hash)}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${d.status === 'COMPLETED' ? 'badge-live' : d.status === 'FAILED' || d.status === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${d.credited ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
+          <td><div class="flex flex-wrap gap-1">
+            <button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${escAttr(d.id)}">Verify on BSCScan</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-md-approve="${escAttr(d.id)}">Approve</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${escAttr(d.id)}">Reject</button>
+          </div></td>
+        </tr>`).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}</tbody>
+      </table></div>
+    </div>
+  </div>`;
+
+  panel.querySelector('[data-w-save]').onclick = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const evmVal = panel.querySelector('[data-w-evm]').value.trim();
+      const r = await api('/api/admin/payment-settings', { method: 'POST', body: JSON.stringify({
+        admin_usdt_trc20: panel.querySelector('[data-w-trc]').value.trim(),
+        admin_usdt_evm: evmVal,
+        admin_usdt_bsc: evmVal,
+        admin_usdt_solana: panel.querySelector('[data-w-sol]').value.trim(),
+      }) });
+      toast(r.message || 'Wallet settings saved.');
+      ADMIN_TABS.providers(panel);
+    } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+  };
+
+  const editor = panel.querySelector('[data-p-editor]');
+  const openEditor = (p) => {
+    const v = p || { id: '', name: '', logo: '', website: '', best_for: '', fee: '', fee_detail: '', time: '', methods: [], countries: [], enabled: true, order: 99, order_br: '', order_ng: '', rating: 4.5, description: '', warning: '', supports_wallet_query: true, supports_pix_br: false };
+    editor.style.display = 'block';
+    editor.innerHTML = `<div class="flex items-center justify-between gap-2">
+      <h2 class="display text-[13.5px] font-bold">${p ? 'Edit provider' : 'Add provider'}</h2>
+      <button type="button" class="btn btn-ghost btn-sm" data-p-cancel>Close</button>
+    </div>
+    <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      <div><label class="field-label">ID (slug)</label><input class="field" data-pf="id" value="${escAttr(v.id)}" ${p ? 'readonly' : ''} placeholder="fonbnk" /></div>
+      <div><label class="field-label">Name</label><input class="field" data-pf="name" value="${escAttr(v.name)}" placeholder="Provider name" /></div>
+      <div><label class="field-label">Logo URL</label><input class="field" data-pf="logo" value="${escAttr(v.logo)}" placeholder="https://.../logo.png (optional)" /></div>
+      <div><label class="field-label">Website URL</label><input class="field" data-pf="website" value="${escAttr(v.website)}" placeholder="https://provider.com" /></div>
+      <div><label class="field-label">Best for</label><input class="field" data-pf="best_for" value="${escAttr(v.best_for)}" placeholder="Bank, Pix, Card" /></div>
+      <div><label class="field-label">Fee</label><input class="field" data-pf="fee" value="${escAttr(v.fee)}" placeholder="~2%" /></div>
+      <div><label class="field-label">Fee detail</label><input class="field" data-pf="fee_detail" value="${escAttr(v.fee_detail)}" placeholder="Card 1.49% + processing..." /></div>
+      <div><label class="field-label">Time</label><input class="field" data-pf="time" value="${escAttr(v.time)}" placeholder="2-5 mins" /></div>
+      <div><label class="field-label">Payment methods (comma separated)</label><input class="field" data-pf="methods" value="${escAttr((v.methods || []).join(', '))}" placeholder="Bank, Pix, Card" /></div>
+      <div><label class="field-label">Countries (comma separated: NG, BR, All, Other)</label><input class="field" data-pf="countries" value="${escAttr((v.countries || []).join(', '))}" placeholder="NG, BR, All" /></div>
+      <div><label class="field-label">Order (default)</label><input class="field numeric" type="number" data-pf="order" value="${escAttr(v.order ?? v.order_num ?? 99)}" /></div>
+      <div><label class="field-label">Order for Brazil</label><input class="field numeric" type="number" data-pf="order_br" value="${escAttr(v.order_br ?? '')}" placeholder="optional" /></div>
+      <div><label class="field-label">Order for Nigeria</label><input class="field numeric" type="number" data-pf="order_ng" value="${escAttr(v.order_ng ?? '')}" placeholder="optional" /></div>
+      <div><label class="field-label">Rating (0-5)</label><input class="field numeric" type="number" step="0.1" min="0" max="5" data-pf="rating" value="${escAttr(v.rating ?? 4.5)}" /></div>
+      <div class="flex items-center gap-4 pt-5">
+        <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="enabled" ${v.enabled ? 'checked' : ''} /> Enabled</label>
+        <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="supports_wallet_query" ${v.supports_wallet_query !== false ? 'checked' : ''} /> walletAddress query</label>
+        <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="supports_pix_br" ${v.supports_pix_br ? 'checked' : ''} /> Pix (BR)</label>
+      </div>
+      <div class="sm:col-span-2"><label class="field-label">Description</label><textarea class="field min-h-[70px]" data-pf="description">${esc(v.description || '')}</textarea></div>
+      <div class="sm:col-span-2"><label class="field-label">Warning (shown for this provider)</label><textarea class="field min-h-[60px]" data-pf="warning">${esc(v.warning || '')}</textarea></div>
+    </div>
+    <div class="mt-3 flex gap-2">
+      <button type="button" class="btn btn-dark" data-p-save>Save provider</button>
+      <button type="button" class="btn btn-ghost" data-p-cancel>Cancel</button>
+    </div>`;
+    const cancel = () => { editor.style.display = 'none'; editor.innerHTML = ''; };
+    editor.querySelectorAll('[data-p-cancel]').forEach((b) => (b.onclick = cancel));
+    editor.querySelector('[data-p-save]').onclick = async (e) => {
+      const btn = e.currentTarget;
+      const val = (k) => { const el = editor.querySelector(`[data-pf="${k}"]`); if (!el) return ''; return el.type === 'checkbox' ? el.checked : el.value.trim(); };
+      const payload = {
+        id: val('id') || undefined,
+        name: val('name'), logo: val('logo'), website: val('website'), best_for: val('best_for'),
+        fee: val('fee'), fee_detail: val('fee_detail'), time: val('time'),
+        methods: String(val('methods')).split(',').map((x) => x.trim()).filter(Boolean),
+        countries: String(val('countries')).split(',').map((x) => x.trim()).filter(Boolean),
+        enabled: val('enabled'), order: Number(val('order')) || 0,
+        order_br: val('order_br') === '' ? undefined : Number(val('order_br')),
+        order_ng: val('order_ng') === '' ? undefined : Number(val('order_ng')),
+        rating: Number(val('rating')) || 0, description: val('description'), warning: val('warning'),
+        supports_wallet_query: val('supports_wallet_query'), supports_pix_br: val('supports_pix_br'),
+      };
+      if (!payload.name) return toast('Provider name is required.', 'err');
+      btn.disabled = true;
+      try {
+        const r = await api('/api/admin/providers', { method: p ? 'PUT' : 'POST', body: JSON.stringify(payload) });
+        toast(r.message || 'Saved.');
+        ADMIN_TABS.providers(panel);
+      } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
+    };
+  };
+
+  panel.querySelector('[data-p-add]').onclick = () => openEditor(null);
+  panel.querySelectorAll('[data-p-edit]').forEach((b) => (b.onclick = () => openEditor(providers.find((p) => p.id === b.dataset.pEdit))));
+  panel.querySelectorAll('[data-p-del]').forEach((b) => (b.onclick = async () => {
+    if (!confirm(`Delete provider "${b.dataset.pDel}"?`)) return;
+    try { const r = await api('/api/admin/providers?id=' + encodeURIComponent(b.dataset.pDel), { method: 'DELETE' }); toast(r.message || 'Deleted.'); ADMIN_TABS.providers(panel); }
+    catch (err) { toast(err.message, 'err'); }
+  }));
+  panel.querySelectorAll('[data-p-toggle]').forEach((b) => (b.onclick = async () => {
+    const p = providers.find((x) => x.id === b.dataset.pToggle);
+    if (!p) return;
+    try {
+      await api('/api/admin/providers', { method: 'PUT', body: JSON.stringify({ id: p.id, enabled: !p.enabled }) });
+      toast(!p.enabled ? 'Provider enabled.' : 'Provider disabled.');
+      ADMIN_TABS.providers(panel);
+    } catch (err) { toast(err.message, 'err'); }
+  }));
+  panel.querySelectorAll('[data-md-recheck]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Checking…';
+    try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdRecheck}/recheck`, { method: 'POST', body: '{}' }); toast(r.message || 'Checked.'); ADMIN_TABS.providers(panel); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; b.textContent = 'Verify on BSCScan'; }
+  }));
+  panel.querySelectorAll('[data-md-approve]').forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved.'); ADMIN_TABS.providers(panel); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; }
+  }));
+  panel.querySelectorAll('[data-md-reject]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Reject this manual deposit?')) return;
+    b.disabled = true;
+    try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); ADMIN_TABS.providers(panel); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; }
+  }));
+};
 
 /* ------------------------------------------------- charges (admin) */
 
@@ -4135,7 +4267,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 <h2 class="display text-[13.5px] font-bold">Fund account</h2>
                 <p class="mt-0.5 text-[11.5px] leading-relaxed text-muted">Buy and send crypto to the AssetPulse admin address to fund your account.</p>
               </div>
-              <a class="btn btn-dark btn-sm shrink-0" href="/buy-crypto">Fund account</a>
+              <a class="btn btn-dark btn-sm shrink-0" href="/deposit">Fund account</a>
             </div>
           </div>
           <div class="card p-3 text-[11.5px] text-muted">Reconnecting to your account… <button class="btn btn-ghost btn-sm ml-2" type="button" data-ap-retry>Retry now</button></div>

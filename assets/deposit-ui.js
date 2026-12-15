@@ -1,0 +1,532 @@
+/* AssetPulse — deposit provider directory UI (custom dropdown, filters, i18n).
+   Plain ES module, no dependencies. Mounted by assets/account.js VIEWS.deposit. */
+
+export const PROVIDER_DEFAULTS = [
+  { id: 'fonbnk', name: 'Fonbnk', logo: '', website: 'https://pay.fonbnk.com', best_for: 'NGN Bank, BRL Pix, Airtime', fee: '~1%', fee_detail: '', time: '1-5 mins', methods: ['Bank', 'Pix', 'Mobile Money'], countries: ['NG', 'BR'], enabled: true, order: 1, order_br: 2, order_ng: 1, rating: 4.8, description: 'Fast local bank, Pix and mobile money checkout with low fees.', warning: '', supports_wallet_query: true },
+  { id: 'moonpay', name: 'MoonPay', logo: '', website: 'https://buy.moonpay.com', best_for: 'Card, Apple Pay', fee: '~4%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay', 'Google Pay'], countries: ['All'], enabled: true, order: 2, order_br: 4, order_ng: 4, rating: 4.5, description: 'Global card and wallet checkout for buying crypto quickly.', warning: '', supports_wallet_query: true },
+  { id: 'transak', name: 'Transak', logo: '', website: 'https://global.transak.com', best_for: 'Bank, Card', fee: '~2%', fee_detail: '', time: '3-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: true, order: 3, order_br: 4, order_ng: 2, rating: 4.6, description: 'Bank transfer and card purchases in 150+ countries.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'ramp', name: 'Ramp Network', logo: '', website: 'https://app.ramp.network', best_for: 'EU/US Card', fee: '~2.9%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Bank'], countries: ['Other'], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: 'Card and bank checkout for EU and US customers.', warning: '', supports_wallet_query: true },
+  { id: 'mercuryo', name: 'Mercuryo', logo: '', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true },
+  { id: 'banxa', name: 'Banxa', logo: '', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true },
+  { id: 'alchemypay', name: 'Alchemy Pay', logo: '', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true },
+  { id: 'paybis', name: 'Paybis', logo: '', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 2, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false },
+];
+
+export const DEPOSIT_I18N = {
+  en: {
+    title: 'Fund Your AssetPulse Account',
+    subtitle: 'Choose a provider below. You will sign up on the provider, verify your ID on the provider, buy crypto with Bank / Card / Pix, then send it to AssetPulse.',
+    country: 'Country',
+    paymentMethod: 'Payment Method',
+    chooseProvider: 'Choose Provider',
+    searchProvider: 'Search provider...',
+    noProvider: 'No provider for this filter. Try All Payment Methods.',
+    noSearch: 'No provider matches your search.',
+    continueWith: 'Continue with {provider} →',
+    payWithPix: 'Pay with Pix',
+    withdrawTo: 'Withdraw to AssetPulse',
+    copyAddress: 'Copy Address',
+    adminWarning: 'Always copy Admin Address from AssetPulse Bottom Sheet. Do not type it manually.',
+    disclaimer: 'AssetPulse does not process payments. Payments, KYC, and crypto purchases are handled directly by the provider you choose (Fonbnk, MoonPay, Transak, Ramp, Mercuryo, Banxa, Alchemy Pay, Paybis). AssetPulse only receives your crypto at the address shown. Never send crypto to any other address.',
+    bestFor: 'Best for',
+    fee: 'Fee',
+    time: 'Time',
+    rating: 'Rating',
+    methods: 'Payment methods',
+    countries: 'Countries',
+    allMethods: 'All',
+    bankTransfer: 'Bank Transfer',
+    card: 'Card',
+    pix: 'Pix',
+    all: 'All',
+    verifyTitle: 'Did you send your crypto?',
+    providerUsed: 'Provider Used',
+    amountSent: 'Amount Sent (USDT)',
+    txHash: 'Transaction Hash (TX ID)',
+    submitVerification: 'Submit for Verification',
+    retry: 'Retry',
+    pendingMsg: 'TX not found yet, wait 2 mins and tap Retry.',
+    backToProviders: 'Back to Providers',
+    backToDeposit: '← Back to providers',
+    recentDeposits: 'Recent deposits',
+    other: 'Other',
+    sendUsdtTo: 'Send your USDT to this address:',
+    network: 'Network: USDT TRC20 (Tron)',
+    sendOnlyWarning: 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.',
+    networkTrc20: 'USDT · TRC20 (Tron) — default',
+    networkEvm: 'EVM · BSC (BEP20) — backup',
+    addressLabel: 'Address',
+    networkTrc20Short: 'Trc20',
+    networkEvmShort: 'Evm',
+    networkEvmNote: 'EVM is a backup address — use it only if the TRC20 network is unavailable.',
+    sendOnlyWarningTrc20: 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.',
+    sendOnlyWarningEvm: 'Send ONLY USDT on BSC (BEP20), not another network, or funds will be lost.',
+    copyForProviderTrc20: 'Copy for provider — paste this address as the USDT (TRC20 / Tron) payout wallet inside {provider}.',
+    copyForProviderEvm: 'Copy for provider — paste this address as the USDT (BSC / BEP20) payout wallet inside {provider}.',
+    secureWallet: 'AssetPulse Secure Wallet',
+    copyForProvider: 'Copy for provider — paste this address as the USDT (TRC20 / Tron) payout wallet inside {provider}.',
+    backToProvidersBar: '← Back to Providers',
+    secureCheckout: '🔒 Secure Checkout - AssetPulse - Buying on {provider}',
+    backToAssetPulse: '✕ Back to AssetPulse',
+    showAdminAddress: 'Show Admin Address - Copy',
+    needHelp: 'Need Help?',
+    iHaveSent: 'I Have Sent - Verify Deposit',
+    leaveTitle: 'Leave secure checkout?',
+    leaveBody: 'Leave secure checkout? Your progress on {provider} stays in your provider account.',
+    cancel: 'Cancel',
+    confirm: 'Confirm',
+    embeddedBlocked: 'This provider blocks embedding in a web page. Open this checkout in the AssetPulse mobile app, or tap Retry. Your AssetPulse session stays open.',
+    openProviderWindow: 'Open {provider} in a new window',
+    copy: 'Copy',
+    copied: 'Copied.',
+    copyFailed: 'Copy failed — press and hold the address to copy it.',
+    verifiedTitle: 'Deposit verified and credited',
+    failedTitle: 'Verification failed',
+    pendingTitle: 'Verification pending',
+    status: 'Status',
+    payWithBank: 'Pay with Bank Transfer',
+  },
+  pt: {
+    title: 'Financie sua conta AssetPulse',
+    subtitle: 'Escolha um provedor abaixo. Você se cadastra no provedor, verifica sua identidade no provedor, compra cripto com Bank / Card / Pix e envia para a AssetPulse.',
+    country: 'País',
+    paymentMethod: 'Método de pagamento',
+    chooseProvider: 'Escolher Provedor',
+    searchProvider: 'Buscar provedor...',
+    noProvider: 'Nenhum provedor para este filtro. Tente Todos os Métodos de Pagamento.',
+    noSearch: 'Nenhum provedor encontrado na busca.',
+    continueWith: 'Continuar com {provider} →',
+    payWithPix: 'Pagar com Pix',
+    withdrawTo: 'Sacar para AssetPulse',
+    copyAddress: 'Copiar Endereço',
+    adminWarning: 'Sempre copie o Endereço Admin do Bottom Sheet da AssetPulse. Não digite manualmente.',
+    disclaimer: 'A AssetPulse não processa pagamentos. Pagamentos, KYC e compras de cripto são feitos diretamente pelo provedor escolhido (Fonbnk, MoonPay, Transak, Ramp, Mercuryo, Banxa, Alchemy Pay, Paybis). A AssetPulse só recebe sua cripto no endereço exibido. Nunca envie cripto para outro endereço.',
+    bestFor: 'Melhor para',
+    fee: 'Taxa',
+    time: 'Tempo',
+    rating: 'Avaliação',
+    methods: 'Métodos de pagamento',
+    countries: 'Países',
+    allMethods: 'Todos',
+    bankTransfer: 'Transferência Bancária',
+    card: 'Cartão',
+    pix: 'Pix',
+    all: 'Todos',
+    verifyTitle: 'Você enviou sua cripto?',
+    providerUsed: 'Provedor usado',
+    amountSent: 'Valor enviado (USDT)',
+    txHash: 'Hash da transação (TX ID)',
+    submitVerification: 'Enviar para verificação',
+    retry: 'Tentar novamente',
+    pendingMsg: 'TX ainda não encontrada, aguarde 2 minutos e toque em Tentar novamente.',
+    backToProviders: 'Voltar aos Provedores',
+    backToDeposit: '← Voltar aos provedores',
+    recentDeposits: 'Depósitos recentes',
+    other: 'Outro',
+    sendUsdtTo: 'Envie sua USDT para este endereço:',
+    network: 'Rede: USDT TRC20 (Tron)',
+    sendOnlyWarning: 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.',
+    networkTrc20: 'USDT · TRC20 (Tron) — padrão',
+    networkEvm: 'EVM · BSC (BEP20) — backup',
+    addressLabel: 'Endereço',
+    networkTrc20Short: 'Trc20',
+    networkEvmShort: 'Evm',
+    networkEvmNote: 'EVM é um endereço de backup — use somente se a rede TRC20 estiver indisponível.',
+    sendOnlyWarningTrc20: 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.',
+    sendOnlyWarningEvm: 'Envie SOMENTE USDT na rede BSC (BEP20), não em outra rede, ou os fundos serão perdidos.',
+    copyForProviderTrc20: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (TRC20 / Tron) dentro do {provider}.',
+    copyForProviderEvm: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (BSC / BEP20) dentro do {provider}.',
+    secureWallet: 'Carteira Segura AssetPulse',
+    copyForProvider: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (TRC20 / Tron) dentro do {provider}.',
+    backToProvidersBar: '← Voltar aos Provedores',
+    secureCheckout: '🔒 Checkout Seguro - AssetPulse - Comprando no {provider}',
+    backToAssetPulse: '✕ Voltar para AssetPulse',
+    showAdminAddress: 'Mostrar Endereço Admin - Copiar',
+    needHelp: 'Precisa de ajuda?',
+    iHaveSent: 'Já Enviei - Verificar Depósito',
+    leaveTitle: 'Sair do checkout seguro?',
+    leaveBody: 'Sair do checkout seguro? Seu progresso no {provider} permanece na sua conta do provedor.',
+    cancel: 'Cancelar',
+    confirm: 'Confirmar',
+    embeddedBlocked: 'Este provedor bloqueia a incorporação em uma página web. Abra este checkout no app mobile AssetPulse ou toque em Tentar novamente. Sua sessão AssetPulse continua aberta.',
+    openProviderWindow: 'Abrir {provider} em uma nova janela',
+    copy: 'Copiar',
+    copied: 'Copiado.',
+    copyFailed: 'Falha ao copiar — pressione e segure o endereço para copiar.',
+    verifiedTitle: 'Depósito verificado e creditado',
+    failedTitle: 'Falha na verificação',
+    pendingTitle: 'Verificação pendente',
+    status: 'Status',
+    payWithBank: 'Pagar com Transferência Bancária',
+  },
+};
+
+export function tDep(lang, key, vars = {}) {
+  const d = DEPOSIT_I18N[lang] || DEPOSIT_I18N.en;
+  let s = d[key] ?? DEPOSIT_I18N.en[key] ?? key;
+  for (const [k, v] of Object.entries(vars)) s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
+  return s;
+}
+
+export function detectDepositLang(country, countryTouched = true) {
+  if (country === 'BR') return 'pt';
+  let nav = '';
+  try { nav = String(navigator.language || (navigator.languages && navigator.languages[0]) || '').toLowerCase(); } catch (_) {}
+  if (country !== 'NG' && country !== 'OTHER' && nav.startsWith('pt')) return 'pt';
+  if (country === 'NG' && !countryTouched && nav.startsWith('pt')) return 'pt';
+  return 'en';
+}
+
+export function paymentMethodsForCountry(country) {
+  if (country === 'BR') return [['all', 'All'], ['pix', 'Pix'], ['card', 'Card'], ['bank', 'Bank Transfer']];
+  if (country === 'OTHER') return [['all', 'All'], ['card', 'Card'], ['bank', 'Bank Transfer']];
+  return [['all', 'All'], ['bank', 'Bank Transfer'], ['card', 'Card']];
+}
+
+function arr(v) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string') {
+    try { const j = JSON.parse(v); if (Array.isArray(j)) return j; } catch (_) {}
+    return v.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+export function normalizeProvider(raw, idx = 0) {
+  const base = PROVIDER_DEFAULTS.find((p) => p.id === String(raw && (raw.id || raw.slug || '')).toLowerCase()) || PROVIDER_DEFAULTS[idx % PROVIDER_DEFAULTS.length] || {};
+  const p = Object.assign({}, base, raw || {});
+  p.id = String(p.id || p.slug || base.id || ('provider-' + idx)).toLowerCase();
+  p.name = String(p.name || base.name || p.id);
+  p.website = String(p.website || p.url || base.website || '');
+  p.logo = String(p.logo || p.logo_url || '');
+  p.best_for = String(p.best_for || p.bestFor || base.best_for || '');
+  p.fee = String(p.fee || base.fee || '');
+  p.fee_detail = String(p.fee_detail || p.feeDetail || base.fee_detail || '');
+  p.time = String(p.time || base.time || '');
+  p.methods = arr(p.methods).length ? arr(p.methods) : arr(base.methods);
+  p.countries = arr(p.countries).length ? arr(p.countries) : arr(base.countries);
+  p.enabled = !(p.enabled === false || p.enabled === 0 || p.enabled === '0' || p.enabled === 'false');
+  p.order = Number(p.order ?? p.order_num ?? base.order ?? 99);
+  p.order_br = Number(p.order_br ?? base.order_br ?? p.order);
+  p.order_ng = Number(p.order_ng ?? base.order_ng ?? p.order);
+  p.rating = Number(p.rating ?? base.rating ?? 4.5);
+  p.description = String(p.description || base.description || '');
+  p.warning = String(p.warning || base.warning || '');
+  if (p.supports_wallet_query === undefined) p.supports_wallet_query = base.supports_wallet_query !== false;
+  if (p.supports_pix_br === undefined) p.supports_pix_br = !!base.supports_pix_br;
+  return p;
+}
+
+export function normalizeProviders(list) {
+  if (!Array.isArray(list) || !list.length) return PROVIDER_DEFAULTS.map((p, i) => normalizeProvider(p, i));
+  return list.map((p, i) => normalizeProvider(p, i));
+}
+
+function countryMatch(p, country) {
+  if (!country || country === 'ALL') return true;
+  const cs = (p.countries || []).map((c) => String(c).toUpperCase());
+  if (cs.includes('ALL')) return true;
+  if (country === 'OTHER') return cs.includes('OTHER') || cs.includes('ALL');
+  return cs.includes(country);
+}
+
+function methodMatch(p, method, country) {
+  if (!method || method === 'all') return true;
+  const ms = (p.methods || []).map((m) => String(m).toLowerCase());
+  if (method === 'pix') return ms.some((m) => m.includes('pix')) || (country === 'BR' && p.supports_pix_br);
+  if (method === 'bank') return ms.some((m) => m.includes('bank'));
+  if (method === 'card') return ms.some((m) => m.includes('card') || m.includes('apple pay') || m.includes('google pay'));
+  return ms.includes(method);
+}
+
+export function effectiveOrder(p, country) {
+  if (country === 'BR' && Number.isFinite(p.order_br)) return p.order_br;
+  if (country === 'NG' && Number.isFinite(p.order_ng)) return p.order_ng;
+  return p.order;
+}
+
+export function filterProviders(providers, { country = 'NG', method = 'all', search = '', includeDisabled = false } = {}) {
+  const q = String(search || '').trim().toLowerCase();
+  return providers
+    .filter((p) => includeDisabled || p.enabled)
+    .filter((p) => countryMatch(p, country))
+    .filter((p) => methodMatch(p, method, country))
+    .filter((p) => {
+      if (!q) return true;
+      return [p.name, p.best_for, p.fee, p.time, p.description, ...(p.methods || []), ...(p.countries || [])]
+        .join(' ').toLowerCase().includes(q);
+    })
+    .sort((a, b) => effectiveOrder(a, country) - effectiveOrder(b, country) || a.name.localeCompare(b.name));
+}
+
+export function monogramColor(name) {
+  const palette = ['#7c3aed', '#1a6def', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#14b8a6'];
+  let h = 0;
+  const s = String(name || 'A');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+export function providerLogoHtml(p, size = 36) {
+  const initials = String(p.name || 'P').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'P';
+  const bg = monogramColor(p.name);
+  const style = `width:${size}px;height:${size}px;min-width:${size}px;border-radius:${Math.round(size * 0.26)}px`;
+  const fallback = `<span class="ap-plogo-mono" style="${style};background:${bg};color:#fff;font-weight:800;font-size:${Math.max(10, Math.round(size * 0.36))}px;display:inline-grid;place-items:center">${initials}</span>`;
+  if (p.logo) {
+    return `<span class="ap-plogo" style="${style};display:inline-grid;place-items:center;overflow:hidden;background:#fff;border:1px solid #e6e8ec">` +
+      `<img src="${String(p.logo).replace(/"/g, '&quot;')}" alt="${String(p.name || '').replace(/"/g, '&quot;')}" style="width:100%;height:100%;object-fit:contain" onerror="this.style.display='none';this.nextElementSibling.style.display='inline-grid'" />` +
+      `<span class="ap-plogo-mono" style="${style};display:none;background:${bg};color:#fff;font-weight:800;font-size:${Math.max(10, Math.round(size * 0.36))}px;place-items:center">${initials}</span></span>`;
+  }
+  return fallback;
+}
+
+export function providerMetaTags(p) {
+  const chips = (p.methods || []).slice(0, 5).map((m) => `<span class="ap-chip">${String(m).replace(/[<>&]/g, '')}</span>`).join('');
+  return `<div class="ap-meta-row"><span class="ap-meta"><b>${p.fee}</b></span><span class="ap-meta">⏱ ${p.time}</span><span class="ap-meta">★ ${Number(p.rating).toFixed(1)}</span></div><div class="ap-chips">${chips}</div>`;
+}
+
+let stylesInjected = false;
+export function injectDepositStyles() {
+  if (stylesInjected || typeof document === 'undefined') return;
+  stylesInjected = true;
+  const st = document.createElement('style');
+  st.id = 'ap-deposit-ui-styles';
+  st.textContent = `
+  .ap-dep { font-family: Inter, system-ui, sans-serif; color:#111418; }
+  .ap-dep h1,.ap-dep h2,.ap-dep h3 { font-family: Poppins, Inter, sans-serif; margin:0; }
+  .ap-dep-card { background:#fff; border:1px solid #e6e8ec; border-radius:16px; padding:16px; box-shadow:0 1px 2px rgba(16,24,40,.04),0 18px 40px -38px rgba(16,24,40,.5); }
+  .ap-dep-label { display:block; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; color:#5f6b7a; margin-bottom:6px; }
+  .ap-dep-select { width:100%; border:1px solid #e6e8ec; border-radius:12px; background:#fff; padding:11px 12px; font-size:13px; color:#111418; outline:none; }
+  .ap-dep-select:focus { border-color:#7c3aed; box-shadow:0 0 0 3px rgba(124,58,237,.12); }
+  .ap-dep-purple { background:#7c3aed; color:#fff; border:0; border-radius:12px; padding:14px 18px; font-weight:700; font-size:14px; cursor:pointer; width:100%; transition:background .15s; }
+  .ap-dep-purple:hover { background:#6d28d9; }
+  .ap-dep-purple:disabled { opacity:.6; cursor:not-allowed; }
+  .ap-dep-note { font-size:11px; line-height:1.55; color:#5f6b7a; }
+  .ap-dep-warn { border:1px solid #f5d58a; background:#fff8e6; color:#6d5a1d; border-radius:12px; padding:10px 12px; font-size:11.5px; line-height:1.5; }
+  .ap-dep-disclaimer { border:1px solid #e6e8ec; background:#f8fafc; color:#5f6b7a; border-radius:12px; padding:12px; font-size:10.8px; line-height:1.55; }
+  .ap-dd { position:relative; }
+  .ap-dd-trigger { display:flex; align-items:center; gap:10px; width:100%; border:1px solid #e6e8ec; border-radius:12px; background:#fff; padding:10px 12px; cursor:pointer; text-align:left; transition:border-color .15s, box-shadow .15s; }
+  .ap-dd-trigger:hover { border-color:#c9b8f7; }
+  .ap-dd.open .ap-dd-trigger { border-color:#7c3aed; box-shadow:0 0 0 3px rgba(124,58,237,.12); }
+  .ap-dd-trigger-main { flex:1; min-width:0; display:flex; align-items:center; gap:10px; }
+  .ap-dd-trigger-text { min-width:0; }
+  .ap-dd-trigger-name { font-weight:700; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ap-dd-trigger-sub { font-size:10.5px; color:#5f6b7a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ap-dd-chevron { color:#5f6b7a; font-size:12px; transition:transform .15s; }
+  .ap-dd.open .ap-dd-chevron { transform:rotate(180deg); }
+  .ap-dd-menu { display:none; position:absolute; z-index:999; left:0; right:0; top:calc(100% + 6px); background:#fff; border:1px solid #e6e8ec; border-radius:14px; box-shadow:0 18px 50px rgba(15,23,42,.18); overflow:hidden; }
+  .ap-dd.open .ap-dd-menu { display:flex; flex-direction:column; }
+  .ap-dd-search-wrap { padding:10px; border-bottom:1px solid #eef0f4; }
+  .ap-dd-search { width:100%; border:1px solid #e6e8ec; border-radius:10px; padding:9px 11px; font-size:12.5px; outline:none; }
+  .ap-dd-search:focus { border-color:#7c3aed; }
+  .ap-dd-list { max-height:400px; overflow-y:auto; padding:6px; }
+  .ap-dd-row { display:flex; align-items:flex-start; gap:10px; padding:10px; border-radius:10px; cursor:pointer; border:1px solid transparent; }
+  .ap-dd-row:hover { background:#f8f7ff; }
+  .ap-dd-row.selected { border-color:#d8c8fb; background:#f5f0ff; }
+  .ap-dd-row-main { flex:1; min-width:0; }
+  .ap-dd-row-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .ap-dd-row-name { font-weight:700; font-size:12.8px; }
+  .ap-dd-row-best { font-size:10.5px; color:#5f6b7a; margin-top:1px; }
+  .ap-dd-row-check { color:#7c3aed; font-weight:800; font-size:15px; }
+  .ap-dd-empty { padding:18px 12px; text-align:center; font-size:12px; color:#5f6b7a; }
+  .ap-meta-row { display:flex; flex-wrap:wrap; gap:6px; margin-top:5px; }
+  .ap-meta { font-size:10px; color:#5f6b7a; background:#f1f3f7; border-radius:99px; padding:2px 7px; }
+  .ap-meta b { color:#111418; }
+  .ap-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:5px; }
+  .ap-chip { font-size:9.5px; color:#41556f; background:#eef4ff; border-radius:6px; padding:2px 6px; }
+  .ap-detail-head { display:flex; align-items:center; gap:12px; }
+  .ap-detail-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:12px; }
+  @media(min-width:640px){ .ap-detail-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  .ap-detail-cell { background:#f8fafc; border:1px solid #eef0f4; border-radius:10px; padding:8px 10px; }
+  .ap-detail-cell .k { font-size:9.5px; text-transform:uppercase; letter-spacing:.07em; color:#5f6b7a; font-weight:700; }
+  .ap-detail-cell .v { font-size:11.5px; font-weight:600; margin-top:2px; }
+  @media(max-width:640px){
+    .ap-dd.open .ap-dd-menu { position:fixed; inset:0; top:0; left:0; right:0; bottom:0; z-index:9998; border-radius:16px 16px 0 0; max-height:100vh; animation:apDdSlideUp .22s ease-out; padding-top:6px; }
+    .ap-dd.open .ap-dd-list { max-height:none; flex:1; overflow-y:auto; }
+    .ap-dd-menu-head { display:flex; align-items:center; justify-content:space-between; padding:8px 12px 0; font-size:12px; font-weight:700; }
+  }
+  @media(min-width:641px){ .ap-dd-menu-head { display:none; }
+    .ap-dd.open .ap-dd-menu { position:fixed; left:50%; top:50%; right:auto; bottom:auto; transform:translate(-50%,-50%); width:min(560px,calc(100vw - 32px)); max-height:80vh; }
+  }
+  @keyframes apDdSlideUp { from { transform:translateY(100%); } to { transform:translateY(0); } }
+  .ap-ib-overlay { position:fixed; inset:0; z-index:9999; background:#fff; display:flex; flex-direction:column; font-family:Inter,system-ui,sans-serif; }
+  .ap-ib-top { display:flex; align-items:center; gap:8px; padding:8px 10px; border-bottom:1px solid #e6e8ec; flex-wrap:wrap; }
+  .ap-ib-btn { border:1px solid #e6e8ec; background:#fff; border-radius:8px; padding:6px 9px; font-size:11px; font-weight:600; color:#111418; cursor:pointer; white-space:nowrap; }
+  .ap-ib-btn:hover { border-color:#7c3aed; color:#7c3aed; }
+  .ap-ib-title { flex:1; min-width:160px; text-align:center; font-size:11.5px; font-weight:700; color:#111418; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ap-ib-progress { height:2px; background:#7c3aed; width:0%; transition:width .4s ease; }
+  .ap-ib-progress.indeterminate { width:45%; animation:apIbProgress 1.2s ease-in-out infinite; }
+  @keyframes apIbProgress { 0% { margin-left:-45%; } 100% { margin-left:100%; } }
+  .ap-ib-body { flex:1; min-height:0; display:flex; flex-direction:column; position:relative; }
+  .ap-ib-body iframe { flex:1; width:100%; border:0; min-height:0; background:#fff; }
+  .ap-ib-bottom { display:flex; align-items:center; gap:6px; padding:8px 10px; border-top:1px solid #e6e8ec; flex-wrap:wrap; background:#fff; }
+  .ap-ib-bottom .ap-ib-btn { flex:1; min-width:120px; text-align:center; padding:9px 8px; }
+  .ap-ib-bottom .ap-ib-primary { background:#7c3aed; border-color:#7c3aed; color:#fff; }
+  .ap-ib-blocked { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; text-align:center; background:#f8fafc; }
+  .ap-ib-blocked p { max-width:460px; font-size:13px; line-height:1.6; color:#334155; margin:0; }
+  .ap-sheet-backdrop { position:fixed; inset:0; z-index:10000; background:rgba(15,23,42,.55); display:flex; align-items:flex-end; justify-content:center; padding:0; }
+  .ap-sheet { width:100%; max-width:520px; background:#fff; border-radius:18px 18px 0 0; padding:18px 16px 22px; box-shadow:0 -12px 40px rgba(0,0,0,.22); animation:apDdSlideUp .2s ease-out; }
+  @media(min-width:640px){ .ap-sheet-backdrop { align-items:center; padding:16px; } .ap-sheet { border-radius:18px; } }
+  .ap-ib-modal { position:fixed; inset:0; z-index:10001; background:rgba(15,23,42,.55); display:grid; place-items:center; padding:16px; }
+  .ap-ib-modal .box { width:100%; max-width:400px; background:#fff; border-radius:16px; padding:18px; }
+  .ap-ib-addr { font-family:ui-monospace,Menlo,monospace; font-size:14px; font-weight:700; word-break:break-all; background:#f1f3f7; border-radius:10px; padding:12px; margin:10px 0; }
+  .ap-ib-bottom { padding-bottom:calc(8px + env(safe-area-inset-bottom,0px)); }
+  `;
+  document.head.appendChild(st);
+}
+
+/* Reusable custom provider dropdown. */
+export function createProviderDropdown(host, opts = {}) {
+  const state = {
+    providers: opts.providers || [],
+    value: opts.value || '',
+    search: '',
+    open: false,
+    label: opts.label || '',
+    placeholder: opts.placeholder || 'Choose Provider',
+    searchPlaceholder: opts.searchPlaceholder || 'Search provider...',
+    t: opts.t || ((k) => k),
+    allowOther: !!opts.allowOther,
+    onChange: opts.onChange || (() => {}),
+    disabled: !!opts.disabled,
+  };
+  injectDepositStyles();
+  host.classList.add('ap-dd');
+  host.innerHTML = `
+    ${state.label ? `<label class="ap-dep-label">${escapeHtml(state.label)}</label>` : ''}
+    <button type="button" class="ap-dd-trigger" aria-haspopup="listbox" aria-expanded="false">
+      <span class="ap-dd-trigger-main"></span>
+      <span class="ap-dd-chevron">▾</span>
+    </button>
+    <div class="ap-dd-menu" role="dialog">
+      <div class="ap-dd-menu-head"><span>${escapeHtml(state.label || state.placeholder)}</span><button type="button" class="ap-ib-btn" data-dd-close>✕</button></div>
+      <div class="ap-dd-search-wrap"><input class="ap-dd-search" type="search" placeholder="${escapeAttr(state.searchPlaceholder)}" autocomplete="off" /></div>
+      <div class="ap-dd-list" role="listbox"></div>
+    </div>`;
+  const trigger = host.querySelector('.ap-dd-trigger');
+  const triggerMain = host.querySelector('.ap-dd-trigger-main');
+  const menu = host.querySelector('.ap-dd-menu');
+  const searchEl = host.querySelector('.ap-dd-search');
+  const listEl = host.querySelector('.ap-dd-list');
+
+  const selectedProvider = () => state.providers.find((p) => p.id === state.value) || (state.allowOther && state.value === 'other' ? { id: 'other', name: state.t('other') || 'Other', fee: '', best_for: '', methods: [], rating: 0 } : null);
+
+  const renderTrigger = () => {
+    const p = selectedProvider();
+    if (!p) {
+      triggerMain.innerHTML = `<span class="ap-dd-trigger-text"><span class="ap-dd-trigger-sub" style="font-size:12.5px">${escapeHtml(state.placeholder)}</span></span>`;
+    } else {
+      const sub = p.id === 'other' ? '' : `${p.best_for ? `${p.best_for} · ` : ''}${p.fee || ''}`;
+      triggerMain.innerHTML = `${p.id === 'other' ? '' : providerLogoHtml(p, 32)}<span class="ap-dd-trigger-text"><span class="ap-dd-trigger-name">${escapeHtml(p.name)}</span>${sub ? `<span class="ap-dd-trigger-sub">${escapeHtml(sub)}</span>` : ''}</span>`;
+    }
+  };
+
+  const renderList = () => {
+    const q = state.search.trim().toLowerCase();
+    let rows = state.providers;
+    if (q) {
+      const nameHit = (p) => String(p.name || '').toLowerCase().split(/[\s/_-]+/).some((w) => w.startsWith(q));
+      const byName = state.providers.filter(nameHit);
+      if (byName.length) rows = byName;
+      else rows = state.providers.filter((p) => [p.name, p.best_for, p.fee, p.time, p.description, ...(p.methods || [])].join(' ').toLowerCase().includes(q));
+    }
+    if (!state.providers.length) {
+      listEl.innerHTML = `<div class="ap-dd-empty">${escapeHtml(opts.emptyText || 'No provider for this filter. Try All Payment Methods.')}</div>`;
+      return;
+    }
+    if (!rows.length) {
+      listEl.innerHTML = `<div class="ap-dd-empty">${escapeHtml(state.t('noSearch') || 'No provider matches your search.')}</div>`;
+      return;
+    }
+    listEl.innerHTML = rows.map((p) => {
+      const sel = p.id === state.value;
+      const chips = (p.methods || []).slice(0, 4).map((m) => `<span class="ap-chip">${escapeHtml(m)}</span>`).join('');
+      return `<div class="ap-dd-row ${sel ? 'selected' : ''}" role="option" aria-selected="${sel}" data-id="${escapeAttr(p.id)}">
+        ${providerLogoHtml(p, 34)}
+        <div class="ap-dd-row-main">
+          <div class="ap-dd-row-top"><span class="ap-dd-row-name">${escapeHtml(p.name)}</span>${p.best_for ? `<span class="ap-meta">${escapeHtml(p.best_for)}</span>` : ''}</div>
+          <div class="ap-meta-row"><span class="ap-meta"><b>${escapeHtml(p.fee || '—')}</b></span><span class="ap-meta">⏱ ${escapeHtml(p.time || '—')}</span><span class="ap-meta">★ ${Number(p.rating || 0).toFixed(1)}</span></div>
+          <div class="ap-chips">${chips}</div>
+        </div>
+        <span class="ap-dd-row-check">${sel ? '✓' : ''}</span>
+      </div>`;
+    }).join('');
+    if (state.allowOther) {
+      const sel = state.value === 'other';
+      listEl.insertAdjacentHTML('beforeend', `<div class="ap-dd-row ${sel ? 'selected' : ''}" role="option" aria-selected="${sel}" data-id="other">
+        <span class="ap-plogo-mono" style="width:34px;height:34px;min-width:34px;border-radius:9px;background:#64748b;color:#fff;font-weight:800;font-size:12px;display:inline-grid;place-items:center">?</span>
+        <div class="ap-dd-row-main"><div class="ap-dd-row-top"><span class="ap-dd-row-name">${escapeHtml(state.t('other') || 'Other')}</span></div><div class="ap-dd-row-best">${escapeHtml(state.t('other') || 'Other')}</div></div>
+        <span class="ap-dd-row-check">${sel ? '✓' : ''}</span>
+      </div>`);
+    }
+  };
+
+  const open = () => {
+    if (state.disabled) return;
+    state.open = true;
+    host.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    renderList();
+    setTimeout(() => { try { searchEl.focus(); } catch (_) {} }, 30);
+  };
+  const close = () => {
+    state.open = false;
+    host.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    state.search = '';
+    searchEl.value = '';
+  };
+
+  trigger.onclick = (e) => { e.stopPropagation(); if (state.open) close(); else open(); };
+  searchEl.oninput = () => { state.search = searchEl.value; renderList(); };
+  searchEl.onclick = (e) => e.stopPropagation();
+  host.querySelector('[data-dd-close]').onclick = (e) => { e.stopPropagation(); close(); };
+  listEl.onclick = (e) => {
+    const row = e.target.closest('.ap-dd-row');
+    if (!row) return;
+    const id = row.dataset.id;
+    state.value = id;
+    renderTrigger();
+    close();
+    const p = selectedProvider();
+    state.onChange(id, p);
+  };
+  const onDocClick = (e) => { if (state.open && !host.contains(e.target)) close(); };
+  const onKey = (e) => { if (e.key === 'Escape' && state.open) { close(); e.stopPropagation(); } };
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onKey);
+
+  renderTrigger();
+  return {
+    getValue: () => state.value,
+    setValue: (v, fire = false) => {
+      state.value = v || '';
+      renderTrigger();
+      renderList();
+      if (fire) state.onChange(state.value, selectedProvider());
+    },
+    setProviders: (list, emptyText) => { state.providers = list || []; if (emptyText) opts.emptyText = emptyText; renderTrigger(); renderList(); },
+    setLabel: (label) => { state.label = label; const l = host.querySelector('.ap-dep-label'); if (l) l.textContent = label; },
+    setTexts: (t) => { state.t = t || state.t; searchEl.placeholder = state.t('searchProvider') || 'Search provider...'; renderList(); },
+    open, close,
+    destroy: () => { document.removeEventListener('click', onDocClick); document.removeEventListener('keydown', onKey); host.innerHTML = ''; host.classList.remove('ap-dd', 'open'); },
+  };
+}
+
+function escapeHtml(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function escapeAttr(s) { return escapeHtml(s).replace(/`/g, '&#96;'); }
+
+export async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch (_) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) { return false; }
+}
