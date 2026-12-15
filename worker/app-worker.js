@@ -16723,19 +16723,43 @@ async function visitUrl(env) {
   return VISIT_URL_DEFAULT;
 }
 __name(visitUrl, "visitUrl");
-async function send(env, { text, kind, day, by = "auto", silent = false, mirror = true }) {
+async function send(env, { text, kind, day, by = "auto", silent = false, mirror = true, photo = null }) {
   await ensureTelegram(env);
   const cfg = await tgConfig(env);
-  const out = await tgCall(env, "sendMessage", {
-    chat_id: cfg.chat_id,
-    text: clip(text),
-    parse_mode: "HTML",
-    disable_web_page_preview: true,
-    disable_notification: !!silent,
-    reply_markup: {
-      inline_keyboard: [[{ text: "\u{1F310} VISIT Assetpulse", url: await visitUrl(env) }]]
+  let out;
+  let photoInfo = null;
+  if (photo && photo.bytes && photo.bytes.length) {
+    const caption = apCaption(text, 1024);
+    out = await tgSendPhoto(env, cfg, { ...photo, caption, silent });
+    photoInfo = out.ok ? {
+      file_id: out.photo_file_id || null,
+      width: out.photo_width || null,
+      height: out.photo_height || null,
+      bytes: photo.bytes.length
+    } : null;
+    /* Telegram caps a caption at 1024 characters — post the full digest right
+       under the picture instead of losing the tail of the report. */
+    if (out.ok && apPlainText(text).length > 1000) {
+      await tgCall(env, "sendMessage", {
+        chat_id: cfg.chat_id,
+        text: clip(text),
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_to_message_id: out.message_id
+      }, cfg).catch(() => null);
     }
-  }, cfg);
+  } else {
+    out = await tgCall(env, "sendMessage", {
+      chat_id: cfg.chat_id,
+      text: clip(text),
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      disable_notification: !!silent,
+      reply_markup: {
+        inline_keyboard: [[{ text: "\u{1F310} VISIT Assetpulse", url: await visitUrl(env) }]]
+      }
+    }, cfg);
+  }
   const messageId = out.ok ? num2(out.result && out.result.message_id) || null : null;
   try {
     await env.DB.prepare(
@@ -16767,7 +16791,7 @@ async function send(env, { text, kind, day, by = "auto", silent = false, mirror 
       whatsapp = { ok: false, error: String(e && e.message || e).slice(0, 200) };
     }
   }
-  return { ...out, message_id: messageId, chat_id: cfg.chat_id, text, whatsapp };
+  return { ...out, message_id: messageId, chat_id: cfg.chat_id, text, whatsapp, photo: photoInfo };
 }
 __name(send, "send");
 async function footer(env, cfg) {
@@ -16863,7 +16887,7 @@ async function buildPoolPost(env, params = {}) {
     ``,
     `\u2139\uFE0F Returns are recorded every day and credited to your balance when a plan matures, together with its capital.`
   );
-  return { ok: true, kind: "pool", day, text: clip(lines.join("\n") + await footer(env, cfg)) };
+  return { ok: true, kind: "pool", day, image: { type: "pool-chart", day }, text: clip(lines.join("\n") + await footer(env, cfg)) };
 }
 __name(buildPoolPost, "buildPoolPost");
 async function newsBatch(env, { refresh = false } = {}) {
@@ -16918,7 +16942,13 @@ async function buildNewsPost(env, params = {}) {
     lines.push(`\u{1F4CA} Sentiment: ${ins.positive}% positive \xB7 ${ins.neutral}% neutral \xB7 ${ins.negative}% negative`);
   }
   lines.push(`\u{1F4C8} <i>Full newsroom: ${cfg.site}/news</i>`);
-  return { ok: true, kind: "news", day: today2(), text: clip(lines.join("\n") + await footer(env, cfg)) };
+  return {
+    ok: true,
+    kind: "news",
+    day: today2(),
+    image: { type: "news", link: articles[0] && articles[0].link || null, title: articles[0] && articles[0].title || "Live crypto news", source: articles[0] && articles[0].source || "Assetpulse Newsroom" },
+    text: clip(lines.join("\n") + await footer(env, cfg))
+  };
 }
 __name(buildNewsPost, "buildNewsPost");
 async function buildVideoPost(env, params = {}) {
@@ -16971,7 +17001,17 @@ async function telegramLiveDesk(env) {
   const cfg = await tgConfig(env);
   if (!cfg.enabled) return { ok: true, skipped: "disabled" };
   const slot = slotNow();
-  const out = { slot, sent: [], failed: [], news: null, video: null };
+  const out = { slot, sent: [], failed: [], news: null, video: null, pool: null };
+  /* Catch-up: if the configured pool hour has passed and today's investor-pool
+     report has not gone out (hourly cron skipped or the deploy happened after
+     the slot), send it now with its chart attached. Guarded per UTC day. */
+  if (cfg.pool_on && new Date().getUTCHours() >= cfg.pool_hour && !await postedToday(env, "pool", today2())) {
+    const r = await postToChannel(env, { kind: "pool", by: "cron", day: today2(), mirror: false });
+    if (r.ok) {
+      out.sent.push("pool");
+      out.pool = r.message_id;
+    } else out.failed.push({ kind: "pool", error: r.error });
+  }
   if (cfg.news_on && !await postedSlot(env, "news", slot)) {
     try {
       await refreshNewsLive(env, { maxPages: 2 });
@@ -17464,6 +17504,373 @@ function queuedNotice(cfg) {
   };
 }
 __name(queuedNotice, "queuedNotice");
+/* @poolchart-begin — server-side chart renderer (pure JS PNG, no deps) */
+var AP_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function apCrc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = AP_CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function apAdler32(buf) {
+  let a = 1, b = 0;
+  for (let i = 0; i < buf.length; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; }
+  return (((b << 16) >>> 0) | a) >>> 0;
+}
+function apU32(n) { return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]; }
+function apPngChunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const body = out.subarray(4, 8 + data.length);
+  dv.setUint32(8 + data.length, apCrc32(body));
+  return out;
+}
+/* zlib stream using stored (uncompressed) deflate blocks — legal DEFLATE, so any
+   PNG decoder reads it and the Worker needs no compression library. */
+function apZlibStore(raw) {
+  const blocks = Math.max(1, Math.ceil(raw.length / 65535));
+  const out = new Uint8Array(2 + blocks * 5 + raw.length + 4);
+  let o = 0;
+  out[o++] = 0x78; out[o++] = 0x01;
+  let off = 0;
+  while (off < raw.length || off === 0) {
+    const n = Math.min(65535, raw.length - off);
+    const last = off + n >= raw.length ? 1 : 0;
+    out[o++] = last;
+    out[o++] = n & 255; out[o++] = (n >>> 8) & 255;
+    out[o++] = (~n) & 255; out[o++] = ((~n) >>> 8) & 255;
+    out.set(raw.subarray(off, off + n), o);
+    o += n;
+    off += n;
+    if (raw.length === 0) break;
+  }
+  const ad = apAdler32(raw);
+  out[o++] = (ad >>> 24) & 255; out[o++] = (ad >>> 16) & 255; out[o++] = (ad >>> 8) & 255; out[o++] = ad & 255;
+  return out.subarray(0, o);
+}
+function apPngEncode(w, h, rgba) {
+  const stride = w * 4;
+  const raw = new Uint8Array((stride + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (stride + 1)] = 0;
+    raw.set(rgba.subarray(y * stride, y * stride + stride), y * (stride + 1) + 1);
+  }
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w); dv.setUint32(4, h);
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const parts = [
+    Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    apPngChunk('IHDR', ihdr),
+    apPngChunk('IDAT', apZlibStore(raw)),
+    apPngChunk('IEND', new Uint8Array(0))
+  ];
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+/* 5x7 bitmap font — uppercase, digits and the punctuation the reports use. */
+var AP_FONT = {
+  'A': [14,17,17,31,17,17,17], 'B': [30,17,17,30,17,17,30], 'C': [14,17,16,16,16,17,14],
+  'D': [28,18,17,17,17,18,28], 'E': [31,16,16,30,16,16,31], 'F': [31,16,16,30,16,16,16],
+  'G': [14,17,16,23,17,17,15], 'H': [17,17,17,31,17,17,17], 'I': [14,4,4,4,4,4,14],
+  'J': [7,2,2,2,2,18,12], 'K': [17,18,20,24,20,18,17], 'L': [16,16,16,16,16,16,31],
+  'M': [17,27,21,21,17,17,17], 'N': [17,25,21,19,17,17,17], 'O': [14,17,17,17,17,17,14],
+  'P': [30,17,17,30,16,16,16], 'Q': [14,17,17,17,21,18,13], 'R': [30,17,17,30,20,18,17],
+  'S': [15,16,16,14,1,1,30], 'T': [31,4,4,4,4,4,4], 'U': [17,17,17,17,17,17,14],
+  'V': [17,17,17,17,17,10,4], 'W': [17,17,17,21,21,21,10], 'X': [17,17,10,4,10,17,17],
+  'Y': [17,17,10,4,4,4,4], 'Z': [31,1,2,4,8,16,31],
+  '0': [14,17,19,21,25,17,14], '1': [4,12,4,4,4,4,14], '2': [14,17,1,2,4,8,31],
+  '3': [31,2,4,2,1,17,14], '4': [2,6,10,18,31,2,2], '5': [31,16,30,1,1,17,14],
+  '6': [6,8,16,30,17,17,14], '7': [31,1,2,4,8,8,8], '8': [14,17,17,14,17,17,14],
+  '9': [14,17,17,15,1,2,12],
+  ' ': [0,0,0,0,0,0,0], '.': [0,0,0,0,0,12,12], ',': [0,0,0,0,12,4,8],
+  ':': [0,12,12,0,12,12,0], '-': [0,0,0,31,0,0,0], '+': [0,4,4,31,4,4,0],
+  '%': [24,25,2,4,8,19,3], '$': [4,15,20,14,5,30,4], '/': [1,2,2,4,8,8,16],
+  '(': [2,4,8,8,8,4,2], ')': [8,4,2,2,2,4,8], '#': [10,10,31,10,31,10,10],
+  '!': [4,4,4,4,4,0,4], '?': [14,17,1,2,4,0,4], '&': [12,18,20,8,21,18,13],
+  '*': [0,4,21,14,21,4,0], '=': [0,0,31,0,31,0,0], "'": [4,4,8,0,0,0,0],
+  '\u00B7': [0,0,0,12,12,0,0], '_': [0,0,0,0,0,0,31]
+};
+function apCanvas(w, h, bg) {
+  const px = new Uint8Array(w * h * 4);
+  const c = {
+    w, h, px,
+    fill(r, g, b) {
+      for (let i = 0; i < px.length; i += 4) { px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; }
+      return c;
+    },
+    set(x, y, col) {
+      x = Math.round(x); y = Math.round(y);
+      if (x < 0 || y < 0 || x >= w || y >= h) return;
+      const i = (y * w + x) * 4;
+      px[i] = col[0]; px[i + 1] = col[1]; px[i + 2] = col[2]; px[i + 3] = 255;
+    },
+    rect(x, y, rw, rh, col) {
+      for (let yy = Math.max(0, Math.floor(y)); yy < Math.min(h, Math.ceil(y + rh)); yy++)
+        for (let xx = Math.max(0, Math.floor(x)); xx < Math.min(w, Math.ceil(x + rw)); xx++) c.set(xx, yy, col);
+      return c;
+    },
+    vline(x, y0, y1, col) { for (let y = y0; y <= y1; y++) c.set(x, y, col); return c; },
+    hline(x0, x1, y, col) { for (let x = x0; x <= x1; x++) c.set(x, y, col); return c; },
+    text(x, y, str, scale, col, spacing) {
+      const sp = spacing == null ? 1 : spacing;
+      let cx = x;
+      const s = String(str == null ? '' : str).toUpperCase();
+      for (const ch of s) {
+        const g = AP_FONT[ch] || AP_FONT['?'];
+        for (let row = 0; row < 7; row++) {
+          const bits = g[row];
+          for (let colIx = 0; colIx < 5; colIx++) {
+            if ((bits >> (4 - colIx)) & 1) c.rect(cx + colIx * scale, y + row * scale, scale, scale, col);
+          }
+        }
+        cx += (5 + sp) * scale;
+      }
+      return cx;
+    },
+    textWidth(str, scale, spacing) {
+      const sp = spacing == null ? 1 : spacing;
+      return String(str || '').length * (5 + sp) * scale;
+    }
+  };
+  return c.fill(bg[0], bg[1], bg[2]);
+}
+function apMoney(v) {
+  const n = Number(v) || 0;
+  const abs = Math.abs(n);
+  const s = abs >= 1000 ? Math.round(abs).toLocaleString('en-US') : abs.toFixed(2);
+  return (n < 0 ? '-$' : '$') + s;
+}
+function apChartRate(v) {
+  const n = Number(v) || 0;
+  const p = Math.abs(n) <= 1 ? n * 100 : n;
+  return (p >= 0 ? '' : '-') + Math.abs(p).toFixed(2) + '%';
+}
+/* The daily payout-pool analysis chart: a real render of the investor_pool_daily
+   settlement rows (rate trend, distributed amount, capital, net P&L). */
+function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netPnl, reserve, treasury, investors, plans, distributed }) {
+  const W = 1000, H = 620;
+  const c = apCanvas(W, H, [11, 18, 32]);
+  const PANEL = [17, 26, 43], GRID = [38, 50, 72], TEXT = [232, 238, 248], DIM = [139, 154, 178];
+  const GREEN = [16, 185, 129], GREEN_D = [6, 95, 70], AMBER = [245, 158, 11], RED = [239, 68, 68], BLUE = [56, 189, 248];
+  c.rect(24, 20, W - 48, H - 40, PANEL);
+  c.rect(24, 20, W - 48, 6, GREEN);
+  c.text(48, 46, 'ASSETPULSE', 3, TEXT);
+  c.text(48 + c.textWidth('ASSETPULSE', 3) + 18, 46, '/ INVESTOR POOL', 3, GREEN);
+  c.text(48, 84, 'DAILY PAYOUT POOL ANALYSIS', 2, DIM);
+  const dayLabel = String(day || '').slice(0, 10);
+  c.text(W - 48 - c.textWidth(dayLabel, 2), 84, dayLabel, 2, DIM);
+
+  const chartX = 96, chartY = 150, chartW = 560, chartH = 300;
+  const series = (rows || []).map((r) => ({
+    day: String(r.day || '').slice(0, 10),
+    rate: (Number(r.pool_rate) || 0) * (Math.abs(Number(r.pool_rate) || 0) <= 1 ? 100 : 1),
+    paid: Number(r.paid_amount) || 0
+  })).slice(-7);
+  const maxRate = Math.max(1, ...series.map((s) => s.rate)) * 1.25;
+  c.text(chartX, chartY - 26, 'POOL RATE % (LAST 7 SETTLEMENTS)', 2, DIM);
+  for (let g = 0; g <= 4; g++) {
+    const y = chartY + chartH - (chartH * g / 4);
+    c.hline(chartX, chartX + chartW, y, GRID);
+    c.text(chartX - 12 - c.textWidth((maxRate * g / 4).toFixed(1), 2), y - 7, (maxRate * g / 4).toFixed(1), 2, DIM);
+  }
+  if (!series.length) {
+    c.text(chartX + 40, chartY + chartH / 2, 'NO SETTLEMENT ROWS YET', 2, AMBER);
+  } else {
+    const slot = chartW / series.length;
+    const bw = Math.min(58, slot * 0.55);
+    series.forEach((s, i) => {
+      const bh = Math.max(3, Math.round(chartH * (s.rate / maxRate)));
+      const x = chartX + i * slot + (slot - bw) / 2;
+      const y = chartY + chartH - bh;
+      c.rect(x, y, bw, bh, s.rate >= 0 ? GREEN : RED);
+      c.rect(x, y, bw, Math.min(6, bh), [110, 231, 183]);
+      const lbl = s.rate.toFixed(2) + '%';
+      c.text(x + bw / 2 - c.textWidth(lbl, 2) / 2, y - 22, lbl, 2, TEXT);
+      const d = s.day ? s.day.slice(5) : '';
+      c.text(x + bw / 2 - c.textWidth(d, 2) / 2, chartY + chartH + 14, d, 2, DIM);
+    });
+  }
+  c.hline(chartX, chartX + chartW, chartY + chartH, [70, 86, 112]);
+  c.vline(chartX, chartY, chartY + chartH, [70, 86, 112]);
+
+  const px = 676, py = 150;
+  c.rect(px - 14, py - 16, 314, 312, [13, 22, 36]);
+  c.text(px, py, "TODAY'S POOL", 2, DIM);
+  c.text(px, py + 30, apChartRate(rate), 6, GREEN);
+  c.text(px, py + 96, 'ON WORKING CAPITAL', 2, DIM);
+  const kv = [
+    ['INVESTOR POOL', apMoney(investorPool)],
+    ['ACTIVE CAPITAL', apMoney(capital)],
+    ['CREDITED', apMoney(credited)],
+    ['NET P&L', apMoney(netPnl)],
+    ['RESERVE', apMoney(reserve)],
+    ['TREASURY', apMoney(treasury)]
+  ];
+  kv.forEach((row, i) => {
+    const y = py + 128 + i * 27;
+    c.text(px, y, row[0], 2, DIM, 0);
+    const v = row[1];
+    c.text(px + 286 - c.textWidth(v, 2, 0), y, v, 2, row[0] === 'NET P&L' ? (netPnl < 0 ? RED : GREEN) : TEXT, 0);
+  });
+
+  const invTxt = (Number(investors) || 0) >= 1000 ? Math.round(Number(investors)).toLocaleString('en-US') : String(Math.round(Number(investors) || 0));
+  c.text(48, 500, 'INVESTORS  ' + invTxt, 2, BLUE);
+  c.text(300, 500, 'PLANS  ' + String(plans || 0), 2, BLUE);
+  c.text(450, 500, 'DISTRIBUTION  ' + (distributed ? 'COMPLETED' : 'PENDING'), 2, distributed ? GREEN : AMBER);
+  c.text(48, 540, 'SETTLED FROM INVESTOR_POOL_DAILY  \u00B7  ASSETPULSE-APP.PAGES.DEV', 2, DIM);
+  c.text(48, 570, 'EVERY FIGURE IS THE SAME SETTLEMENT ROW THE INVEST PAGE READS.', 2, [90, 105, 130]);
+  return apPngEncode(W, H, c.px);
+}
+function apNewsCardPng({ title, source, day, index }) {
+  const W = 1000, H = 560;
+  const c = apCanvas(W, H, [9, 15, 28]);
+  const TEXT = [236, 242, 250], DIM = [148, 163, 186], GREEN = [16, 185, 129], BLUE = [56, 189, 248];
+  c.rect(0, 0, W, 8, GREEN);
+  c.text(48, 46, 'ASSETPULSE', 3, TEXT);
+  c.text(48 + c.textWidth('ASSETPULSE', 3) + 18, 46, '/ LIVE CRYPTO NEWS', 3, GREEN);
+  c.text(48, 96, (day || '') + '  \u00B7  STORY ' + (index || 1), 2, DIM);
+  const words = String(title || 'Live crypto news').replace(/\s+/g, ' ').trim().split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const next = line ? line + ' ' + w : w;
+    if (c.textWidth(next, 4) > W - 96) { if (line) lines.push(line); line = w; }
+    else line = next;
+  }
+  if (line) lines.push(line);
+  lines.slice(0, 6).forEach((l, i) => c.text(48, 160 + i * 52, l, 4, TEXT));
+  const y = 160 + Math.min(6, lines.length) * 52 + 30;
+  c.rect(48, y, 90, 5, GREEN);
+  c.text(48, y + 26, source ? 'SOURCE: ' + String(source).toUpperCase() : 'ASSETPULSE NEWSROOM', 2, DIM);
+  c.text(48, H - 56, 'READ THE FULL STORY AT ASSETPULSE-APP.PAGES.DEV/NEWS', 2, BLUE);
+  return apPngEncode(W, H, c.px);
+}
+/* og:image extraction for the news photo. Returns image bytes or null. */
+async function apNewsImageBytes(link) {
+  if (!/^https?:\/\//i.test(String(link || ''))) return null;
+  try {
+    const res = await fetch(link, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; AssetpulseBot/1.0; +https://assetpulse-app.pages.dev)' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return null;
+    const html = (await res.text()).slice(0, 400000);
+    const pats = [
+      /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+      /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i,
+      /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i
+    ];
+    let img = null;
+    for (const p of pats) { const m = html.match(p); if (m && m[1]) { img = m[1]; break; } }
+    if (!img) return null;
+    img = new URL(img.replace(/&amp;/g, '&'), link).toString();
+    const ir = await fetch(img, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; AssetpulseBot/1.0)' },
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!ir.ok) return null;
+    const type = String(ir.headers.get('content-type') || '').toLowerCase();
+    if (!/image\/(png|jpe?g|webp)/.test(type)) return null;
+    const buf = new Uint8Array(await ir.arrayBuffer());
+    if (buf.length < 2048 || buf.length > 4.5e6) return null;
+    return { bytes: buf, mime: type.split(';')[0], url: img };
+  } catch (_) {
+    return null;
+  }
+}
+/* @poolchart-end */
+
+/* --------------------------------------------------- Telegram image posts */
+function apPlainText(html) {
+  return String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+function apCaption(html, max) {
+  const limit = max || 1024;
+  const plain = apPlainText(html);
+  if (plain.length <= limit) return plain;
+  const cut = plain.slice(0, limit - 1);
+  const nl = cut.lastIndexOf('\n');
+  return (nl > limit * 0.55 ? cut.slice(0, nl) : cut).trimEnd() + '\u2026';
+}
+/* Upload real bytes with Telegram sendPhoto (multipart/form-data). */
+async function tgSendPhoto(env, cfg, { bytes, mime, filename, caption, silent }) {
+  if (!cfg.configured) return { ok: false, error: 'telegram_token_missing' };
+  try {
+    const fd = new FormData();
+    fd.append('chat_id', cfg.chat_id);
+    fd.append('caption', caption || '');
+    fd.append('disable_notification', silent ? 'true' : 'false');
+    fd.append('reply_markup', JSON.stringify({ inline_keyboard: [[{ text: '\u{1F310} VISIT Assetpulse', url: await visitUrl(env) }]] }));
+    fd.append('photo', new Blob([bytes], { type: mime || 'image/png' }), filename || 'assetpulse.png');
+    const res = await fetch(`${TG_API}/bot${cfg.token}/sendPhoto`, { method: 'POST', body: fd });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok !== true) {
+      return { ok: false, error: String(data && data.description || 'telegram_' + res.status).slice(0, 240), status: res.status };
+    }
+    const r = data.result || {};
+    const sizes = Array.isArray(r.photo) ? r.photo[r.photo.length - 1] : null;
+    return {
+      ok: true, result: r, message_id: r.message_id,
+      photo_file_id: sizes && sizes.file_id || null,
+      photo_size: sizes && sizes.file_size || null,
+      photo_width: sizes && sizes.width || null,
+      photo_height: sizes && sizes.height || null
+    };
+  } catch (e) {
+    return { ok: false, error: 'unreachable: ' + String(e && e.message || e).slice(0, 160) };
+  }
+}
+/* The chart the daily pool post attaches — same settlement row the Invest page reads. */
+async function apPoolChartFor(env, day) {
+  const pool = await poolRow(env, day);
+  if (!pool) return null;
+  const d = String(pool.day || day || today2()).slice(0, 10);
+  let rows = [];
+  try {
+    const r = await env.DB.prepare(
+      'SELECT day, pool_rate, paid_amount FROM investor_pool_daily ORDER BY day DESC LIMIT 7'
+    ).all();
+    rows = (r.results || []).slice().reverse();
+  } catch (_) {
+    rows = [];
+  }
+  const st5 = await poolStats(env, d);
+  return apPoolChartPng({
+    day: d,
+    rows,
+    rate: num2(pool.pool_rate),
+    investorPool: num2(pool.investor_pool),
+    capital: num2(pool.active_capital),
+    credited: num2(pool.paid_amount) || st5.credited,
+    netPnl: num2(pool.net_pnl),
+    reserve: num2(pool.reserve),
+    treasury: num2(pool.treasury),
+    investors: st5.investors || 0,
+    plans: st5.plans || 0,
+    distributed: num2(pool.distributed) === 1
+  });
+}
+
 var POST_KINDS = [
   { id: "pool", label: "Investor pool result (day)", hint: "Rate, pool size and who was credited, straight from the payout engine." },
   { id: "news", label: "Live crypto news digest", hint: "Top stories from the newsroom wire, with sentiment and trending coins." },
@@ -17508,20 +17915,42 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
     body = built.text;
   }
   if (!String(body || "").trim()) return { ok: false, error: "Nothing to send." };
+  let photo = null;
+  if (built && built.image) {
+    try {
+      if (built.image.type === "pool-chart") {
+        const png = await apPoolChartFor(env, built.image.day);
+        if (png) photo = { bytes: png, mime: "image/png", filename: `assetpulse-investor-pool-${built.image.day || today2()}.png` };
+      } else if (built.image.type === "news") {
+        const got = await apNewsImageBytes(built.image.link);
+        if (got) {
+          const ext = /png/.test(got.mime) ? "png" : /webp/.test(got.mime) ? "webp" : "jpg";
+          photo = { bytes: got.bytes, mime: got.mime, filename: `assetpulse-news.${ext}` };
+        } else {
+          const png = apNewsCardPng({ title: built.image.title, source: built.image.source, day: niceDate(today2()), index: 1 });
+          photo = { bytes: png, mime: "image/png", filename: "assetpulse-news-card.png" };
+        }
+      }
+    } catch (e) {
+      photo = null;
+    }
+  }
   const out = await send(env, {
     text: body,
     kind: built ? built.kind : kind,
     day: day || built && built.day || today2(),
     by,
     silent,
-    mirror
+    mirror,
+    photo
   });
   return {
     ok: out.ok,
     error: out.ok ? null : out.error,
     kind,
     chat_id: out.chat_id,
-    message_id: out.message_id
+    message_id: out.message_id,
+    photo: out.photo || null
   };
 }
 __name(postToChannel, "postToChannel");
@@ -23152,6 +23581,10 @@ async function api(request, env, url) {
     const pixRes = await apPixRoutes({ request, env, path, method, body, json: json3, bad });
     if (pixRes) return pixRes;
   }
+  {
+    const invRes = await apInvoiceRoutes({ request, env, path, method, body, json: json3, bad });
+    if (invRes) return invRes;
+  }
   if (path === "/api/health") {
     return json3({
       ok: true,
@@ -23217,6 +23650,22 @@ async function api(request, env, url) {
   if (path === "/api/health/cron" && method === "GET") {
     const out = await cronHealth(env);
     return json3(out, out.ok ? 200 : 503);
+  }
+  /* The daily payout-pool analysis chart as a real PNG, rendered server-side
+     from the investor_pool_daily settlement rows (the same numbers the Invest
+     page and the Telegram report use). Public: the pool result is published. */
+  if (path === "/api/pool/chart.png" && method === "GET") {
+    const want = String(url.searchParams.get("day") || "").slice(0, 10);
+    const png = await apPoolChartFor(env, want || null).catch(() => null);
+    if (!png) return json3({ ok: false, error: "No settled investor-pool day yet." }, 404);
+    return new Response(png, {
+      headers: {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=300",
+        "content-length": String(png.length),
+        "x-content-type-options": "nosniff"
+      }
+    });
   }
   if (path === "/api/verify/state" && method === "GET" || path === "/api/verify/telegram" && method === "POST") {
     const who = await currentUser(request, env).catch(() => null);
@@ -28858,24 +29307,24 @@ const AP_ONRAMP_PROVIDERS = [
   {
     id: 'transak', name: 'Transak', tag: 'Recommended',
     desc: 'Cards, Apple/Google Pay and bank transfer in 150+ countries; the amount, asset and payout address are pre-set.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'sepa', 'pix'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
     /* Transak's hosted widget embeds only when a partner apiKey is present;
        without TRANSAK_API_KEY the public page sends X-Frame-Options. */
   },
   {
     id: 'guardarian', name: 'Guardarian', tag: 'Pre-filled',
     desc: 'Cards, SEPA, PIX. Opens on the exact asset you chose with the amount prefilled.',
-    rails: ['card', 'sepa', 'pix', 'bank_transfer', 'google_pay'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'switchere', name: 'Switchere', tag: 'PIX & cards',
     desc: 'Card and bank checkout in supported markets; paste the AssetPulse address at payout.',
-    rails: ['card', 'pix', 'bank_transfer'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'ramp', name: 'Ramp Network', tag: 'Bank & Apple Pay',
     desc: 'Cards, Apple Pay and bank transfer; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'bank_transfer'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
     /* Measured in Chromium on 2026-12-14: app.rampnetwork.com 301s to
        rampnetwork.com, which sends `frame-ancestors 'self'` +
        `X-Frame-Options: SAMEORIGIN`, so the frame is refused. The outbound probe
@@ -28887,12 +29336,12 @@ const AP_ONRAMP_PROVIDERS = [
   {
     id: 'moonpay', name: 'MoonPay', tag: 'Global rails',
     desc: 'Cards, Apple/Google Pay, PIX. Pick the matching network, then the address.',
-    rails: ['card', 'apple_pay', 'google_pay', 'pix'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'mercuryo', name: 'Mercuryo', tag: 'Fast card',
     desc: 'Visa/Mastercard plus local methods; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'google_pay'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
 ];
 
@@ -29339,6 +29788,179 @@ function apPixCheckoutUrl(env, brl, assetKey, fiatCurrency) {
 }
 
 /* --------------------------------------------------------------- routes */
+
+/* ------------------------------------------------- multi-asset checkout
+ * Ported from the recovered AssetPulse multi-asset bundle into the live Worker
+ * contract: five EVM assets plus USDT-TRC20 and BTC, one treasury address per
+ * asset family, an append-safe invoice table, a signed Swapper webhook and an
+ * admin reconciliation list.
+ * Treasury addresses are PUBLIC deposit addresses, never private keys.
+ * ---------------------------------------------------------------------- */
+var AP_INVOICE_ASSETS = ["USDT_POLYGON", "USDT_BSC", "USDC_BASE", "USDC_ARBITRUM", "USDC_ETH", "USDT_TRC20", "BTC"];
+var AP_EVM_ASSETS = ["USDT_POLYGON", "USDT_BSC", "USDC_BASE", "USDC_ARBITRUM", "USDC_ETH"];
+var AP_TREASURY_FALLBACK = {
+  ADMIN_EVM_ADDRESS: "0xC52848f92e2a778E3099908F3e9c01c2106375E0",
+  ADMIN_USDT_TRC20_ADDRESS: "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs",
+  ADMIN_BTC_ADDRESS: "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
+};
+function apTreasuryAddress(env, asset) {
+  const pick = asset === "USDT_TRC20" ? "ADMIN_USDT_TRC20_ADDRESS" : asset === "BTC" ? "ADMIN_BTC_ADDRESS" : "ADMIN_EVM_ADDRESS";
+  return String((env && env[pick]) || AP_TREASURY_FALLBACK[pick] || "").trim();
+}
+function apValidTreasuryAddress(asset, address) {
+  const a = String(address || "");
+  if (AP_EVM_ASSETS.includes(asset)) return /^0x[a-fA-F0-9]{40}$/.test(a);
+  if (asset === "USDT_TRC20") return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a);
+  return /^(1[1-9A-HJ-NP-Za-km-z]{25,}|3[1-9A-HJ-NP-Za-km-z]{25,}|bc1[ac-hj-np-z02-9]{11,87})$/.test(a);
+}
+var apInvoiceSchemaReady = false;
+async function ensureInvoiceSchema(env) {
+  if (apInvoiceSchemaReady) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS checkout_invoices (
+       id TEXT PRIMARY KEY,
+       title TEXT NOT NULL,
+       base_amount_usd REAL NOT NULL,
+       expected_amount_usd REAL NOT NULL,
+       asset TEXT NOT NULL,
+       settlement_address TEXT NOT NULL,
+       status TEXT NOT NULL DEFAULT 'PENDING',
+       tx_hash TEXT,
+       provider TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       paid_at TEXT)`
+  ).run();
+  try {
+    await env.DB.prepare(
+      `CREATE INDEX IF NOT EXISTS ix_checkout_invoices_pending
+         ON checkout_invoices (settlement_address, asset, expected_amount_usd, status)`
+    ).run();
+  } catch (_) {
+  }
+  apInvoiceSchemaReady = true;
+}
+async function apHmacMatches(secret, raw, supplied) {
+  if (!secret || !supplied) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(raw)));
+  const hex = Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
+  const b64 = btoa(String.fromCharCode(...mac));
+  const got = String(supplied).trim().replace(/^sha256=/i, "");
+  return apConstEq(got.toLowerCase(), hex) || apConstEq(got, b64);
+}
+function apConstEq(x, y) {
+  if (x.length !== y.length) return false;
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x.charCodeAt(i) ^ y.charCodeAt(i);
+  return d === 0;
+}
+async function apInvoiceRoutes({ request, env, path, method, body, json, bad }) {
+  if (path === "/api/checkout/assets" && method === "GET") {
+    return json({
+      ok: true,
+      assets: AP_INVOICE_ASSETS.map((id) => ({
+        id,
+        family: id === "BTC" ? "bitcoin" : id === "USDT_TRC20" ? "tron" : "evm",
+        settlement_address: apTreasuryAddress(env, id)
+      }))
+    });
+  }
+  if (path === "/api/checkout/create" && method === "POST") {
+    const b = await body();
+    const title = typeof b.title === "string" && b.title.trim() ? b.title.trim().slice(0, 160) : "AssetPulse Deposit";
+    const amountUsd = Number(b.amountUsd != null ? b.amountUsd : b.amount_usd);
+    const asset = String(b.asset || "USDT_POLYGON").toUpperCase();
+    if (!Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 1e6) return bad("Invalid invoice amount.", 400);
+    if (!AP_INVOICE_ASSETS.includes(asset)) return bad("Unsupported network/token.", 400);
+    const settlementAddress = apTreasuryAddress(env, asset);
+    if (!settlementAddress || !apValidTreasuryAddress(asset, settlementAddress)) {
+      return bad(`Settlement address for ${asset} is missing or invalid.`, 500);
+    }
+    await ensureInvoiceSchema(env);
+    /* Cent offset among currently pending invoices for the same asset/address/
+       base amount — a convenience, NOT a substitute for per-invoice deposit
+       addresses. Max 99 offsets so the amount stays unambiguous. */
+    const pending = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM checkout_invoices
+        WHERE settlement_address = ? AND asset = ? AND base_amount_usd = ? AND status = 'PENDING'`
+    ).bind(settlementAddress, asset, amountUsd).first().catch(() => null);
+    const offsetCents = ((Number(pending && pending.n) || 0) % 99) * 0.01;
+    const expectedAmountUsd = Number((amountUsd + offsetCents).toFixed(2));
+    const invoiceId = crypto.randomUUID();
+    await env.DB.prepare(
+      `INSERT INTO checkout_invoices
+         (id, title, base_amount_usd, expected_amount_usd, asset, settlement_address, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'PENDING')`
+    ).bind(invoiceId, title, amountUsd, expectedAmountUsd, asset, settlementAddress).run();
+    const row = await env.DB.prepare("SELECT created_at FROM checkout_invoices WHERE id = ?").bind(invoiceId).first().catch(() => null);
+    return json({
+      ok: true,
+      invoiceId,
+      amountUsd: expectedAmountUsd,
+      baseAmountUsd: amountUsd,
+      asset,
+      settlementAddress,
+      createdAt: row && row.created_at || nowISO2(),
+      status: "PENDING"
+    });
+  }
+  if (path.startsWith("/api/invoices/") && method === "GET") {
+    const id = path.slice("/api/invoices/".length).replace(/\/status$/, "").replace(/[^a-zA-Z0-9-]/g, "").slice(0, 64);
+    if (!id) return bad("Invoice id required.", 400);
+    await ensureInvoiceSchema(env);
+    const row = await env.DB.prepare(
+      "SELECT id, status, tx_hash, asset, expected_amount_usd, settlement_address, created_at, paid_at FROM checkout_invoices WHERE id = ?"
+    ).bind(id).first();
+    if (!row) return json({ ok: false, error: "Invoice not found" }, 404);
+    return json({ ok: true, ...row });
+  }
+  if (path === "/api/webhooks/swapper" && method === "POST") {
+    if (!env.SWAPPER_WEBHOOK_SECRET) return json({ ok: false, error: "Webhook secret missing" }, 503);
+    const raw = await request.clone().text();
+    const sig = request.headers.get("x-swapper-signature") || request.headers.get("x-webhook-signature") || "";
+    if (!sig || !(await apHmacMatches(env.SWAPPER_WEBHOOK_SECRET, raw, sig))) {
+      return json({ ok: false, error: "Invalid webhook signature" }, 401);
+    }
+    let event = {};
+    try {
+      event = JSON.parse(raw);
+    } catch (_) {
+      return bad("Malformed webhook body.", 400);
+    }
+    const data = event.data || event;
+    const done = event.status === "COMPLETED" || event.type === "deposit.completed" || data.status === "COMPLETED";
+    if (!done) return json({ ok: true, received: true, ignored: true });
+    const invoiceId = String(data.invoiceId || data.invoice_id || (data.metadata && data.metadata.invoiceId) || "").slice(0, 64);
+    const txHash = String(data.txHash || data.tx_hash || data.transactionHash || "").slice(0, 128);
+    if (!invoiceId || !txHash) return bad("Missing invoiceId or transaction hash.", 400);
+    await ensureInvoiceSchema(env);
+    const res = await env.DB.prepare(
+      `UPDATE checkout_invoices SET status = 'PAID', tx_hash = ?, paid_at = datetime('now'), provider = ?
+        WHERE id = ? AND status = 'PENDING'`
+    ).bind(txHash, String(data.provider || "swapper").slice(0, 40), invoiceId).run();
+    const changed = res && res.meta && (res.meta.changes != null ? res.meta.changes : res.meta.rowCount);
+    return json({ ok: true, received: true, invoiceId, changed: changed != null ? Number(changed) : null });
+  }
+  if (path === "/api/admin/invoices" && method === "GET") {
+    const admin = await requireAdmin(request, env);
+    if (admin.error) return admin.error;
+    await ensureInvoiceSchema(env);
+    const status = String(new URL(request.url).searchParams.get("status") || "").toUpperCase();
+    const allowed = ["PAID", "PENDING", "EXPIRED"];
+    const stmt = allowed.includes(status)
+      ? env.DB.prepare("SELECT * FROM checkout_invoices WHERE status = ? ORDER BY created_at DESC LIMIT 100").bind(status)
+      : env.DB.prepare("SELECT * FROM checkout_invoices ORDER BY created_at DESC LIMIT 100");
+    const { results } = await stmt.all();
+    const summary = await env.DB.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN status = 'PAID' THEN expected_amount_usd ELSE 0 END), 0) AS total_paid_usd,
+              COUNT(CASE WHEN status = 'PAID' THEN 1 END) AS paid_count,
+              COUNT(CASE WHEN status = 'PENDING' THEN 1 END) AS pending_count
+         FROM checkout_invoices`
+    ).first().catch(() => null);
+    return json({ ok: true, invoices: results || [], summary: summary || null });
+  }
+  return null;
+}
 
 async function apPixRoutes(ctx) {
   const { request, env, path, method, body, json, bad } = ctx;

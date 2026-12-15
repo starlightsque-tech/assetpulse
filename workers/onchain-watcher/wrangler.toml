@@ -1,0 +1,20 @@
+# AssetPulse on-chain watcher — matches incoming deposits to open invoices.
+# Treasury addresses below are PUBLIC deposit addresses (never private keys).
+# This Worker is NOT deployed by the Pages pipeline; deploy it deliberately:
+#   cd workers/onchain-watcher && npx wrangler deploy
+name = "assetpulse-onchain-watcher"
+main = "src/index.ts"
+compatibility_date = "2026-12-14"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "assetpulse_database"
+database_id = "08a53751-ccd2-474f-ad81-e13ca059861c"
+
+[vars]
+ADMIN_EVM_ADDRESS = "0xC52848f92e2a778E3099908F3e9c01c2106375E0"
+ADMIN_USDT_TRC20_ADDRESS = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs"
+ADMIN_BTC_ADDRESS = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"

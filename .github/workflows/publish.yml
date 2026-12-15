@@ -53,6 +53,9 @@ jobs:
           node tools/stamp-version.mjs
           cat version.json
           echo "VERSION=$(node -p "require('./version.json').version")" >> "$GITHUB_ENV"
+          # keep the runtime constants on the same stamp as version.json
+          node -e "const fs=require('fs');const v=require('./version.json').version;const p=JSON.parse(fs.readFileSync('package.json'));p.version=v;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\\n');let sw=fs.readFileSync('sw.js','utf8');sw=sw.replace(/const SW_BUILD = '[^']*'/,\"const SW_BUILD = '\"+v+\"'\");fs.writeFileSync('sw.js',sw);"
+          grep -n "SW_BUILD" sw.js | head -2
 
       - name: Apply D1 migrations (guarded, idempotent)
         if: env.CF_TOKEN != ''
@@ -84,6 +87,49 @@ jobs:
             --project-name assetpulse-app \
             --branch main \
             --commit-dirty=true
+
+      - name: Apply treasury env vars to Pages (production + preview)
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          acc = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          tok = os.environ["CLOUDFLARE_API_TOKEN"]
+          base = f"https://api.cloudflare.com/client/v4/accounts/{acc}/pages/projects/assetpulse-app"
+          hdr = {"Authorization": f"Bearer {tok}", "content-type": "application/json"}
+          def call(method, url, data=None):
+              req = urllib.request.Request(url, method=method, headers=hdr,
+                                           data=json.dumps(data).encode() if data else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  return {"success": False, "errors": [{"message": e.read().decode()[:300]}]}
+          project = call("GET", base)
+          if not project.get("success"):
+              print("read failed:", project.get("errors")); raise SystemExit(0)
+          treasury = {
+              "ADMIN_EVM_ADDRESS": "0xC52848f92e2a778E3099908F3e9c01c2106375E0",
+              "ADMIN_USDT_TRC20_ADDRESS": "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs",
+              "ADMIN_BTC_ADDRESS": "bc1qgulrm6namfdzczagdww6mfsps07379297z302f",
+          }
+          for env_name in ("production", "preview"):
+              cfg = (project["result"]["deployment_configs"] or {}).get(env_name) or {}
+              env_vars = dict(cfg.get("env_vars") or {})
+              for k, v in treasury.items():
+                  env_vars[k] = {"value": v, "type": "plain_text"}
+              cfg["env_vars"] = env_vars
+              patch = call("PATCH", base, {"deployment_configs": {env_name: cfg}})
+              if patch.get("success"):
+                  got = patch["result"]["deployment_configs"][env_name]["env_vars"]
+                  print(f"{env_name}: set " + ", ".join(f"{k}={got[k]['value']}" for k in treasury if k in got))
+              else:
+                  print(f"{env_name}: FAILED {patch.get('errors')}")
+          PY
 
       - name: Set Privy Worker secrets (when repository secrets exist)
         if: env.CF_TOKEN != ''
@@ -138,7 +184,7 @@ jobs:
         run: |
           git config user.name "Assetpulse Publisher"
           git config user.email "publisher@assetpulse.app"
-          git add version.json
+          git add version.json package.json sw.js
           if git diff --cached --quiet; then
             echo "version.json unchanged"
           else

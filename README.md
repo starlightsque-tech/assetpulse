@@ -31,6 +31,8 @@ calls need the deployed backend.
 
 ## Reliability
 
+- `MULTI-ASSET.md` — multi-asset checkout (5 EVM + TRC-20 + BTC), treasury
+  addresses, and the Telegram image reports (`/api/pool/chart.png`).
 - `failover-worker/` — D1-overage gateway: snapshot reads, queued writes,
   replay cron. See `failover-worker/README.md`.
 - `assets/resilience.js` — browser half of degraded mode, used by `api()`.

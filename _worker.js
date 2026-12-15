@@ -46,32 +46,32 @@ const ONRAMP_PROVIDERS = [
   {
     id: 'transak', name: 'Transak', tag: 'Recommended',
     desc: 'Cards, Apple/Google Pay and bank transfer in 150+ countries; the amount, asset and payout address are pre-set.',
-    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'sepa', 'pix'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'guardarian', name: 'Guardarian', tag: 'Pre-filled',
     desc: 'Cards, SEPA, PIX. Opens on the exact asset you chose with the amount prefilled.',
-    rails: ['card', 'sepa', 'pix', 'bank_transfer', 'google_pay'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'switchere', name: 'Switchere', tag: 'Cards & bank',
     desc: 'Card and bank checkout; paste the AssetPulse address at payout.',
-    rails: ['card', 'pix', 'bank_transfer'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'ramp', name: 'Ramp Network', tag: 'Bank & Apple Pay',
     desc: 'Cards, Apple Pay and bank transfer; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'bank_transfer'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'moonpay', name: 'MoonPay', tag: 'Global rails',
     desc: 'Cards, Apple/Google Pay, PIX. Pick the matching network, then the address.',
-    rails: ['card', 'apple_pay', 'google_pay', 'pix'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
   {
     id: 'mercuryo', name: 'Mercuryo', tag: 'Fast card',
     desc: 'Visa/Mastercard plus local methods; paste the AssetPulse address.',
-    rails: ['card', 'apple_pay', 'google_pay'],
+    rails: ['card', 'apple_pay', 'google_pay', 'bank_transfer', 'local_bank_transfer', 'sepa', 'pix', 'ach'],
   },
 ];
 

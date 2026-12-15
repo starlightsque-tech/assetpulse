@@ -38,7 +38,9 @@ function payoutCard(p) {
         <h2 class="display text-[13.5px] font-bold">Payout pool · 70% investors / 20% reserve / 10% treasury</h2>
         <p class="mt-0.5 text-[11px] text-muted">Each settled day's net PnL is split three ways (70/20/10); the investor slice divided by active capital gives the day's pool rate, and every running plan earns principal × pool rate × its trade multiplier that day.</p>
       </div>
-      <span class="pill ${capOn ? 'y' : 'g'}">${capOn ? 'daily cap ' + pct(Number(p.cap.pool_max_daily_rate) * 100, 2) : 'daily cap OFF — pool paid in full'}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <a class="pill ${capOn ? 'y' : 'g'}" href="/api/pool/chart.png" target="_blank" rel="noopener" title="Server-rendered daily payout-pool analysis chart (PNG)">${capOn ? 'daily cap ' + pct(Number(p.cap.pool_max_daily_rate) * 100, 2) : 'daily cap OFF — pool paid in full'} · chart PNG</a>
+      </div>
     </div>
 
     <div class="mt-3 grid gap-2 sm:grid-cols-3">
