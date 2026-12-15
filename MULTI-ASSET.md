@@ -48,3 +48,27 @@ Table: `checkout_invoices` (created idempotently by the Worker and by
 * Cron: `*/30 * * * *` runs the live news desk; `0 * * * *` runs the daily
   scheduler (pool hour from settings, default 07:00 UTC) plus a catch-up so a
   missed pool slot still posts once per UTC day.
+
+## Swapper Finance deposit widget (2026-12-15)
+
+`buy-crypto.html` embeds the Swapper deposit widget once per EVM asset, each with
+its real chain id, token contract and the treasury wallet:
+
+| Asset | Chain ID | Token contract | Wallet |
+|---|---|---|---|
+| USDT Polygon | 137 | `0xc2132D05D31c914a87C6611C10748AEb04B58e8F` | `ADMIN_EVM_ADDRESS` |
+| USDT BNB Chain | 56 | `0x55d398326f99059fF775485246999027B3197955` | `ADMIN_EVM_ADDRESS` |
+| USDC Base | 8453 | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` | `ADMIN_EVM_ADDRESS` |
+| USDC Arbitrum | 42161 | `0xaf88d065e77c8cC2239327C5EDb3A432268e5831` | `ADMIN_EVM_ADDRESS` |
+| USDC Ethereum | 1 | `0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48` | `ADMIN_EVM_ADDRESS` |
+
+Tron (TRC-20) and Bitcoin are not EVM: the page shows the treasury address
+fallback for those and says so — no fake iframe. `/api/checkout/swapper` returns
+the same table (integrator id public) for verification and for other pages.
+
+## Payout-pool card image
+
+`/api/pool/card.png` renders the admin panel's payout-pool card server-side from
+the last three `investor_pool_daily` rows (donut per day, rates, 70/20/10 split,
+net/capital/status). The daily Telegram pool post attaches that PNG with the
+pool summary as its caption; `/api/pool/chart.png` remains as the trend chart.

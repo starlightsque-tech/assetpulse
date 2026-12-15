@@ -34,6 +34,57 @@ let lastCyclePing = 0;
  * checkout URL and the page shows the in-app fallback panel when the provider
  * refuses to be framed.
  * ---------------------------------------------------------------------- */
+
+/* ------------------------------------------------------------------------
+ * Swapper Finance deposit widget.
+ *
+ * The integrator id is public. Each EVM asset gets its own chain id, token
+ * contract and the matching AssetPulse treasury wallet; Tron and Bitcoin are
+ * not EVM, so they never get a faked iframe — the page shows the address
+ * fallback for those two instead.
+ * ---------------------------------------------------------------------- */
+const SWAPPER_INTEGRATOR_ID = '5408498e9515abee661e';
+const SWAPPER_WIDGETS = [
+  { asset: 'USDT_POLYGON', label: 'Polygon · USDT', chain: 'Polygon', chainId: 137, token: '0xc2132D05D31c914a87C6611C10748AEb04B58e8F', decimals: 6, walletEnv: 'ADMIN_EVM_ADDRESS' },
+  { asset: 'USDT_BSC', label: 'BNB Chain · USDT', chain: 'BNB Chain', chainId: 56, token: '0x55d398326f99059fF775485246999027B3197955', decimals: 18, walletEnv: 'ADMIN_EVM_ADDRESS' },
+  { asset: 'USDC_BASE', label: 'Base · USDC', chain: 'Base', chainId: 8453, token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', decimals: 6, walletEnv: 'ADMIN_EVM_ADDRESS' },
+  { asset: 'USDC_ARBITRUM', label: 'Arbitrum · USDC', chain: 'Arbitrum', chainId: 42161, token: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', decimals: 6, walletEnv: 'ADMIN_EVM_ADDRESS' },
+  { asset: 'USDC_ETH', label: 'Ethereum · USDC', chain: 'Ethereum', chainId: 1, token: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', decimals: 6, walletEnv: 'ADMIN_EVM_ADDRESS' },
+];
+const SWAPPER_FALLBACK = {
+  ADMIN_EVM_ADDRESS: '0xC52848f92e2a778E3099908F3e9c01c2106375E0',
+  ADMIN_USDT_TRC20_ADDRESS: 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs',
+  ADMIN_BTC_ADDRESS: 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f',
+};
+function swapperWallet(env, key) {
+  return String((env && env[key]) || SWAPPER_FALLBACK[key] || '').trim();
+}
+function swapperUrl(chainId, token, wallet) {
+  return 'https://deposit.swapper.finance/?integratorId=' + SWAPPER_INTEGRATOR_ID +
+    '&dstChainId=' + encodeURIComponent(chainId) +
+    '&dstTokenAddr=' + encodeURIComponent(token) +
+    '&depositWalletAddress=' + encodeURIComponent(wallet);
+}
+function swapperConfig(env) {
+  const evmWallet = swapperWallet(env, 'ADMIN_EVM_ADDRESS');
+  const tronWallet = swapperWallet(env, 'ADMIN_USDT_TRC20_ADDRESS');
+  const btcWallet = swapperWallet(env, 'ADMIN_BTC_ADDRESS');
+  const assets = SWAPPER_WIDGETS.map((w) => ({
+    asset: w.asset,
+    label: w.label,
+    chain: w.chain,
+    chain_id: w.chainId,
+    token: w.token,
+    decimals: w.decimals,
+    wallet: evmWallet,
+    evm: true,
+    url: swapperUrl(w.chainId, w.token, evmWallet),
+  }));
+  assets.push({ asset: 'USDT_TRC20', label: 'Tron · USDT', chain: 'TRON', chain_id: null, token: null, decimals: 6, wallet: tronWallet, evm: false, url: null });
+  assets.push({ asset: 'BTC', label: 'Bitcoin', chain: 'Bitcoin', chain_id: null, token: null, decimals: 8, wallet: btcWallet, evm: false, url: null });
+  return { ok: true, integrator_id: SWAPPER_INTEGRATOR_ID, assets };
+}
+
 const ONRAMP_ASSETS = {
   USDT: { ticker: 'USDT', network: 'TRON', ramp: 'TRON_USDT', moonpay: 'usdt_trx' },
   BTC: { ticker: 'BTC', network: 'BTC', ramp: 'BTC', moonpay: 'btc' },
@@ -1377,6 +1428,11 @@ export default {
     const avatarList = AVATAR_LISTS[url.pathname];
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
+    }
+    if (url.pathname === '/api/checkout/swapper' && request.method === 'GET') {
+      return new Response(JSON.stringify(swapperConfig(env)), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+      });
     }
     if (url.pathname === '/api/pix/fund-context' && request.method === 'GET') {
       return fundContext(request, env, url);

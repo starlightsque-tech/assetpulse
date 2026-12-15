@@ -16887,7 +16887,7 @@ async function buildPoolPost(env, params = {}) {
     ``,
     `\u2139\uFE0F Returns are recorded every day and credited to your balance when a plan matures, together with its capital.`
   );
-  return { ok: true, kind: "pool", day, image: { type: "pool-chart", day }, text: clip(lines.join("\n") + await footer(env, cfg)) };
+  return { ok: true, kind: "pool", day, image: { type: "pool-card", day }, text: clip(lines.join("\n") + await footer(env, cfg)) };
 }
 __name(buildPoolPost, "buildPoolPost");
 async function newsBatch(env, { refresh = false } = {}) {
@@ -17602,7 +17602,7 @@ var AP_FONT = {
   '(': [2,4,8,8,8,4,2], ')': [8,4,2,2,2,4,8], '#': [10,10,31,10,31,10,10],
   '!': [4,4,4,4,4,0,4], '?': [14,17,1,2,4,0,4], '&': [12,18,20,8,21,18,13],
   '*': [0,4,21,14,21,4,0], '=': [0,0,31,0,31,0,0], "'": [4,4,8,0,0,0,0],
-  '\u00B7': [0,0,0,12,12,0,0], '_': [0,0,0,0,0,0,31], '"': [10,10,10,0,0,0,0]
+  '\u00B7': [0,0,0,12,12,0,0], '_': [0,0,0,0,0,0,31], '"': [10,10,10,0,0,0,0], ';': [0,12,4,8,0,0,0], '<': [2,4,8,16,8,4,2], '>': [8,4,2,1,2,4,8]
 };
 function apCanvas(w, h, bg) {
   const px = new Uint8Array(w * h * 4);
@@ -17632,7 +17632,7 @@ function apCanvas(w, h, bg) {
         .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
         .replace(/[\u201C\u201D\u201E]/g, '"')
         .replace(/[\u2013\u2014]/g, '-')
-        .toUpperCase();
+        .replace(/\u00D7/g, 'x');
       for (const ch of s) {
         const g = AP_FONT[ch] || AP_FONT['?'];
         for (let row = 0; row < 7; row++) {
@@ -17812,6 +17812,163 @@ async function apNewsImageBytes(link) {
 }
 /* @poolchart-end */
 
+/* @payoutcard-begin — server-side payout-pool card renderer (pure JS PNG) */
+var AP_PC_FONT_LOWER = {
+  'a': [0,0,14,1,15,17,15], 'b': [16,16,22,25,17,17,30], 'c': [0,0,14,16,16,17,14],
+  'd': [1,1,13,19,17,17,15], 'e': [0,0,14,17,31,16,14], 'f': [6,9,8,28,8,8,8],
+  'g': [0,15,17,17,15,1,14], 'h': [16,16,22,25,17,17,17], 'i': [4,0,12,4,4,4,14],
+  'j': [2,0,6,2,2,18,12], 'k': [16,16,18,20,24,20,18], 'l': [12,4,4,4,4,4,14],
+  'm': [0,0,26,21,21,21,21], 'n': [0,0,22,25,17,17,17], 'o': [0,0,14,17,17,17,14],
+  'p': [0,0,30,17,30,16,16], 'q': [0,0,15,17,15,1,1], 'r': [0,0,22,25,16,16,16],
+  's': [0,0,15,16,14,1,30], 't': [8,8,28,8,8,9,6], 'u': [0,0,17,17,17,19,13],
+  'v': [0,0,17,17,17,10,4], 'w': [0,0,17,21,21,21,10], 'x': [0,0,17,10,4,10,17],
+  'y': [0,0,17,17,15,1,14], 'z': [0,0,31,2,4,8,31]
+};
+Object.assign(AP_FONT, AP_PC_FONT_LOWER);
+function apRounded(c2, x, y, w, h, r, col) {
+  r = Math.max(0, Math.min(r, Math.min(w, h) / 2));
+  c2.rect(x + r, y, w - 2 * r, h, col);
+  c2.rect(x, y + r, w, h - 2 * r, col);
+  for (let yy = 0; yy <= r; yy++) {
+    for (let xx = 0; xx <= r; xx++) {
+      if (xx * xx + yy * yy <= r * r) {
+        c2.set(x + r - xx, y + r - yy, col);
+        c2.set(x + w - 1 - r + xx, y + r - yy, col);
+        c2.set(x + r - xx, y + h - 1 - r + yy, col);
+        c2.set(x + w - 1 - r + xx, y + h - 1 - r + yy, col);
+      }
+    }
+  }
+  return c2;
+}
+function apTextBold(c2, x, y, str, scale, col, spacing) {
+  const end = c2.text(x, y, str, scale, col, spacing);
+  c2.text(x + Math.max(1, Math.round(scale / 2)), y, str, scale, col, spacing);
+  return end;
+}
+/* donut: 70% blue / 20% green / 10% amber with a white hub */
+function apDonut(c2, cx, cy, rOut, rIn, parts) {
+  const segs = [];
+  let acc = -Math.PI / 2;
+  for (const p of parts) {
+    const sweep = Math.max(0, Number(p.value) || 0) / (parts.reduce((a, q) => a + (Number(q.value) || 0), 0) || 1) * Math.PI * 2;
+    segs.push({ from: acc, to: acc + sweep, col: p.col });
+    acc += sweep;
+  }
+  const R = rOut + 1;
+  for (let y = Math.floor(cy - R); y <= Math.ceil(cy + R); y++) {
+    for (let x = Math.floor(cx - R); x <= Math.ceil(cx + R); x++) {
+      const dx = x - cx, dy = y - cy;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d > rOut + 1) continue;
+      let a = Math.atan2(dy, dx);
+      if (a < -Math.PI / 2) a += Math.PI * 2;
+      let col = null;
+      if (d <= rIn) col = [255, 255, 255];
+      else {
+        for (const s2 of segs) {
+          if (a >= s2.from && a < s2.to) { col = s2.col; break; }
+        }
+        if (!col) col = segs.length ? segs[segs.length - 1].col : [255, 255, 255];
+      }
+      /* antialias the two radial edges */
+      let cov = 1;
+      if (d > rOut) cov = Math.max(0, rOut + 1 - d);
+      if (d < rIn + 1 && d > rIn - 1) cov = Math.min(cov, Math.abs(d - rIn) < 1 ? Math.abs(d - rIn) : 1);
+      if (cov <= 0) continue;
+      const i = (Math.round(y) * c2.w + Math.round(x)) * 4;
+      const bg = [c2.px[i], c2.px[i + 1], c2.px[i + 2]];
+      c2.px[i] = Math.round(col[0] * cov + bg[0] * (1 - cov));
+      c2.px[i + 1] = Math.round(col[1] * cov + bg[1] * (1 - cov));
+      c2.px[i + 2] = Math.round(col[2] * cov + bg[2] * (1 - cov));
+      c2.px[i + 3] = 255;
+    }
+  }
+}
+function apWrap(c2, text, scale, maxW) {
+  const words = String(text || '').replace(/\s+/g, ' ').trim().split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const next = line ? line + ' ' + w : w;
+    if (c2.textWidth(next, scale) > maxW) {
+      if (line) lines.push(line);
+      line = w;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function apCardMoney(v) {
+  const n = Number(v) || 0;
+  const s2 = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (n < 0 ? '-$' : '$') + s2;
+}
+function apPayoutCardPng({ days, capOn, capRate, signature }) {
+  const W = 1000;
+  const BG = [11, 18, 32], PANEL = [15, 23, 42], ROW = [13, 21, 36], LINE = [35, 48, 65];
+  const TEXT = [241, 245, 249], MUTED = [148, 163, 184], BLUE = [59, 130, 246], GREEN = [34, 197, 94], AMBER = [200, 162, 74];
+  const title = 'Payout pool · 70% investors / 20% reserve / 10% treasury';
+  const explainer = "Each settled day's net PnL is split three ways (70/20/10); the investor slice divided by active capital gives the day's pool rate, and every running plan earns principal × pool rate × its trade multiplier that day.";
+  const probe = apCanvas(10, 10, BG);
+  const titleLines = apWrap(probe, title, 4, W - 138);
+  const explLines = apWrap(probe, explainer, 3, W - 128);
+  const rows = (days || []).slice(0, 3);
+  const rowH = 276;
+  const headerH = 62 + titleLines.length * 46 + 8 + explLines.length * 34 + 22 + 58;
+  const H = Math.max(700, headerH + rows.length * (rowH + 26) + (rows.length ? 0 : 160) + 96);
+  const c = apCanvas(W, H, BG);
+  apRounded(c, 20, 16, W - 40, H - 32, 26, LINE);
+  apRounded(c, 22, 18, W - 44, H - 36, 24, PANEL);
+  const x = 64, innerW = W - 128;
+  let y = 62;
+  for (const l of titleLines) { apTextBold(c, x, y, l, 4, TEXT); y += 46; }
+  y += 8;
+  for (const l of explLines) { c.text(x, y, l, 3, MUTED); y += 34; }
+  y += 22;
+  const capLine = capOn && capRate > 0
+    ? 'daily cap ' + (capRate * 100).toFixed(2) + '% — pool paid in full'
+    : 'daily cap OFF — pool paid in full';
+  c.text(x, y, capLine, 4, TEXT);
+  y += 58;
+
+  for (const d of rows) {
+    apRounded(c, x, y, innerW, rowH, 18, LINE);
+    apRounded(c, x + 1, y + 1, innerW - 2, rowH - 2, 17, ROW);
+    const cx = x + 106, cy = y + 118;
+    apDonut(c, cx, cy, 64, 40, [
+      { value: Number(d.investor_pool) || 0, col: BLUE },
+      { value: Number(d.reserve) || 0, col: GREEN },
+      { value: Number(d.treasury) || 0, col: AMBER }
+    ]);
+    const tx = x + 204;
+    c.text(tx, y + 44, String(d.day || '').slice(0, 10), 3, TEXT);
+    apTextBold(c, tx, y + 80, apCardMoney(d.investor_pool), 4, TEXT);
+    c.text(tx, y + 126, 'investor pool · rate ' + ((Number(d.pool_rate) || 0) * 100).toFixed(3) + '%', 3, MUTED);
+
+    const cols = [
+      { x: x + 26, label: '70%', amt: d.investor_pool, col: BLUE },
+      { x: x + 316, label: '20%', amt: d.reserve, col: GREEN },
+      { x: x + 606, label: '10%', amt: d.treasury, col: AMBER }
+    ];
+    for (const col of cols) {
+      const end = apTextBold(c, col.x, y + 190, col.label, 3, col.col);
+      c.text(end + 12, y + 190, apCardMoney(col.amt), 3, TEXT);
+    }
+    const status = Number(d.distributed) === 1 ? 'distributed' : 'awaiting distribution';
+    c.text(x + 26, y + 232, 'net ' + apCardMoney(d.net_pnl) + ' · capital ' + apCardMoney(d.active_capital) + ' · ' + status, 2, MUTED);
+    y += rowH + 26;
+  }
+  if (!rows.length) {
+    c.text(x + 26, y + 60, 'No settled pool day yet — the first card appears after the next settlement.', 3, MUTED);
+    y += 160;
+  }
+  c.text(x, H - 62, signature || 'ASSETPULSE · PAYOUT POOL SETTLED DAILY · ASSETPULSE-APP.PAGES.DEV', 2, [88, 104, 128]);
+  return apPngEncode(W, H, c.px);
+}
+/* @payoutcard-end */
+
+
 /* --------------------------------------------------- Telegram image posts */
 function apPlainText(html) {
   return String(html || '')
@@ -17859,6 +18016,26 @@ async function tgSendPhoto(env, cfg, { bytes, mime, filename, caption, silent })
   }
 }
 /* The chart the daily pool post attaches — same settlement row the Invest page reads. */
+async function apPayoutCardFor(env) {
+  let days = [];
+  try {
+    const r = await env.DB.prepare(
+      `SELECT day, investor_pool, reserve, treasury, net_pnl, active_capital, pool_rate, distributed
+         FROM investor_pool_daily ORDER BY day DESC LIMIT 3`
+    ).all();
+    days = r.results || [];
+  } catch (_) {
+    days = [];
+  }
+  let cap = 0;
+  try {
+    cap = num2(await tgSetting(env, "pool_max_daily_rate", "0")) || 0;
+  } catch (_) {
+    cap = 0;
+  }
+  return apPayoutCardPng({ days, capOn: cap > 0, capRate: cap });
+}
+
 async function apPoolChartFor(env, day) {
   const pool = await poolRow(env, day);
   if (!pool) return null;
@@ -17936,7 +18113,10 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
   let photo = null;
   if (built && built.image) {
     try {
-      if (built.image.type === "pool-chart") {
+      if (built.image.type === "pool-card") {
+        const png = await apPayoutCardFor(env);
+        if (png) photo = { bytes: png, mime: "image/png", filename: `assetpulse-payout-pool-${built.image.day || today2()}.png` };
+      } else if (built.image.type === "pool-chart") {
         const png = await apPoolChartFor(env, built.image.day);
         if (png) photo = { bytes: png, mime: "image/png", filename: `assetpulse-investor-pool-${built.image.day || today2()}.png` };
       } else if (built.image.type === "news") {
@@ -23672,6 +23852,18 @@ async function api(request, env, url) {
   /* The daily payout-pool analysis chart as a real PNG, rendered server-side
      from the investor_pool_daily settlement rows (the same numbers the Invest
      page and the Telegram report use). Public: the pool result is published. */
+  if (path === "/api/pool/card.png" && method === "GET") {
+    const png = await apPayoutCardFor(env).catch(() => null);
+    if (!png) return json3({ ok: false, error: "No settled investor-pool day yet." }, 404);
+    return new Response(png, {
+      headers: {
+        "content-type": "image/png",
+        "cache-control": "public, max-age=300",
+        "content-length": String(png.length),
+        "x-content-type-options": "nosniff"
+      }
+    });
+  }
   if (path === "/api/pool/chart.png" && method === "GET") {
     const want = String(url.searchParams.get("day") || "").slice(0, 10);
     const png = await apPoolChartFor(env, want || null).catch(() => null);

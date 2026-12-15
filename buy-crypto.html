@@ -211,6 +211,44 @@
       <div id="proceedMsg"></div>
     </section>
 
+    <section class="card" id="swapperCard">
+      <h2>Pay with Swapper Finance</h2>
+      <p>Deposit USDT or USDC straight to the AssetPulse treasury on Ethereum, BNB Chain, Polygon, Base or Arbitrum. Pick the network — the widget is locked to the correct token and treasury wallet, so what you send arrives here, then paste the transaction ID below to credit your account.</p>
+      <label style="margin-top:12px">Network you are paying on</label>
+      <div class="sw-nets" id="swNets" role="tablist" aria-label="Swapper deposit network">
+        <button type="button" class="sw-net on" role="tab" aria-selected="true" data-sw="USDT_POLYGON">Polygon · USDT</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="USDT_BSC">BNB Chain · USDT</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="USDC_BASE">Base · USDC</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="USDC_ARBITRUM">Arbitrum · USDC</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="USDC_ETH">Ethereum · USDC</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="USDT_TRC20">Tron · USDT</button>
+        <button type="button" class="sw-net" role="tab" aria-selected="false" data-sw="BTC">Bitcoin</button>
+      </div>
+      <div class="sw-stage" id="swStage">
+        <template class="sw-tpl" data-asset="USDT_POLYGON">
+          <iframe src="https://deposit.swapper.finance/?integratorId=5408498e9515abee661e&amp;dstChainId=137&amp;dstTokenAddr=0xc2132D05D31c914a87C6611C10748AEb04B58e8F&amp;depositWalletAddress=0xC52848f92e2a778E3099908F3e9c01c2106375E0" title="Swapper Finance deposit — USDT on Polygon" width="450" height="560" allow="camera; clipboard-write" style="border: 0" loading="lazy"></iframe>
+        </template>
+        <template class="sw-tpl" data-asset="USDT_BSC">
+          <iframe src="https://deposit.swapper.finance/?integratorId=5408498e9515abee661e&amp;dstChainId=56&amp;dstTokenAddr=0x55d398326f99059fF775485246999027B3197955&amp;depositWalletAddress=0xC52848f92e2a778E3099908F3e9c01c2106375E0" title="Swapper Finance deposit — USDT on BNB Chain" width="450" height="560" allow="camera; clipboard-write" style="border: 0" loading="lazy"></iframe>
+        </template>
+        <template class="sw-tpl" data-asset="USDC_BASE">
+          <iframe src="https://deposit.swapper.finance/?integratorId=5408498e9515abee661e&amp;dstChainId=8453&amp;dstTokenAddr=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913&amp;depositWalletAddress=0xC52848f92e2a778E3099908F3e9c01c2106375E0" title="Swapper Finance deposit — USDC on Base" width="450" height="560" allow="camera; clipboard-write" style="border: 0" loading="lazy"></iframe>
+        </template>
+        <template class="sw-tpl" data-asset="USDC_ARBITRUM">
+          <iframe src="https://deposit.swapper.finance/?integratorId=5408498e9515abee661e&amp;dstChainId=42161&amp;dstTokenAddr=0xaf88d065e77c8cC2239327C5EDb3A432268e5831&amp;depositWalletAddress=0xC52848f92e2a778E3099908F3e9c01c2106375E0" title="Swapper Finance deposit — USDC on Arbitrum" width="450" height="560" allow="camera; clipboard-write" style="border: 0" loading="lazy"></iframe>
+        </template>
+        <template class="sw-tpl" data-asset="USDC_ETH">
+          <iframe src="https://deposit.swapper.finance/?integratorId=5408498e9515abee661e&amp;dstChainId=1&amp;dstTokenAddr=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48&amp;depositWalletAddress=0xC52848f92e2a778E3099908F3e9c01c2106375E0" title="Swapper Finance deposit — USDC on Ethereum" width="450" height="560" allow="camera; clipboard-write" style="border: 0" loading="lazy"></iframe>
+        </template>
+        <div class="sw-fallback hide" id="swFallback">
+          <p class="fine" id="swFallbackNote">Tron and Bitcoin are not EVM chains, so the Swapper deposit widget cannot be used for them. Send to the AssetPulse address below instead.</p>
+          <div class="addr"><span id="swFallbackLabel">USDT · TRC-20</span><code id="swFallbackAddr">TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs</code><button class="copy" type="button" id="swFallbackCopy">Copy</button></div>
+        </div>
+      </div>
+      <p class="fine" id="swNote" style="margin-top:10px">Swapper Finance is a third-party deposit widget. The treasury wallet and token contract are locked into the link; card and bank details never touch AssetPulse.</p>
+      <p class="fine">Widget events (<code>@swapper-finance/deposit-sdk</code>) are not wired into this static page; paste the transaction ID below after paying so the on-chain verifier can credit the deposit.</p>
+    </section>
+
     <section class="card hide" id="verifyCard">
       <h2>Already paid? Verify the transaction</h2>
       <p id="verifyHelp">Paste the transaction ID the provider gave you. We check it on-chain and queue it for admin approval — nothing is credited automatically.</p>
@@ -233,6 +271,67 @@
 </main>
 
 <div id="modalHost"></div>
+<script>
+/* Swapper Finance deposit widget — one embed per EVM network, address fallback for Tron/BTC. */
+(function () {
+  const nets = document.getElementById('swNets');
+  const stage = document.getElementById('swStage');
+  const fallback = document.getElementById('swFallback');
+  if (!nets || !stage || !fallback) return;
+  const templates = {};
+  stage.querySelectorAll('template.sw-tpl').forEach((t) => { templates[t.dataset.asset] = t; });
+  let cfg = null;
+  const fallbackAddr = document.getElementById('swFallbackAddr');
+  const fallbackLabel = document.getElementById('swFallbackLabel');
+  const note = document.getElementById('swNote');
+  let current = 'USDT_POLYGON';
+
+  fetch('/api/checkout/swapper', { headers: { accept: 'application/json' } })
+    .then((r) => r.json())
+    .then((j) => { cfg = j; })
+    .catch(() => { cfg = null; });
+
+  function assetCfg(id) {
+    return cfg && Array.isArray(cfg.assets) ? cfg.assets.find((a) => a.asset === id) : null;
+  }
+  function render(id) {
+    current = id;
+    nets.querySelectorAll('[data-sw]').forEach((b) => {
+      const on = b.dataset.sw === id;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const tpl = templates[id];
+    stage.querySelectorAll('iframe').forEach((f) => f.closest('.sw-live')?.remove());
+    if (tpl) {
+      fallback.classList.add('hide');
+      const wrap = document.createElement('div');
+      wrap.className = 'sw-live';
+      wrap.appendChild(tpl.content.cloneNode(true));
+      stage.appendChild(wrap);
+      note.textContent = 'Swapper Finance is a third-party deposit widget. The ' + id.replace('_', ' ') + ' token contract and the AssetPulse treasury wallet are locked into the link; card and bank details never touch AssetPulse.';
+      return;
+    }
+    const a = assetCfg(id);
+    fallback.classList.remove('hide');
+    fallbackLabel.textContent = id === 'BTC' ? 'BTC · Bitcoin on-chain' : 'USDT · TRC-20';
+    fallbackAddr.textContent = (a && a.wallet) || (id === 'BTC' ? 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f' : 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs');
+    note.textContent = 'Tron and Bitcoin are not EVM networks, so the Swapper deposit widget does not support them. Send to the AssetPulse address shown instead — the same treasury address the rest of this page uses.';
+  }
+  nets.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sw]');
+    if (!b) return;
+    render(b.dataset.sw);
+  });
+  document.getElementById('swFallbackCopy')?.addEventListener('click', () => {
+    navigator.clipboard?.writeText(fallbackAddr.textContent || '').then(() => {
+      const btn = document.getElementById('swFallbackCopy');
+      if (btn) { const t = btn.textContent; btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = t; }, 1400); }
+    });
+  });
+  render(current);
+})();
+</script>
 
 <script>
 (function () {
