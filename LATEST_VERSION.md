@@ -7,7 +7,11 @@
 | Field | Value |
 |---|---|
 | Version | `2026.12.15-0140` |
-| Published at | `2026-12-15 01:41 UTC` |
+<<<<<<< HEAD
+| Published at | `2026-12-15 01:40 UTC` |
+=======
+| Published at | `2026-12-15 01:40 UTC` |
+>>>>>>> 27038cf (Record published version 2026.12.15-0140 (Swapper widget + payout card) [skip ci])
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
 | Build commit | `main` after “Recover live build 2026.12.14-1749” (Privy purged, single Fund account card, /buy-crypto in-app provider popups with frame_url + prefill) |
@@ -15,11 +19,35 @@
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.14-2020` |
-| Worker (API) | `app` — content-only re-PUT 2026-12-14 19:24 UTC (Transak + fund-context); **40 bindings UNCHANGED**, 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); secrets `ADMIN_TRON_WALLET`=`TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`, `ADMIN_BTC_WALLET`=`bc1qgulrm6namfdzczagdww6mfsps07379297z302f`, `TRONGRID_API_KEY` set |
-| Deposit assets | exactly two: BTC (on-chain, blockstream.info) and USDT (TRC-20, TronGrid); six on-ramp providers, Transak by default |
+| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.15-0140` |
+| Worker (API) | `app` — content-only upload with this build; 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); new routes `/api/checkout/swapper`, `/api/checkout/create`, `/api/invoices/:id/status`, `/api/webhooks/swapper`, `/api/pool/card.png`, `/api/pool/chart.png` |
+| Deposit assets | seven: USDT on Polygon, USDT on BNB Chain, USDC on Base, USDC on Arbitrum, USDC on Ethereum (Swapper widget), plus USDT TRC-20 and BTC (address fallback); six on-ramp providers, Transak by default |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.15-0140
+
+- **Swapper Finance deposit widget** on `/buy-crypto`: one embed per EVM asset,
+  each with the real chain id, token contract and the AssetPulse treasury wallet
+  (`integratorId=5408498e9515abee661e`, `deposit.swapper.finance`). Selectable
+  per network: USDT Polygon (137), USDT BNB Chain (56), USDC Base (8453),
+  USDC Arbitrum (42161), USDC Ethereum (1). Tron and Bitcoin are not EVM — they
+  show the treasury-address fallback and the page says why.
+- **`/api/checkout/swapper`** returns the same table (public integrator id, token
+  contracts, wallet per asset) for verification.
+- **Payout-pool card PNG** (`/api/pool/card.png`) replaces the trend chart in the
+  daily Telegram post: server-rendered 1000px card with the admin-panel title,
+  explainer, "daily cap OFF — pool paid in full", and one row per settled day
+  (70/20/10 donut, date, investor pool, rate, split amounts in blue/green/amber,
+  net · capital · distribution status) built from `investor_pool_daily`.
+- **Telegram**: the pool post uploads that PNG as a photo with the pool summary
+  caption; the live crypto news post attaches the article image or a generated
+  news card. Crons unchanged (`*/30` news desk, hourly pool scheduler).
+- **Checkout**: multi-asset invoice API (create/status/signed webhook/admin list)
+  and treasury vars `ADMIN_EVM_ADDRESS`, `ADMIN_USDT_TRC20_ADDRESS`,
+  `ADMIN_BTC_ADDRESS` in Pages production + preview.
+- Version constants aligned: `version.json`, `package.json`, `sw.js` all carry
+  `2026.12.15-0140`.
 
 ## What changed in 2026.12.14-2020
 
