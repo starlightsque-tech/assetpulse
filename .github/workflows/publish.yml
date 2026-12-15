@@ -117,18 +117,24 @@ jobs:
               "ADMIN_USDT_TRC20_ADDRESS": "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs",
               "ADMIN_BTC_ADDRESS": "bc1qgulrm6namfdzczagdww6mfsps07379297z302f",
           }
+          # production and preview must be updated in ONE call and share fail_open
+          body = {"deployment_configs": {}}
           for env_name in ("production", "preview"):
-              cfg = (project["result"]["deployment_configs"] or {}).get(env_name) or {}
+              cfg = dict((project["result"]["deployment_configs"] or {}).get(env_name) or {})
               env_vars = dict(cfg.get("env_vars") or {})
               for k, v in treasury.items():
                   env_vars[k] = {"value": v, "type": "plain_text"}
               cfg["env_vars"] = env_vars
-              patch = call("PATCH", base, {"deployment_configs": {env_name: cfg}})
-              if patch.get("success"):
+              if "fail_open" in cfg and cfg["fail_open"] is None:
+                  cfg.pop("fail_open")
+              body["deployment_configs"][env_name] = cfg
+          patch = call("PATCH", base, body)
+          if patch.get("success"):
+              for env_name in ("production", "preview"):
                   got = patch["result"]["deployment_configs"][env_name]["env_vars"]
                   print(f"{env_name}: set " + ", ".join(f"{k}={got[k]['value']}" for k in treasury if k in got))
-              else:
-                  print(f"{env_name}: FAILED {patch.get('errors')}")
+          else:
+              print("FAILED", patch.get("errors"))
           PY
 
       - name: Set Privy Worker secrets (when repository secrets exist)
