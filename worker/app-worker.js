@@ -17641,6 +17641,12 @@ function apCanvas(w, h, bg) {
             if ((bits >> (4 - colIx)) & 1) c.rect(cx + colIx * scale, y + row * scale, scale, scale, col);
           }
         }
+        /* give p/g/q/y/j a real descender so they do not read as a/r/o */
+        if (ch === 'p' || ch === 'g' || ch === 'y' || ch === 'q' || ch === 'j') {
+          const dc = ch === 'q' ? 4 : 0;
+          c.rect(cx + dc * scale, y + 7 * scale, scale, scale, col);
+          c.rect(cx + dc * scale, y + 8 * scale, scale, scale, col);
+        }
         cx += (5 + sp) * scale;
       }
       return cx;
