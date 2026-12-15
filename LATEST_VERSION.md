@@ -6,24 +6,68 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.15-0140` |
-<<<<<<< HEAD
-| Published at | `2026-12-15 01:40 UTC` |
-=======
-| Published at | `2026-12-15 01:40 UTC` |
->>>>>>> 27038cf (Record published version 2026.12.15-0140 (Swapper widget + payout card) [skip ci])
+| Version | `2026.12.15-0227` |
+| Built at | `2026-12-15 02:27 UTC` (deploy pending — the sandbox Cloudflare token was rejected; see the build note) |
 | Live URL | https://assetpulse-app.pages.dev |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `main` after “Recover live build 2026.12.14-1749” (Privy purged, single Fund account card, /buy-crypto in-app provider popups with frame_url + prefill) |
+| Build commit | `main` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| Pages deployment | production alias assetpulse-app.pages.dev; `/version.json` stamp `2026.12.15-0140` |
-| Worker (API) | `app` — content-only upload with this build; 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); new routes `/api/checkout/swapper`, `/api/checkout/create`, `/api/invoices/:id/status`, `/api/webhooks/swapper`, `/api/pool/card.png`, `/api/pool/chart.png` |
-| Deposit assets | seven: USDT on Polygon, USDT on BNB Chain, USDC on Base, USDC on Arbitrum, USDC on Ethereum (Swapper widget), plus USDT TRC-20 and BTC (address fallback); six on-ramp providers, Transak by default |
+| Pages deployment | production alias assetpulse-app.pages.dev; this build's `/version.json` stamp `2026.12.15-0227` goes live on the next successful `tools/publish.sh` run |
+| Worker (API) | `app` — content-only upload with this build; 4 crons intact (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`); routes `/api/checkout/swapper`, `/api/deposits/pix/*`, `/api/invoices/:id/status`, `/api/webhooks/swapper`, `/api/pool/card.png`, `/api/pool/chart.png` |
+| Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+> **Build note:** this revision is committed to `main` in the working clone but was
+> not deployed or pushed: the sandbox `CLOUDFLARE` and `GITHUB` variables both held
+> the same Cloudflare-style token (`cfk_…`), which Cloudflare rejected with
+> `Authentication error [code: 10000]` and GitHub rejected with `Bad credentials`.
+> Run `tools/publish.sh` with a valid Pages token, then push and move the tag.
+
+## What changed in 2026.12.15-0227
+
+- **One funding card on `/buy-crypto`.** The legacy “Fund your account” card is
+  gone: no asset picker, no amount/currency block, no copy-the-treasury-address
+  block, no provider list and no “paste the transaction ID” step. `state.providers`,
+  the provider fallback table (transak/guardarian/switchere/ramp/moonpay/mercuryo),
+  the provider renderer and the provider noscript line were deleted with it.
+- **The embedded Swapper Finance widget is the only on-chain path.** Five
+  `<iframe>` embeds on `deposit.swapper.finance`, each locked to the real chain
+  id, token contract and the EVM treasury
+  `0xC52848f92e2a778E3099908F3e9c01c2106375E0` (`integratorId=5408498e9515abee661e`):
+  USDT Polygon (137), USDT BNB Chain (56), USDC Base (8453), USDC Arbitrum
+  (42161), USDC Ethereum (1). The USDT TRC-20 and BTC tabs, their panels and the
+  non-EVM “send to this address instead” fallback are removed.
+- **Pix is a tab in the same card.** It creates a BRL deposit through the
+  existing `/api/deposits/pix/create`, shows the amount in BRL, the QR /
+  copy-paste code when the checkout returns one, the checkout button, and polls
+  `/api/deposits/pix/mine` with a bounded 15 × 5 s loop, an explicit “still
+  waiting” message and manual re-check. `/pix-deposit.html` is unchanged.
+- **Tier colour on the fund page.** `/buy-crypto` loads `assets/app-theme.css`
+  and `assets/tier.js`, reads `/api/me` and calls `applyTierTheme()` +
+  `tierPill()`; the Free palette is applied while loading and if the call fails.
+  No new colours were invented — all surfaces read the shared `--t-*` tokens.
+- **No hangs.** Every fetch has an AbortController timeout, every failure renders
+  a specific message with a Retry control, the iframe has an explicit height, a
+  15 s load watchdog and a retry / open-in-new-tab fallback, and an
+  `unhandledrejection` listener surfaces anything that escapes.
+- **Telegram posts are fail-safe.** Captions are truncated to 1024 and messages
+  to 4096 with HTML sent only when every tag/entity parses; `sendPhoto` failures
+  (bad upload, refused URL, unsupported bytes) fall back to `sendMessage` so the
+  post still goes out; the real Telegram `description` is logged and stored in
+  `tg_posts.error` instead of a generic failure. `TELEGRAM_BOT` token lookup also
+  accepts a `bot`-prefixed or quoted value.
+- **Old-build surfaces.** `assets/account.js` no longer advertises the provider
+  list (it points at Swapper Finance + Pix) and no longer offers a BTC on-chain
+  deposit; no HTML or client module mentions Transak or MoonPay. `old-version.html`
+  is untouched (it is the domain-move notice, not a funding path) and is only
+  reachable from the admin toggle.
+- **Version stamping.** `tools/stamp-version.mjs` now writes the same version to
+  `version.json`, `package.json` and `sw.js` (`SW_BUILD`); this build is
+  `2026.12.15-0227` in all three. `account.js` cache key bumped 118 → 119.
 
 ## What changed in 2026.12.15-0140
 

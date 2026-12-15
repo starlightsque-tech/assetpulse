@@ -579,7 +579,9 @@ VIEWS.deposit = async () => {
   const [pay, lim, hist] = await Promise.all([api('/api/pay-methods'), api('/api/limits'), api('/api/deposits')]);
   const recent = (hist.deposits || []).slice(0, 5);
   const prices = d.balances.prices || {};
-  const enabledCoins = ['USDT', 'BTC', 'BNB', 'ETH'].filter((a) => pay.crypto?.[a]?.enabled && pay.crypto[a].address);
+  /* On-chain deposits stay on EVM networks only: the old Build's BTC (and the
+     TRC-20 address) are no longer offered from the app. */
+  const enabledCoins = ['USDT', 'BNB', 'ETH'].filter((a) => pay.crypto?.[a]?.enabled && pay.crypto[a].address);
   const methods = (pay.methods || []).filter((m) => m.enabled);
   const draft = d.draft;
 
@@ -639,7 +641,7 @@ VIEWS.deposit = async () => {
       <a class="card flex items-center gap-3 p-3" href="/buy-crypto" style="text-decoration:none">
         <span class="grid h-10 w-10 place-items-center rounded-full" style="background:rgba(16,185,129,.12);color:#10b981;font-weight:700">↗</span>
         <span class="flex-1"><span class="display block text-[13px] font-bold">Buy crypto with card, PIX or bank</span>
-        <span class="block text-[10.5px] text-muted">Guardarian, Switchere, Ramp, MoonPay, Mercuryo — opens inside AssetPulse.</span></span>
+        <span class="block text-[10.5px] text-muted">Swapper Finance and the AssetPulse Pix checkout — both open inside AssetPulse.</span></span>
         <span class="text-muted">→</span>
       </a>
       <div class="card p-4" data-deposit-methods>

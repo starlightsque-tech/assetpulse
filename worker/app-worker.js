@@ -16531,8 +16531,12 @@ __name(whatsappRoutes, "whatsappRoutes");
 
 // backend/telegram.js
 function botToken(env) {
+  /* TELEGRAM_BOT is the binding this account actually has; the other names are
+     kept so an older deployment keeps posting. Values stored as "bot<id>:<key>"
+     or with stray quotes are normalised instead of failing the whole post. */
   for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT", "TELEGRAM_TOKEN", "TELEGRAM_BOT_TOKEN_"]) {
-    const v = String(env && env[name] || "").trim();
+    let v = String(env && env[name] || "").trim().replace(/^["']|["']$/g, "");
+    v = v.replace(/^bot(?=\d)/i, "");
     if (v) return { token: v, from: name };
   }
   return { token: "", from: null };
@@ -16723,43 +16727,121 @@ async function visitUrl(env) {
   return VISIT_URL_DEFAULT;
 }
 __name(visitUrl, "visitUrl");
+/* ------------------------------------------------- Telegram text hygiene
+   Telegram rejects a message when HTML is malformed ("can't parse entities")
+   and caps captions at 1024 characters and messages at 4096. Every outbound
+   post goes through tgPayload(): HTML only when every tag/entity is valid,
+   otherwise plain text, always truncated inside the cap. */
+var TG_CAPTION_MAX = 1024;
+var TG_TEXT_MAX = 4096;
+var TG_TAGS = new Set(["b", "strong", "i", "em", "u", "ins", "s", "strike", "del", "a", "code", "pre", "blockquote", "tg-spoiler", "span"]);
+function tgHtmlValid(html) {
+  const s2 = String(html || "");
+  if (!s2) return false;
+  /* a bare & or < that is not part of a valid entity/tag breaks parsing */
+  if (/&(?!(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#x[0-9a-fA-F]{1,6});)/.test(s2)) return false;
+  const re = /<\/?([a-zA-Z-]+)(?:\s[^<>]*)?>/g;
+  const stack = [];
+  let m;
+  let last = 0;
+  while ((m = re.exec(s2))) {
+    const between = s2.slice(last, m.index);
+    if (between.indexOf("<") !== -1 || between.indexOf(">") !== -1) return false;
+    const tag = String(m[1] || "").toLowerCase();
+    if (!TG_TAGS.has(tag)) return false;
+    if (m[0].charAt(1) === "/") {
+      if (stack.pop() !== tag) return false;
+    } else {
+      stack.push(tag);
+    }
+    last = re.lastIndex;
+  }
+  const tail = s2.slice(last);
+  if (tail.indexOf("<") !== -1 || tail.indexOf(">") !== -1) return false;
+  return stack.length === 0;
+}
+function tgPayload(html, max) {
+  const limit = Math.max(64, Number(max) || TG_TEXT_MAX);
+  const raw = String(html || "");
+  const plain = apPlainText(raw);
+  if (tgHtmlValid(raw) && plain.length <= limit) {
+    return { text: raw, parse_mode: "HTML" };
+  }
+  if (plain.length <= limit) return { text: plain };
+  const cut = plain.slice(0, limit - 1);
+  const nl = cut.lastIndexOf("\n");
+  const body = nl > limit * 0.55 ? cut.slice(0, nl) : cut;
+  return { text: body.trimEnd() + "\u2026" };
+}
+async function tgSendText(env, cfg, html, opts) {
+  const o = opts || {};
+  const p = tgPayload(html, o.max || TG_TEXT_MAX);
+  const base = {
+    chat_id: cfg.chat_id,
+    text: p.text,
+    disable_web_page_preview: true,
+    disable_notification: !!o.silent
+  };
+  if (p.parse_mode) base.parse_mode = p.parse_mode;
+  if (o.replyTo) base.reply_to_message_id = o.replyTo;
+  if (o.replyMarkup) base.reply_markup = o.replyMarkup;
+  let out = await tgCall(env, "sendMessage", base, cfg);
+  /* one plain-text retry when Telegram rejected the entities themselves */
+  if (!out.ok && p.parse_mode && /entit|parse/i.test(String(out.error || ""))) {
+    const plain = apPlainText(html).slice(0, o.max || TG_TEXT_MAX);
+    const retry = { ...base, text: plain };
+    delete retry.parse_mode;
+    const again = await tgCall(env, "sendMessage", retry, cfg);
+    if (again.ok) return again;
+    return again;
+  }
+  return out;
+}
 async function send(env, { text, kind, day, by = "auto", silent = false, mirror = true, photo = null }) {
   await ensureTelegram(env);
   const cfg = await tgConfig(env);
-  let out;
+  let out = null;
   let photoInfo = null;
+  let photoError = null;
+  const replyMarkup = {
+    inline_keyboard: [[{ text: "\u{1F310} VISIT Assetpulse", url: await visitUrl(env) }]]
+  };
+
   if (photo && photo.bytes && photo.bytes.length) {
-    const caption = apCaption(text, 1024);
+    const caption = apCaption(text, TG_CAPTION_MAX);
     out = await tgSendPhoto(env, cfg, { ...photo, caption, silent });
-    photoInfo = out.ok ? {
-      file_id: out.photo_file_id || null,
-      width: out.photo_width || null,
-      height: out.photo_height || null,
-      bytes: photo.bytes.length
-    } : null;
-    /* Telegram caps a caption at 1024 characters — post the full digest right
-       under the picture instead of losing the tail of the report. */
-    if (out.ok && apPlainText(text).length > 1000) {
-      await tgCall(env, "sendMessage", {
-        chat_id: cfg.chat_id,
-        text: clip(text),
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-        reply_to_message_id: out.message_id
-      }, cfg).catch(() => null);
-    }
-  } else {
-    out = await tgCall(env, "sendMessage", {
-      chat_id: cfg.chat_id,
-      text: clip(text),
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-      disable_notification: !!silent,
-      reply_markup: {
-        inline_keyboard: [[{ text: "\u{1F310} VISIT Assetpulse", url: await visitUrl(env) }]]
+    if (out.ok) {
+      photoInfo = {
+        file_id: out.photo_file_id || null,
+        width: out.photo_width || null,
+        height: out.photo_height || null,
+        bytes: photo.bytes.length
+      };
+      /* Telegram caps a caption at 1024 characters \u2014 post the full digest right
+         under the picture instead of losing the tail of the report. */
+      if (apPlainText(text).length > caption.length) {
+        const tail = await tgSendText(env, cfg, text, { replyTo: out.message_id });
+        if (!tail.ok) {
+          photoError = "follow-up text rejected: " + String(tail.error || "unknown");
+          console.error("[telegram] caption follow-up failed:", photoError);
+        }
       }
-    }, cfg);
+    } else {
+      /* The image is optional: a rejected upload, an unsupported format or a
+         refused photo URL must never lose the post itself. */
+      photoError = String(out.error || ("sendPhoto HTTP " + out.status));
+      console.error("[telegram] sendPhoto failed, falling back to text:", photoError);
+      out = null;
+    }
   }
+
+  if (!out) {
+    out = await tgSendText(env, cfg, text, { silent, replyMarkup });
+    if (!out.ok) {
+      console.error("[telegram] sendMessage failed:", String(out.error || "unknown"));
+    }
+  }
+
   const messageId = out.ok ? num2(out.result && out.result.message_id) || null : null;
   try {
     await env.DB.prepare(
@@ -16772,7 +16854,9 @@ async function send(env, { text, kind, day, by = "auto", silent = false, mirror 
       cfg.chat_id,
       messageId,
       clip(text),
-      out.ok ? null : String(out.error || "").slice(0, 300),
+      out.ok
+        ? (photoError ? String("photo skipped: " + photoError).slice(0, 300) : null)
+        : String(out.error || photoError || "telegram rejected the message").slice(0, 300),
       String(by || "auto").slice(0, 80)
     ).run();
   } catch (_) {

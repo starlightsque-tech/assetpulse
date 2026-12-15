@@ -66,9 +66,9 @@ function swapperUrl(chainId, token, wallet) {
     '&depositWalletAddress=' + encodeURIComponent(wallet);
 }
 function swapperConfig(env) {
+  /* EVM assets only: the Swapper widget is the single on-chain funding path and
+     the non-EVM treasuries are no longer offered for deposit. */
   const evmWallet = swapperWallet(env, 'ADMIN_EVM_ADDRESS');
-  const tronWallet = swapperWallet(env, 'ADMIN_USDT_TRC20_ADDRESS');
-  const btcWallet = swapperWallet(env, 'ADMIN_BTC_ADDRESS');
   const assets = SWAPPER_WIDGETS.map((w) => ({
     asset: w.asset,
     label: w.label,
@@ -80,8 +80,6 @@ function swapperConfig(env) {
     evm: true,
     url: swapperUrl(w.chainId, w.token, evmWallet),
   }));
-  assets.push({ asset: 'USDT_TRC20', label: 'Tron · USDT', chain: 'TRON', chain_id: null, token: null, decimals: 6, wallet: tronWallet, evm: false, url: null });
-  assets.push({ asset: 'BTC', label: 'Bitcoin', chain: 'Bitcoin', chain_id: null, token: null, decimals: 8, wallet: btcWallet, evm: false, url: null });
   return { ok: true, integrator_id: SWAPPER_INTEGRATOR_ID, assets };
 }
 
