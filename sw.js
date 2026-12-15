@@ -8,7 +8,7 @@
 /* Bumped whenever the app shell changes so every installed PWA picks up the new
    build on its next launch (2026.12.14-1900: wallet provider removed, Fund account card,
    /buy-crypto in-app provider popups). */
-const SW_BUILD = '2026.12.15-0311';
+const SW_BUILD = '2026.12.15-0313';
 self.addEventListener('install', () => {
   self.skipWaiting();
   /* Drop any cache a previous build may have created. */
