@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.15-0311` |
-| Published at | `2026-12-15 03:11 UTC` |
+| Version | `2026.12.15-0313` |
+| Published at | `2026-12-15 03:14 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | Pages deployment | `74d7bd15` → https://74d7bd15.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`) |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
