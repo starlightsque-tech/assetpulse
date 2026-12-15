@@ -17708,14 +17708,20 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
       c.rect(x, y, bw, bh, s.rate >= 0 ? GREEN : RED);
       c.rect(x, y, bw, Math.min(6, bh), [110, 231, 183]);
       const over = s.rate > maxRate;
-      const lbl = (over ? '+' : '') + s.rate.toFixed(2) + '%';
-      const lblY = over ? y + 10 : y - 22;
-      c.text(x + bw / 2 - c.textWidth(lbl, 2) / 2, lblY, lbl, 2, over ? [11, 18, 32] : TEXT);
+      if (over) {
+        c.rect(x, y, bw, 4, [253, 230, 138]);
+      } else {
+        const lbl = s.rate.toFixed(2) + '%';
+        c.text(x + bw / 2 - c.textWidth(lbl, 2) / 2, y - 22, lbl, 2, TEXT);
+      }
       const d = s.day ? s.day.slice(5) : '';
       c.text(x + bw / 2 - c.textWidth(d, 2) / 2, chartY + chartH + 14, d, 2, DIM);
     });
   }
-  if (capped) c.text(chartX + chartW - c.textWidth('+ = ABOVE SCALE', 2), chartY - 26, '+ = ABOVE SCALE', 2, DIM);
+  if (capped) {
+    const over = series.filter((s) => s.rate > maxRate).map((s) => `${s.day.slice(5)} ${s.rate.toFixed(2)}%`).join('  ');
+    c.text(chartX, chartY + chartH + 44, 'CLIPPED TO SCALE: ' + over, 2, AMBER);
+  }
   c.hline(chartX, chartX + chartW, chartY + chartH, [70, 86, 112]);
   c.vline(chartX, chartY, chartY + chartH, [70, 86, 112]);
 
