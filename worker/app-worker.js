@@ -11218,50 +11218,50 @@ async function trackerIngest(request, env, settings) {
   } catch (_) {
   }
 
-  /* ---- alert admins and the support Telegram about a genuinely NEW visitor
-     (first-ever visitor id). Telegram gets every new visitor; device push
-     keeps its short cooldown. Never for bots. */
+  /* ---- notify Telegram and admins on EVERY new visit (new or returning,
+     signed in or guest). One alert per visit/session; never for bots. */
   if (settings.alerts && isNewSession && !isBot && pageviews > 0) {
     try {
-      const seenBefore = await env.DB.prepare(
-        "SELECT 1 AS n FROM tracker_sessions WHERE visitor_id = ? AND id != ? LIMIT 1"
-      ).bind(vid, sid).first().catch(() => null);
-      if (!seenBefore) {
-        const where = [city, region, country].filter(Boolean).join(", ");
-        const who = knownUser && knownUser.label ? knownUser.label : "Guest visitor";
-        const body = `${trkFlag(country)} ${who} · ${where || "Unknown location"} · ${meta.browser} on ${meta.device} · ${lastPath || entryPath || "/"}`;
-        /* Telegram: every new visitor goes to @Assetpulse_support. */
-        try {
-          const tgHtml = `<b>New visitor on Assetpulse</b>\n` +
-            `Visitor: <b>${esc3(who)}</b>${signedUser ? ' (signed in)' : ''}\n` +
-            `Location: ${esc3(where || 'Unknown')}\n` +
-            `Device: ${esc3(meta.browser + ' on ' + meta.device)}${meta.os ? ' · ' + esc3(meta.os) : ''}\n` +
-            `Page: <code>${esc3(lastPath || entryPath || '/')}</code>${lastTitle ? '\nTitle: ' + esc3(lastTitle) : ''}\n` +
-            `Referrer: ${esc3(referrer || 'direct')}\n` +
-            `Session: <code>${esc3(sid)}</code>`;
-          await sendTgMessage(env, AP_SUPPORT_TG_CHAT_ID, {
-            text: tgHtml.slice(0, 3800),
-            keyboard: [[{ text: "Open live visitors", url: "https://assetpulse-app.pages.dev/admin/tracker?session=" + encodeURIComponent(sid) }]]
-          }).catch(() => ({ ok: false }));
-        } catch (_) {}
-        /* Device push keeps its cooldown so operators are not buzzed constantly. */
-        let allowedPush = true;
-        if (env.CACHE) {
-          const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
-          if (cooled) allowedPush = false;
-        }
-        if (allowedPush) {
-          const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 300);
-          if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
-          const pushRes = await pushToAdmins(env, {
-            title: "New visitor on Assetpulse",
-            body,
-            url: "/admin/tracker?session=" + encodeURIComponent(sid),
-            tag: "trk-" + sid,
-            kind: "tracker",
-          }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
-          await trkRecordPush(env, body, pushRes);
-        }
+      const whereParts = [city, region, country].filter(Boolean);
+      const where = whereParts.join(", ");
+      const registered = !!(signedUser && signedUser.label);
+      const who = registered ? signedUser.label : "New visitor";
+      const heading = registered ? "User visit on Assetpulse" : "New visitor on Assetpulse";
+      const body = `${trkFlag(country)} ${who} · ${where || "Unknown location"} · ${meta.browser} on ${meta.device}${meta.os ? " · " + meta.os : ""} · ${lastPath || entryPath || "/"}`;
+      /* Telegram: every visit goes to @Assetpulse_support with name, device,
+         country flag, location and device details. */
+      try {
+        const tgHtml = `<b>${heading}</b>\n` +
+          `Name: <b>${esc3(who)}</b>${registered ? ' (registered user)' : ' (not registered)'}\n` +
+          `Location: ${trkFlag(country)} ${esc3(where || 'Unknown')}\n` +
+          `Country: ${esc3(country || 'Unknown')}${region ? ' · Region: ' + esc3(region) : ''}${city ? ' · City: ' + esc3(city) : ''}\n` +
+          `Device: ${esc3(meta.device || 'unknown')} · ${esc3(meta.browser || 'unknown')}${meta.os ? ' · ' + esc3(meta.os) : ''}${screen ? ' · ' + esc3(screen) : ''}${language ? ' · ' + esc3(language) : ''}\n` +
+          `Page: <code>${esc3(lastPath || entryPath || '/')}</code>${lastTitle ? '\nTitle: ' + esc3(lastTitle) : ''}\n` +
+          `Referrer: ${esc3(referrer || 'direct')}\n` +
+          `Visited just now · ${esc3(nowIso.replace('T', ' ').slice(0, 19))} UTC\n` +
+          `Session: <code>${esc3(sid)}</code>`;
+        await sendTgMessage(env, AP_SUPPORT_TG_CHAT_ID, {
+          text: tgHtml.slice(0, 3800),
+          keyboard: [[{ text: "Open live visitors", url: "https://assetpulse-app.pages.dev/admin/tracker?session=" + encodeURIComponent(sid) }]]
+        }).catch(() => ({ ok: false }));
+      } catch (_) {}
+      /* Device push keeps its cooldown so operators are not buzzed constantly. */
+      let allowedPush = true;
+      if (env.CACHE) {
+        const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
+        if (cooled) allowedPush = false;
+      }
+      if (allowedPush) {
+        const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 300);
+        if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
+        const pushRes = await pushToAdmins(env, {
+          title: heading,
+          body,
+          url: "/admin/tracker?session=" + encodeURIComponent(sid),
+          tag: "trk-" + sid,
+          kind: "tracker",
+        }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
+        await trkRecordPush(env, body, pushRes);
       }
     } catch (_) {
     }
@@ -25087,7 +25087,7 @@ async function apProviderRoutes(ctx) {
       body: `${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} ${net === 'BTC' ? 'BTC' : 'USDT'} on ${net === 'BTC' ? 'Bitcoin' : (net === 'ARB' ? 'Arbitrum One' : 'TRC20')}.`,
       actionUrl: '/admin?tab=deposits',
       actionLbl: 'Review deposit',
-      tgHtml: `<b>New crypto deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount detected: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'BTC' ? 'Bitcoin' : (net === 'ARB' ? 'Arbitrum One' : 'TRC20'))}\nStatus: waiting for admin approval`
+      tgHtml: `<b>New crypto deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount detected: <b>${esc(String(amount))} ${net === 'BTC' ? 'BTC' : 'USDT'}</b>\nNetwork: ${esc(net === 'BTC' ? 'Bitcoin' : (net === 'ARB' ? 'Arbitrum One' : 'TRC20'))}\nStatus: waiting for admin approval`
     }).catch(() => {});
     return json({
       ok: true,
