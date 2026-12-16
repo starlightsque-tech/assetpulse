@@ -1,7 +1,7 @@
 {
   "name": "assetpulse-site",
   "private": true,
-  "version": "2026.12.16-0121",
+  "version": "2026.12.16-0127",
   "description": "AssetPulse static site — no build step. Plain HTML + committed CSS/JS; the on-ramp pages talk to the API Worker.",
   "scripts": {}
 }
