@@ -6,12 +6,12 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-2321` |
-| Published at | `2026-12-16 23:22 UTC` |
+| Version | `2026.12.16-2341` |
+| Published at | `2026-12-16 23:41 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2321` |
+| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2341` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `cf83765` |
+| Build commit | `16300cf` |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
@@ -21,6 +21,28 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-2341
+
+- **Fund Account WebView drawer API and behavior** (`assets/deposit-ui.js`,
+  `assets/account.js`). Added `openProviderInTab(provider, depositContext)` and
+  `closeProviderInTab()`. The target URL is built from `provider.launch_url`,
+  adding `address` and `network` query params only when
+  `supports_wallet_query` is true and an address is present. Native Android
+  calls `AssetPulseAndroid.openEmbeddedWebView(url, provider.name)` with a
+  loading placeholder; iframe-blocking providers show the pinned-address
+  fallback card with an external launch anchor using `launch_label`; all other
+  providers render the sandboxed `.ap-fund-iframe` with the requested `allow`
+  and `sandbox` attributes.
+- **Light responsive drawer matching the reference**: wide white card with
+  dark Fund Account hero above, light header with provider title, deposit
+  address pill + Copy feedback, Close button, and stacked full-width mobile
+  layout.
+- **Android bridge**: added `AssetPulseBridge` (Java equivalent in the
+  javac-only Android project) registered on the primary WebView as
+  `AssetPulseAndroid`; embedded WebView keeps http/https/about navigation
+  inside itself with `loadUrl` + `return true`, docked at 64dp below the header.
+- Cache bump: `account.js` v138, `deposit-ui.js` v12, `internal-browser.js` v12.
 
 ## What changed in 2026.12.16-2321
 
