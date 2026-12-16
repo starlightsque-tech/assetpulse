@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private FrameLayout internalOverlay;
     private WebView internalWeb;
     private WebView embeddedWeb;
+    private AssetPulseBridge embeddedBridge;
     private String embeddedTitle = "";
     private String internalProviderName = "";
     private String internalAddress = "";
@@ -118,6 +119,7 @@ public class MainActivity extends Activity {
         ep.topMargin = dp(64);
         root.addView(embeddedWeb, ep);
         configureEmbeddedWebView(embeddedWeb);
+        embeddedBridge = new AssetPulseBridge(this, embeddedWeb);
 
         setContentView(root);
 
@@ -139,7 +141,7 @@ public class MainActivity extends Activity {
         }
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().flush();
-        web.addJavascriptInterface(new InternalBrowserBridge(), "AssetPulseAndroid");
+        web.addJavascriptInterface(embeddedBridge, "AssetPulseAndroid");
         web.setBackgroundColor(0xFFF6F7F9);
 
         web.setWebViewClient(new WebViewClient() {
@@ -217,41 +219,14 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    public class InternalBrowserBridge {
-        @JavascriptInterface
-        public void openEmbeddedWebView(final String url, final String title) {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    if (embeddedWeb == null) return;
-                    embeddedTitle = title == null ? "" : title;
-                    try { embeddedWeb.stopLoading(); } catch (Exception ignored) {}
-                    embeddedWeb.loadUrl(url == null || url.isEmpty() ? "about:blank" : url);
-                    embeddedWeb.setVisibility(View.VISIBLE);
-                    embeddedWeb.bringToFront();
-                    hideSplash();
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void closeEmbeddedWebView() {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    closeEmbeddedWebViewNative("back");
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void openInternalBrowser(final String url, final String providerName, final String providerId,
-                                        final String trc20Wallet, final String bscWallet,
-                                        final String solanaWallet, final String network) {
-            runOnUiThread(new Runnable() {
-                public void run() {
-                    showInternalBrowser(url, providerName, providerId, trc20Wallet, bscWallet, solanaWallet, network);
-                }
-            });
-        }
+    void openEmbeddedWebViewNative(final String url, final String title) {
+        if (embeddedWeb == null) return;
+        embeddedTitle = title == null ? "" : title;
+        try { embeddedWeb.stopLoading(); } catch (Exception ignored) {}
+        embeddedWeb.loadUrl(url == null || url.isEmpty() ? "about:blank" : url);
+        embeddedWeb.setVisibility(View.VISIBLE);
+        embeddedWeb.bringToFront();
+        hideSplash();
     }
 
     private void configureEmbeddedWebView(final WebView ew) {
@@ -278,12 +253,12 @@ public class MainActivity extends Activity {
         ew.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
-                return handleEmbeddedUrl(req.getUrl());
+                return handleEmbeddedUrl(view, req.getUrl());
             }
             @Override
             @SuppressWarnings("deprecation")
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleEmbeddedUrl(Uri.parse(url));
+                return handleEmbeddedUrl(view, Uri.parse(url));
             }
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -303,17 +278,19 @@ public class MainActivity extends Activity {
         });
     }
 
-    private boolean handleEmbeddedUrl(Uri u) {
+    private boolean handleEmbeddedUrl(WebView view, Uri u) {
         if (u == null) return false;
         String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
         if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about")) {
-            return false;
+            /* Keep every provider navigation inside the embedded WebView. */
+            if (view != null) view.loadUrl(u.toString());
+            return true;
         }
         try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
         return true;
     }
 
-    private void showInternalBrowser(String url, String providerName, String providerId,
+    void showInternalBrowser(String url, String providerName, String providerId,
                                      String trc20Wallet, String bscWallet,
                                      String solanaWallet, String network) {
         if (internalOverlay != null) closeInternalBrowser(null);
@@ -553,7 +530,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void closeEmbeddedWebViewNative(String result) {
+    void closeEmbeddedWebViewNative(String result) {
         if (embeddedWeb != null) {
             try { embeddedWeb.stopLoading(); } catch (Exception ignored) {}
             try { embeddedWeb.loadUrl("about:blank"); } catch (Exception ignored) {}

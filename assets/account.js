@@ -10,8 +10,7 @@ import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openFundWebview, hasNativeEmbeddedWebView } from './deposit-ui.js?v=11';
-import { openInternalBrowserTab, buildProviderUrl } from './internal-browser.js?v=11';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=12';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -879,12 +878,14 @@ VIEWS.deposit = async () => {
     const selected = filtered.find((p) => p.id === state.selectedId) || null;
     const methodsForCountry = paymentMethodsForCountry(state.country);
     if (!methodsForCountry.some(([m]) => m === state.method)) state.method = 'all';
-    host.innerHTML = `<div class="ap-dep mx-auto max-w-[780px] space-y-3">
+    host.innerHTML = `<div class="ap-fund-page">
+      <section class="ap-fund-hero">
+        <h1 class="display">Fund Account</h1>
+        <p>Buy &amp; send crypto instantly via embedded exchange integration. Deposit directly to your secure balance.</p>
+      </section>
+      <div class="ap-fund-shell">
+      <div class="ap-dep mx-auto max-w-[1040px] space-y-3">
       <div class="flex items-center gap-2"><a class="text-[12px] text-muted" href="/dashboard">← Dashboard</a></div>
-      <div>
-        <h1 class="display" style="font-size:21px;font-weight:800">${esc(tr('title'))}</h1>
-        <p class="ap-dep-note" style="margin-top:5px;font-size:12.5px">${esc(tr('subtitle'))}</p>
-      </div>
       <div class="ap-dep-card grid gap-3 sm:grid-cols-2">
         <div>
           <div data-currency-dd></div>
@@ -924,13 +925,11 @@ VIEWS.deposit = async () => {
       </div>
       <section id="fund-webview-panel" class="ap-webview-panel" hidden>
         <header class="ap-webview-header">
-          <div>
-            <h4 id="fund-webview-title">Exchange</h4>
-            <div class="ap-address-bar">
-              <span>Your Deposit Address:</span>
-              <code id="fund-webview-address"></code>
-              <button type="button" id="copy-webview-address">Copy</button>
-            </div>
+          <h4 id="fund-webview-title">Exchange</h4>
+          <div class="ap-address-bar">
+            <span class="ap-address-label">Your Deposit Address:</span>
+            <code id="fund-webview-address"></code>
+            <button type="button" id="copy-webview-address">Copy</button>
           </div>
           <button type="button" id="close-fund-webview" aria-label="Close">✕ Close</button>
         </header>
@@ -939,6 +938,8 @@ VIEWS.deposit = async () => {
       <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>
       <div class="ap-dep-disclaimer">${esc(tr('disclaimer'))}</div>
       ${recentHtml()}
+      </div>
+      </div>
     </div>`;
 
     const detailHost = host.querySelector('[data-detail-host]');
@@ -947,33 +948,18 @@ VIEWS.deposit = async () => {
       saveSelected();
       const wallet = walletFor(state.network);
       const onSent = (used) => { state.selectedId = used && used.id ? used.id : state.selectedId; saveSelected(); renderVerify(used || p); };
-      /* Android wrapper with the embedded-WebView bridge: native overlay docked
-         below the AssetPulse top bar. */
-      const bridge = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
-      if (bridge && typeof bridge.openEmbeddedWebView === 'function') {
-        openFundWebview({
-          provider: p, url: buildProviderUrl(p, wallet), address: wallet, network: state.network, lang: state.lang,
-          onClose: () => {}, onSent,
-        });
-        return;
-      }
-      /* Older wrapper builds only expose openInternalBrowser — keep them working. */
-      if (bridge && typeof bridge.openInternalBrowser === 'function') {
-        openInternalBrowserTab({
-          provider: p, walletAddress: wallet, network: state.network,
-          walletTrc20: trc20Address, walletArb: arbAddress, walletBtc: btcAddress, walletSolana: solanaAddress,
-          lang: state.lang, onClose: () => {}, onSent,
-        });
-        return;
-      }
-      /* Web / PWA: embedded WebView drawer inside the Fund Account tab, with the
-         deposit address pinned at the top. Iframe-blocking providers (Bybit,
-         Bitget, blocks_iframe) render the launch & transfer card in the body. */
-      openFundWebview({
-        provider: p, url: buildProviderUrl(p, wallet), address: wallet, network: state.network, lang: state.lang,
-        onClose: () => {}, onSent,
+      /* Fund Account tab drawer: native Android overlay when the bridge is
+         present, otherwise an in-tab iframe or the blocks_iframe fallback card. */
+      openProviderInTab(p, {
+        address: wallet,
+        network: state.network,
+        lang: state.lang,
+        onClose: () => {},
+        onSent,
       });
     };
+    const initialClose = host.querySelector('#close-fund-webview');
+    if (initialClose) initialClose.onclick = () => closeProviderInTab();
     const paintDetail = (p) => {
       if (!detailHost) return;
       detailHost.innerHTML = detailHtml(p);
