@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=69';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=70';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
@@ -743,33 +743,20 @@ VIEWS.deposit = async () => {
         const r = await api('/api/crypto-slip-deposits', { method: 'POST', body: JSON.stringify({ network, slip: slipData }) });
         const dep = (r && r.deposit) || {};
         const amt = Number(dep.amount || (r && r.amount) || 0);
+        const asset = ['BTC', 'BITCOIN'].includes(String(network || '').toUpperCase()) ? 'BTC' : 'USDT';
         guide('deposit:submit', { network, amount: amt });
         paintStatus('ok', tr('cryptoSlipPending', { amount: amt.toFixed(2) }));
         submitBtn.textContent = tr('cryptoSlipSubmit');
         submitBtn.disabled = true;
         fileEl.disabled = true;
         host.querySelector('[data-slip-choose]').disabled = true;
-        if (dep.id) {
-          stopPoll();
-          pollTimer = setInterval(async () => {
-            try {
-              const st = await api('/api/crypto-slip-deposits/' + encodeURIComponent(dep.id));
-              const d = (st && st.deposit) || {};
-              if (d.status === 'APPROVED' || d.status === 'COMPLETED') {
-                stopPoll();
-                paintStatus('ok', tr('cryptoSlipApproved', { amount: Number(d.amount || amt).toFixed(2) }));
-              } else if (d.status === 'REJECTED' || d.status === 'NEEDS_RESLIP') {
-                stopPoll();
-                paintStatus('err', d.status === 'NEEDS_RESLIP' ? tr('cryptoSlipNeedClear') : tr('cryptoSlipRejected', { reason: d.reason || '' }));
-                if (d.status === 'NEEDS_RESLIP') {
-                  fileEl.disabled = false;
-                  host.querySelector('[data-slip-choose]').disabled = false;
-                  submitBtn.disabled = !slipData;
-                }
-              }
-            } catch (_) {}
-          }, 10000);
-        }
+        /* Deposit submitted successfully: record the support-worker confirmation
+           in the chat thread and take the investor straight to support chat. */
+        try {
+          await api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount: amt, asset, network }) });
+        } catch (_) {}
+        stopPoll();
+        setTimeout(() => { location.href = '/chat'; }, 650);
       } catch (err) {
         const msg = (err && err.message) || '';
         if (/amount|clearer|visible|read|scan|slip/i.test(msg)) paintStatus('err', tr('cryptoSlipNeedClear'));

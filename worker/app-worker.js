@@ -2255,6 +2255,12 @@ async function guideState(env, threadId, page) {
   let idx = Math.min(row.step, def.steps.length - 1);
   if (page) {
     const p = String(page).split("?")[0];
+    /* Deposit flow: once the investor taps Fund account / Deposit and lands on
+       the fund page, stop guiding so they can finish the deposit manually. */
+    if (row.flow === "deposit" && (p === "/deposit" || p === "/buy-crypto")) {
+      await clearGuide(env, threadId);
+      return null;
+    }
     const onPage = def.steps.findIndex((st5) => st5.page === p);
     if (onPage >= 0 && onPage > idx) {
       idx = onPage;
@@ -2326,7 +2332,7 @@ async function milestoneGuide(env, threadId, key, data = {}) {
     return {
       clear: true,
       guide: null,
-      body: `Congratulations \u{1F389} Your deposit slip was submitted successfully. Kindly wait for our team to review and approve it \u2014 once approved it will show as Approved and the exact amount will be credited to your account. Do you still need any other help?`
+      body: `Congratulations \u{1F389} Your deposit slip was submitted successfully. Please wait for an admin to confirm and approve it \u2014 once approved it will show as Approved and the exact amount will be credited to your account.`
     };
   }
   if (key === "transfer:submit") {
@@ -4146,19 +4152,13 @@ var init_support = __esm({
     GUIDE_FLOWS = {
       deposit: {
         title: "Deposit",
-        launch: "/deposit",
-        launchLabel: "Open the fund account page",
-        intro: "I will walk you through the current AssetPulse fund-account flow one step at a time, and highlight each control on your screen.",
+        launch: "/dashboard",
+        launchLabel: "Open dashboard",
+        intro: "I will open your Dashboard and circle the Fund account / Deposit button. Tap it to open the fund account page and finish your deposit manually — I will step back once you are there.",
         steps: [
-          s("/dashboard", '#ap-fund-card a[href="/deposit"]', "Fund account", "Open your Dashboard and tap Fund account.", { x: 0.62, y: 0.28, w: 0.3, h: 0.08 }),
-          s("/deposit", "[data-currency-dd] .ap-dd-trigger", "Choose your currency", "Open the currency dropdown and select your currency. It starts on the currency for your account country, and you can scroll or search the full list.", { x: 0.08, y: 0.2, w: 0.42, h: 0.09 }, "deposit:currency"),
-          s("/deposit", "#ap-method-sel", "Payment method", "Choose the payment method you want to use for this deposit.", { x: 0.52, y: 0.2, w: 0.4, h: 0.09 }, "deposit:method"),
-          s("/deposit", "[data-network-card]", "Deposit address", "Choose the network for the address you will send to. TRC20 is the default; Arbitrum and Bitcoin are backup addresses. Tap Copy address when you have selected the right network.", { x: 0.08, y: 0.34, w: 0.84, h: 0.2 }, "deposit:copy"),
-          s("/deposit", "[data-crypto-slip]", "I will send with crypto deposit", "After sending the crypto, tap I will send with crypto deposit to open the payment slip page.", { x: 0.1, y: 0.56, w: 0.8, h: 0.08 }, "deposit:proceed"),
-          s("/deposit", "[data-slip-choose]", "Upload payment slip", "Tap Choose picture and attach a clear picture of your payment or payment slip. The amount must be clearly visible.", { x: 0.1, y: 0.44, w: 0.8, h: 0.09 }, "deposit:slip"),
-          s("/deposit", "[data-slip-submit]", "Upload slip for confirmation", "Tap Upload slip for confirmation. AssetPulse scans the picture for the exact amount and sends it to the admin team for approval.", { x: 0.1, y: 0.7, w: 0.8, h: 0.08 }, "deposit:submit")
+          s("/dashboard", '#ap-fund-card a[href="/deposit"], a.quick-tile[href="/deposit"]', "Fund account", "Tap the Fund account button (or the Deposit tile) to open the fund account page.", { x: 0.28, y: 0.42, w: 0.42, h: 0.09 })
         ],
-        done: "Your crypto deposit slip was submitted successfully. AssetPulse detected the amount and the admin team has been notified. Once approved, the deposit will show as Approved and the exact amount will be credited to your balance. Do you still need any other help?"
+        done: "You are on the fund account page. I have stopped guiding so you can finish your deposit manually. Once you submit your payment slip, I will meet you in support chat with a confirmation."
       },
       withdraw: {
         title: "Withdrawal",
@@ -27499,6 +27499,34 @@ async function api(request, env, url) {
       sampleSize: stats.sample,
       lastOperatorReplyAt
     });
+  }
+  if (path === "/api/chat/deposit-submitted" && method === "POST") {
+    const { user: user2, error } = await requireUser(request, env);
+    if (error) return error;
+    await ensureChatSupport(env);
+    const b = await body();
+    const amount = Number(b.amount) || 0;
+    const asset = String(b.asset || (['BTC', 'BITCOIN'].includes(String(b.network || '').toUpperCase()) ? 'BTC' : 'USDT')).toUpperCase().slice(0, 8);
+    let thread = await env.DB.prepare(
+      `SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
+    ).bind(user2.id).first();
+    if (!thread) {
+      const caseId = await newCaseId(env);
+      const name = "Deposit submitted";
+      const res = await env.DB.prepare(
+        `INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, ?, 'open')`
+      ).bind(user2.id, caseId, name).run();
+      thread = { id: res.meta.last_row_id, case_id: caseId, case_name: name, status: "open" };
+    }
+    const who = String(user2.full_name || user2.username || "").trim();
+    const amountTxt = amount > 0 ? `${Number(amount).toFixed(asset === 'BTC' ? 6 : 2)} ${asset}` : "your deposit";
+    const msgBody = `${who ? `Congratulations, ${who}! \u{1F389}` : "Congratulations! \u{1F389}"} Your deposit${amount > 0 ? ` of **${amountTxt}**` : ""} has been submitted successfully. AssetPulse has scanned your payment slip and notified the admin team. Please wait while an admin confirms and approves it \u2014 once approved, it will show as **Approved** and the exact amount will be credited to your balance.`;
+    await env.DB.prepare(
+      `INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, NULL, 'support', ?, 'auto', ?)`
+    ).bind(thread.id, msgBody, JSON.stringify({ depositSubmitted: true, amount, asset })).run();
+    await env.DB.prepare(`UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?`).bind(thread.id).run();
+    await clearGuide(env, thread.id).catch(() => {});
+    return json3({ ok: true, caseId: thread.case_id, threadId: thread.id, message: msgBody });
   }
   if (path === "/api/chat/message" && method === "POST") {
     const { user: user2, error } = await requireUser(request, env);

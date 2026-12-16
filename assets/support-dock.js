@@ -981,6 +981,12 @@
 
     if (expected) {
       if (!isInteractive(expected)) return;                   // a panel, not a control
+      /* Deposit flow: tapping Fund account / Deposit opens the fund page and
+         the guide stops there so the investor finishes the deposit manually. */
+      if (String(g.flow || '') === 'deposit' && expected.closest && expected.closest('a[href="/deposit"]')) {
+        stopGuideLocal();
+        return;
+      }
       stepDone(g, 'click', {});
       return;
     }
