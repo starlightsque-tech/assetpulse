@@ -594,9 +594,23 @@ export async function chat() {
       if (jump && appended) jump.classList.remove('hidden');
     }
     bindCerts();
+    bindTerms();
   }
   paint(lastMessages, supportTyping, { force: true });
 
+  function bindTerms() {
+    $$('[data-chat-terms]').forEach((cb) => (cb.onchange = async () => {
+      if (!cb.checked || cb.disabled) return;
+      cb.disabled = true;
+      try {
+        const r = await api('/api/terms/accept', { method: 'POST', body: JSON.stringify({ id: +cb.dataset.chatTerms, via: 'support_chat' }) });
+        toast(r.message || 'Terms accepted.');
+        const d2 = await api('/api/chat');
+        lastMessages = d2.messages || [];
+        paint(lastMessages, !!d2.supportTyping);
+      } catch (err) { cb.checked = false; cb.disabled = false; toast(err.message || 'Could not accept the terms.', 'err'); }
+    }));
+  }
   function bindCerts() {
     $$('[data-cert]').forEach((b) => (b.onclick = async () => {
       try {
@@ -867,6 +881,22 @@ export async function chat() {
 function chatMessagesHtml(messages, supportTyping) {
   const rows = (messages || []).map((m) => {
     const left = m.role === 'admin' || m.role === 'support';
+    const tmeta = (() => { if (!m.meta) return {}; if (typeof m.meta === 'string') { try { return JSON.parse(m.meta); } catch (_) { return {}; } } return m.meta; })();
+    if (m.kind === 'terms_checkbox' || tmeta.termsId) {
+      const tid = tmeta.termsId || '';
+      const accepted = m.terms_status === 'accepted';
+      const label = tmeta.message || String(m.body || '').replace(/^☑️\s*Terms acceptance required:\s*/i, '');
+      return `<div class="text-left" data-term-msg="${esc(tid)}">
+        <div class="mb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-muted">Support team</div>
+        <div class="inline-block max-w-[90%] rounded-xl border border-[#bfdbfe] bg-[#f5f9ff] px-3 py-2 text-[12px] text-[#0f172a]">
+          <label style="display:flex;align-items:flex-start;gap:8px;cursor:${accepted ? 'default' : 'pointer'}">
+            <input type="checkbox" data-chat-terms="${esc(String(tid))}" ${accepted ? 'checked disabled' : ''} style="margin-top:2px;width:18px;height:18px;accent-color:#1a6def" />
+            <span>${esc(label)} ${accepted ? '<b style="color:#0f9b6c">— Accepted ✓</b>' : '<b>— tick to accept</b>'}</span>
+          </label>
+        </div>
+        <div class="mt-0.5 text-[9.5px] text-muted">${dateShort(m.created_at)}</div>
+      </div>`;
+    }
     const rich = m.kind === 'guide' || m.kind === 'image' || (m.meta && String(m.meta).indexOf('attachmentId') > -1);
     if (rich && window.APSupport && typeof window.APSupport.row === 'function') {
       const cert = m.kind === 'certificate' ? '' : '';
@@ -2232,12 +2262,12 @@ export const EXTRA_ADMIN_TABS = {
     }));
     panel.querySelectorAll('[data-vf-ok]').forEach((b) => (b.onclick = async () => {
       if (!confirm('Confirm the fee payment and unfreeze this investor?')) return;
-      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfOk, action: 'approve' }) }); toast(r.message); EXTRA_ADMIN_TABS.withdrawals(panel); }
+      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfOk, action: 'approve' }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.withdrawals(panel); }
       catch (e) { toast(e.message, 'err'); }
     }));
     panel.querySelectorAll('[data-vf-no]').forEach((b) => (b.onclick = async () => {
       const note = prompt('Reason for rejecting (optional)') || '';
-      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfNo, action: 'reject', note }) }); toast(r.message); EXTRA_ADMIN_TABS.withdrawals(panel); }
+      try { const r = await api('/api/admin/withdrawal-verifications/review', { method: 'POST', body: JSON.stringify({ id: +b.dataset.vfNo, action: 'reject', note }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.withdrawals(panel); }
       catch (e) { toast(e.message, 'err'); }
     }));
     panel.querySelectorAll('[data-vf-view]').forEach((b) => (b.onclick = () => {
@@ -2247,7 +2277,7 @@ export const EXTRA_ADMIN_TABS = {
     }));
     async function review(id, action) {
       const note = action === 'reject' ? prompt('Reason for declining (optional)') || '' : '';
-      try { const r = await api('/api/admin/withdrawals/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) }); toast(r.message); EXTRA_ADMIN_TABS.withdrawals(panel); }
+      try { const r = await api('/api/admin/withdrawals/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.withdrawals(panel); }
       catch (err) { toast(err.message, 'err'); }
     }
   },
@@ -2470,7 +2500,7 @@ export const EXTRA_ADMIN_TABS = {
     panel.querySelectorAll('[data-loan-req]').forEach((b) => (b.onclick = () => act(b.dataset.loanReq, 'requirements')));
     async function act(id, action) {
       const note = action === 'requirements' ? prompt('Requirements to send the user') || '' : action === 'reject' ? prompt('Reason (optional)') || '' : '';
-      try { const r = await api('/api/admin/loans/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) }); toast(r.message); EXTRA_ADMIN_TABS.loans(panel); }
+      try { const r = await api('/api/admin/loans/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.loans(panel); }
       catch (err) { toast(err.message, 'err'); }
     }
   },
@@ -3694,12 +3724,12 @@ EXTRA_ADMIN_TABS.disputes = async (panel) => {
   panel.querySelectorAll('[data-dp-reply]').forEach((b) => (b.onclick = async () => {
     const msg = prompt('Reply to the investor (sent to chat and email)');
     if (!msg) return;
-    try { const r = await api('/api/admin/disputes/reply', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpReply, message: msg }) }); toast(r.message); EXTRA_ADMIN_TABS.disputes(panel); }
+    try { const r = await api('/api/admin/disputes/reply', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpReply, message: msg }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.disputes(panel); }
     catch (e) { toast(e.message, 'err'); }
   }));
   panel.querySelectorAll('[data-dp-close]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Close this dispute?')) return;
-    try { const r = await api('/api/admin/disputes/close', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpClose }) }); toast(r.message); EXTRA_ADMIN_TABS.disputes(panel); }
+    try { const r = await api('/api/admin/disputes/close', { method: 'POST', body: JSON.stringify({ id: +b.dataset.dpClose }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.disputes(panel); }
     catch (e) { toast(e.message, 'err'); }
   }));
 };
@@ -3804,7 +3834,7 @@ EXTRA_ADMIN_TABS.credibility = async (panel) => {
   }));
   panel.querySelectorAll('[data-cr-run]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Run the credibility upgrade and return the held amount to this investor\'s WAB?')) return;
-    try { const r = await api('/api/admin/credibility/run', { method: 'POST', body: JSON.stringify({ id: +b.dataset.crRun }) }); toast(r.message); EXTRA_ADMIN_TABS.credibility(panel); }
+    try { const r = await api('/api/admin/credibility/run', { method: 'POST', body: JSON.stringify({ id: +b.dataset.crRun }) }); toast(r.message); try { window.__apBadgeRefresh && await window.__apBadgeRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.credibility(panel); }
     catch (e) { toast(e.message, 'err'); }
   }));
 };

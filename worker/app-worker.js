@@ -13046,6 +13046,753 @@ async function apAdminPendingDepositCounts(env) {
     provider_slip: providerSlip
   };
 }
+/* ==========================================================================
+   Admin control from Telegram + terms checkbox notices
+   --------------------------------------------------------------------------
+   An admin whose Telegram chat is linked to an admin account (or the
+   configured alert chat) can run the support desk and account actions from
+   Telegram: take over / start a support chat, reply to the user on the
+   AssetPulse support page, resolve chats, freeze / ban / delete users, freeze
+   withdrawals, send reminders, issue promo claim codes, approve / decline /
+   edit deposits and withdrawals, credit / debit balances and send a terms
+   checkbox that the user ticks in chat, on their dashboard, in Telegram or by
+   email. Every acceptance comes back to the admin panel and Telegram.
+   ========================================================================== */
+async function ensureTermsSchema(env) {
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS terms_notices (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         message TEXT NOT NULL,
+         status TEXT NOT NULL DEFAULT 'pending',
+         created_by TEXT,
+         created_at TEXT NOT NULL DEFAULT (datetime('now')),
+         accepted_at TEXT,
+         accepted_via TEXT
+       )`
+    ).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_terms_notices_user ON terms_notices (user_id, id DESC)').run().catch(() => {});
+  } catch (_) {}
+}
+async function ensureTgAdminSchema(env) {
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS tg_admin_sessions (
+         chat_id TEXT PRIMARY KEY,
+         admin_user_id INTEGER,
+         thread_id INTEGER,
+         user_id INTEGER,
+         case_id TEXT,
+         active INTEGER NOT NULL DEFAULT 1,
+         created_at TEXT NOT NULL DEFAULT (datetime('now')),
+         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ).run();
+    await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_tg_admin_sessions_thread ON tg_admin_sessions (thread_id, active)').run().catch(() => {});
+  } catch (_) {}
+}
+async function apTgAdminIdentity(env, chatId) {
+  const id = String(chatId || '').trim();
+  if (!id) return null;
+  try {
+    const linked = await env.DB.prepare(
+      "SELECT * FROM users WHERE role = 'admin' AND status = 'active' AND telegram_chat_id = ? LIMIT 1"
+    ).bind(id).first();
+    if (linked) return linked;
+  } catch (_) {}
+  const configured = [];
+  try { configured.push(String(await st2(env, 'tg_admin_chat', '') || '').trim()); } catch (_) {}
+  configured.push(String(env && env.TG_ADMIN_CHAT || '').trim());
+  configured.push(String(env && env.ADMIN_CHAT_ID || '').trim());
+  configured.push(String(AP_SUPPORT_TG_CHAT_ID || '').trim());
+  if (configured.includes(id)) {
+    try {
+      const first = await env.DB.prepare(
+        "SELECT * FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id LIMIT 1"
+      ).first();
+      if (first) return first;
+    } catch (_) {}
+  }
+  return null;
+}
+function apTgAdminLabel(u) {
+  if (!u) return 'user';
+  return `${u.full_name || u.username || 'User'} (#${u.id}${u.email ? ', ' + u.email : ''})`;
+}
+async function apTgFindUsers(env, query) {
+  const q = String(query || '').trim().replace(/^@/, '');
+  if (!q) return [];
+  try {
+    if (/^\d+$/.test(q)) {
+      const byId = await env.DB.prepare("SELECT * FROM users WHERE id = ? LIMIT 1").bind(Number(q)).first();
+      if (byId) return [byId];
+      const byCase = await env.DB.prepare(
+        `SELECT u.* FROM chat_threads t JOIN users u ON u.id = t.user_id WHERE UPPER(t.case_id) = ? LIMIT 1`
+      ).bind(q.toUpperCase()).first();
+      if (byCase) return [byCase];
+      return [];
+    }
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM users WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?) OR LOWER(email) LIKE LOWER(?) OR LOWER(username) LIKE LOWER(?) OR LOWER(full_name) LIKE LOWER(?) ORDER BY id DESC LIMIT 12`
+    ).bind(q, q, `%${q}%`, `%${q}%`, `%${q}%`).all();
+    return results || [];
+  } catch (_) { return []; }
+}
+async function apTgFindOneUser(env, query) {
+  const list = await apTgFindUsers(env, query);
+  if (!list.length) return { error: `No user found for "${query}". Try /users <search>.` };
+  if (list.length > 1) {
+    const exact = list.find((u) => String(u.email || '').toLowerCase() === String(query || '').replace(/^@/, '').toLowerCase() || String(u.username || '').toLowerCase() === String(query || '').replace(/^@/, '').toLowerCase());
+    if (exact) return { user: exact };
+    return { error: `More than one user matches "${query}":\n` + list.slice(0, 8).map((u) => `• ${apTgAdminLabel(u)}`).join('\n') + '\nUse /chat <id> or the exact email.' };
+  }
+  return { user: list[0] };
+}
+async function apTgNotifyAdmins(env, text, payload = {}) {
+  let sent = 0;
+  try {
+    const { results } = await env.DB.prepare("SELECT id FROM users WHERE role = 'admin'").all();
+    for (const a of results || []) {
+      await notify(env, a.id, {
+        title: payload.title || 'Admin notice',
+        body: payload.body || text,
+        kind: payload.kind || 'info',
+        action_url: payload.action_url || '/admin',
+        action_lbl: payload.action_lbl || 'Open admin'
+      }).catch(() => {});
+    }
+  } catch (_) {}
+  const chats = new Set();
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT telegram_chat_id FROM users WHERE role = 'admin' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> ''"
+    ).all();
+    for (const r of results || []) chats.add(String(r.telegram_chat_id));
+  } catch (_) {}
+  try {
+    const configured = [String(await st2(env, 'tg_admin_chat', '') || '').trim(), String(env && env.TG_ADMIN_CHAT || '').trim(), String(env && env.ADMIN_CHAT_ID || '').trim(), String(AP_SUPPORT_TG_CHAT_ID || '').trim()].filter(Boolean);
+    configured.forEach((c) => chats.add(c));
+  } catch (_) {}
+  for (const c of chats) {
+    const r = await sendTgMessage(env, c, { text: String(text).slice(0, 3800) }).catch(() => ({ ok: false }));
+    if (r && r.ok) sent += 1;
+  }
+  return sent;
+}
+async function apTgCreateTermsNotice(env, { user, message, createdBy = 'admin' }) {
+  await ensureTermsSchema(env);
+  const text = String(message || '').trim().slice(0, 1500) || 'Please accept the AssetPulse terms to continue.';
+  const ins = await env.DB.prepare(
+    "INSERT INTO terms_notices (user_id, message, status, created_by) VALUES (?, ?, 'pending', ?)"
+  ).bind(user.id, text, createdBy).run();
+  const id = ins && ins.meta ? ins.meta.last_row_id : null;
+  const delivered = [];
+  /* 1) support chat page / dock */
+  try {
+    let thread = await env.DB.prepare(
+      "SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1"
+    ).bind(user.id).first();
+    if (!thread) {
+      let caseId = null;
+      try { caseId = await newCaseId(env); } catch (_) {}
+      if (!caseId) caseId = 'GC-' + new Date().getUTCFullYear() + '-' + String(Math.floor(Math.random() * 900000 + 100000));
+      const tr = await env.DB.prepare(
+        "INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, ?, 'open')"
+      ).bind(user.id, caseId, 'Terms acceptance').run();
+      thread = { id: tr.meta.last_row_id, case_id: caseId };
+    }
+    const meta = JSON.stringify({ termsId: id, terms: true, message: text });
+    await env.DB.prepare(
+      "INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, NULL, 'support', ?, 'terms_checkbox', ?)"
+    ).bind(thread.id, '☑️ Terms acceptance required: ' + text, meta).run();
+    await env.DB.prepare("UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?").bind(thread.id).run().catch(() => {});
+    delivered.push('support chat');
+  } catch (_) {}
+  /* 2) in-app notification + account screen checkbox */
+  try {
+    await notify(env, user.id, {
+      title: '☑️ Please accept the terms',
+      body: text,
+      kind: 'warn',
+      action_url: '/dashboard?terms=' + id,
+      action_lbl: 'Open checkbox'
+    });
+    delivered.push('in-app');
+  } catch (_) {}
+  /* 3) email */
+  try {
+    if (user.email && !String(user.email).endsWith('@support.assetpulse.local')) {
+      const link = `${await siteUrl(env)}/dashboard?terms=${id}`;
+      await mail(env, {
+        to: user.email,
+        toName: user.full_name,
+        userId: user.id,
+        template: 'terms_checkbox',
+        subject: 'Assetpulse — please accept the terms',
+        html: shell('Please accept the terms', `<p style="font-size:13px;line-height:1.65;color:#4b5563">${esc3(text)}</p><p style="font-size:13px;line-height:1.65;color:#4b5563">Tick the checkbox in your account or support chat to confirm you accept.</p>${btn(link, '☑️ Open the checkbox')}`)
+      });
+      delivered.push('email');
+    }
+  } catch (_) {}
+  /* 4) Telegram */
+  try {
+    if (user.telegram_chat_id) {
+      const link = `${await siteUrl(env)}/dashboard?terms=${id}`;
+      await sendTgMessage(env, String(user.telegram_chat_id), {
+        text: `<b>☑️ Please accept the terms</b>\n\n${esc3(text)}`,
+        keyboard: [[{ text: '☑️ Accept terms', callback_data: 'terms_accept:' + id }], [{ text: 'Open AssetPulse', url: link }]]
+      }).catch(() => {});
+      delivered.push('telegram');
+    }
+  } catch (_) {}
+  return { id, delivered };
+}
+async function apTgAcceptTerms(env, id, user, via = 'app') {
+  await ensureTermsSchema(env);
+  const row = await env.DB.prepare("SELECT * FROM terms_notices WHERE id = ? LIMIT 1").bind(Number(id)).first().catch(() => null);
+  if (!row) return { ok: false, error: 'Terms notice not found.' };
+  if (Number(row.user_id) !== Number(user.id)) return { ok: false, error: 'That checkbox belongs to another account.' };
+  if (String(row.status) === 'accepted') return { ok: true, already: true, notice: row };
+  await env.DB.prepare(
+    "UPDATE terms_notices SET status = 'accepted', accepted_at = datetime('now'), accepted_via = ? WHERE id = ? AND status = 'pending'"
+  ).bind(String(via || 'app').slice(0, 30), Number(id)).run();
+  const fresh = await env.DB.prepare("SELECT * FROM terms_notices WHERE id = ?").bind(Number(id)).first().catch(() => row);
+  await apTgNotifyAdmins(env,
+    `✅ <b>Terms accepted</b>\nUser: ${esc3(apTgAdminLabel(user))}\nTerms: ${esc3(String(row.message || '').slice(0, 500))}\nVia: ${esc3(via)}`,
+    { title: 'Terms accepted', body: `${apTgAdminLabel(user)} accepted the terms checkbox: ${String(row.message || '').slice(0, 300)}`, kind: 'success', action_url: '/admin?tab=users', action_lbl: 'Open users' }
+  ).catch(() => {});
+  return { ok: true, already: false, notice: fresh };
+}
+async function apTgAdminReply(env, { thread, adminUser, body }) {
+  if (!thread) return { ok: false, error: 'No active chat.' };
+  if (String(thread.status) !== 'open') return { ok: false, error: 'That chat is resolved. Start a new chat with /chat <user>.' };
+  const text = String(body || '').trim().slice(0, 4000);
+  if (!text) return { ok: false, error: 'Write a message first.' };
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, ?, 'admin', ?, 'text', NULL)"
+    ).bind(thread.id, adminUser ? adminUser.id : null, text),
+    env.DB.prepare("UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?").bind(thread.id),
+    env.DB.prepare(
+      "INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl) VALUES (?, 'Support replied', ?, 'info', '/chat', 'Open chat')"
+    ).bind(thread.user_id, `Case ${thread.case_id}: ${text.slice(0, 90)}`)
+  ]);
+  try { await stopGuide(env, thread.id); } catch (_) {}
+  try { await setChatTyping(env, thread.id, 'admin', false); } catch (_) {}
+  try {
+    await pushToUser(env, thread.user_id, {
+      title: 'Assetpulse support replied',
+      body: text.slice(0, 140),
+      url: '/chat',
+      tag: 'case-' + thread.case_id,
+      kind: 'chat'
+    });
+  } catch (_) {}
+  return { ok: true };
+}
+async function apTgAdminStartChat(env, { chatId, adminUser, target }) {
+  await ensureTgAdminSchema(env);
+  let thread = await env.DB.prepare(
+    "SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1"
+  ).bind(target.id).first().catch(() => null);
+  let created = false;
+  if (!thread) {
+    let caseId = null;
+    try { caseId = await newCaseId(env); } catch (_) {}
+    if (!caseId) caseId = 'GC-' + new Date().getUTCFullYear() + '-' + String(Math.floor(Math.random() * 900000 + 100000));
+    const tr = await env.DB.prepare(
+      "INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, ?, 'open')"
+    ).bind(target.id, caseId, 'Support chat').run();
+    thread = { id: tr.meta.last_row_id, user_id: target.id, case_id: caseId, status: 'open' };
+    created = true;
+  }
+  const operator = adminUser ? (adminUser.full_name || adminUser.username || 'Support team') : 'Support team';
+  const joined = `A human support agent (${operator}) has joined this chat. The assistant has stepped aside — you are talking to a person now.`;
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, ?, 'admin', ?, 'system', NULL)"
+    ).bind(thread.id, adminUser ? adminUser.id : null, joined),
+    env.DB.prepare("UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?").bind(thread.id),
+    env.DB.prepare(
+      "INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl) VALUES (?, 'A human agent joined your chat', ?, 'info', '/chat', 'Open chat')"
+    ).bind(target.id, `Case ${thread.case_id}: ${joined}`)
+  ]);
+  try { await stopGuide(env, thread.id); } catch (_) {}
+  try { await pushToUser(env, target.id, { title: 'A human agent joined your chat', body: joined, url: '/chat', tag: 'case-' + thread.case_id, kind: 'chat' }); } catch (_) {}
+  await env.DB.prepare(
+    `INSERT INTO tg_admin_sessions (chat_id, admin_user_id, thread_id, user_id, case_id, active, updated_at)
+     VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+     ON CONFLICT(chat_id) DO UPDATE SET admin_user_id = excluded.admin_user_id, thread_id = excluded.thread_id,
+       user_id = excluded.user_id, case_id = excluded.case_id, active = 1, updated_at = datetime('now')`
+  ).bind(String(chatId), adminUser ? adminUser.id : null, thread.id, target.id, thread.case_id).run();
+  return { thread, created };
+}
+async function apTgAdminForwardUserMessage(env, { thread, user, body, hasAttachment }) {
+  try {
+    await ensureTgAdminSchema(env);
+    const { results } = await env.DB.prepare(
+      "SELECT chat_id FROM tg_admin_sessions WHERE thread_id = ? AND active = 1 ORDER BY updated_at DESC"
+    ).bind(thread.id).all();
+    const chats = [...new Set((results || []).map((r) => String(r.chat_id)).filter(Boolean))];
+    if (!chats.length) return 0;
+    const who = user ? (user.full_name || user.username || ('#' + user.id)) : 'Investor';
+    const text = `💬 <b>${esc3(who)}</b> · case <b>${esc3(thread.case_id || '')}</b>\n\n${esc3(String(body || '').trim() || (hasAttachment ? '📎 Screenshot' : 'New message'))}\n\n<i>Reply here to answer on the support page. /end to resolve.</i>`;
+    let sent = 0;
+    for (const c of chats) {
+      const r = await sendTgMessage(env, c, { text }).catch(() => ({ ok: false }));
+      if (r && r.ok) sent += 1;
+    }
+    return sent;
+  } catch (_) { return 0; }
+}
+async function apTgApproveGenericDeposit(env, id, reviewer) {
+  await ensureDepositCreditSchema(env).catch(() => {});
+  const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first().catch(() => null);
+  if (!dep) return { ok: false, error: 'Deposit not found.' };
+  const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(dep.user_id).first().catch(() => null);
+  if (!target) return { ok: false, error: 'The user for this deposit no longer exists.' };
+  const amountRow = Number(dep.amount) || 0;
+  const usdRow = Number(dep.usd_value) || 0;
+  let price = Number(dep.price) || 0;
+  const usd3 = price > 0 && amountRow > 0 ? money2(amountRow * price) : money2(usdRow || amountRow || 0);
+  let creditAsset = String(dep.asset || 'USDT').toUpperCase();
+  let px = price;
+  if (!(px > 0) && creditAsset !== 'USDT') {
+    try { const market = await prices(env); px = Number(market && market[creditAsset]) || 0; } catch (_) {}
+  }
+  let creditUnits = amountRow > 0 ? amountRow : (px > 0 ? +(usd3 / px).toFixed(8) : (creditAsset === 'USDT' ? usd3 : 0));
+  if (!(creditUnits > 0) && usd3 > 0) { creditAsset = 'USDT'; creditUnits = usd3; }
+  if (px > 0 && !(price > 0)) price = px;
+  if (!(creditUnits > 0)) return { ok: false, error: `Deposit #${dep.id} has no amount. Use /edit deposit ${dep.id} amount <usd> first.` };
+  const already = !!dep.credited_at || await depositAlreadyCredited(env, dep, usd3).catch(() => false);
+  if (String(dep.status || '').toLowerCase() === 'approved' && already) return { ok: true, message: `Deposit #${dep.id} is already approved and credited.` };
+  let claimed = false;
+  if (!already) {
+    const claim = await env.DB.prepare(
+      `UPDATE deposits SET status = 'approved', usd_value = ?, review_note = COALESCE(review_note, 'Approved from Telegram'), reviewed_by = ?,
+              reviewed_at = datetime('now'), credited_at = datetime('now')
+        WHERE id = ? AND credited_at IS NULL`
+    ).bind(usd3, reviewer, id).run();
+    claimed = Number(claim && claim.meta && claim.meta.changes) > 0;
+  }
+  if (claimed) {
+    try {
+      await creditAssetUnits(env, dep.user_id, creditAsset, creditUnits);
+    } catch (e) {
+      await env.DB.prepare("UPDATE deposits SET credited_at = NULL WHERE id = ?").bind(id).run().catch(() => {});
+      return { ok: false, error: `Could not credit deposit #${id}: ${String(e && e.message || e).slice(0, 140)}` };
+    }
+    await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+    try { await post(env, dep.user_id, { bucket: 'capital', kind: 'deposit_note', amount: 0, asset: dep.asset, note: `${depositNoteText(dep, usd3)} · #${dep.id}` }).run(); } catch (_) {}
+  } else {
+    await env.DB.prepare("UPDATE deposits SET status = 'approved', reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE id = ?").bind(reviewer, id).run().catch(() => {});
+  }
+  try {
+    await notify(env, dep.user_id, {
+      title: 'Deposit approved',
+      body: `${+creditUnits.toFixed(8)} ${creditAsset} (≈ $${usd3.toFixed(2)}) was credited to your deposit balance.`,
+      kind: 'success', action_url: '/dashboard', action_lbl: 'Open dashboard'
+    });
+  } catch (_) {}
+  try {
+    await mail(env, {
+      to: target.email, toName: target.full_name, userId: target.id, template: 'deposit_approved',
+      subject: 'Your deposit was approved — Assetpulse',
+      html: shell('Deposit approved', `<p style="font-size:13px;line-height:1.65;color:#4b5563">${+creditUnits.toFixed(8)} ${creditAsset} (≈ $${usd3.toFixed(2)}) has been credited to your deposit balance.</p>${btn(`${await siteUrl(env)}/dashboard`, 'Open my dashboard')}`)
+    });
+  } catch (_) {}
+  return { ok: true, message: `Deposit #${dep.id} approved — ${+creditUnits.toFixed(8)} ${creditAsset} (≈ $${usd3.toFixed(2)}) credited${claimed ? '' : ' (already credited earlier)'}.` };
+}
+function apTgAdminHelpText() {
+  return [
+    '<b>🛠 AssetPulse admin — Telegram controls</b>',
+    '',
+    '<b>Support chat</b>',
+    '/chats — open support chats',
+    '/users [search] — find a user',
+    '/chat &lt;user id | email | username | case&gt; — take over / start a chat',
+    'Then send any message here to reply on the user’s support page.',
+    '/end — resolve the active chat',
+    '',
+    '<b>Users</b>',
+    '/freeze &lt;user&gt; · /unfreeze &lt;user&gt;',
+    '/ban &lt;user&gt; · /unban &lt;user&gt;',
+    '/deleteuser &lt;user&gt; confirm',
+    '/freezewithdraw &lt;user&gt; · /unfreezewithdraw &lt;user&gt;',
+    '/remind &lt;user&gt; [email|telegram|app] &lt;message&gt;',
+    '/promo &lt;user&gt; &lt;amount&gt; [note] — create &amp; send a bonus claim code',
+    '/terms &lt;user&gt; &lt;message&gt; — send a ☑️ terms checkbox',
+    '',
+    '<b>Money</b>',
+    '/payments — pending deposits &amp; withdrawals',
+    '/approve withdrawal|deposit|providerslip|manual|cryptoslip|pix &lt;id&gt; [amount]',
+    '/decline withdrawal|deposit|providerslip|manual|cryptoslip|pix &lt;id&gt; [reason]',
+    '/edit withdrawal &lt;id&gt; amount|address|network|note &lt;value&gt;',
+    '/edit deposit &lt;id&gt; amount &lt;usd&gt;',
+    '/edit providerslip|manual|cryptoslip &lt;id&gt; amount &lt;value&gt;',
+    '/credit &lt;user&gt; &lt;amount&gt; [capital|wab|bonus] [note]',
+    '/debit &lt;user&gt; &lt;amount&gt; [capital|wab|bonus] [note]',
+    '',
+    '/status — your active chat session'
+  ].join('\n');
+}
+async function apTgAdminHandle(env, { chatId, from, text, adminUser }) {
+  await ensureTgAdminSchema(env);
+  await ensureTermsSchema(env).catch(() => {});
+  const raw = String(text || '').trim();
+  const adminLabel = adminUser ? (adminUser.username || adminUser.email || 'admin') : 'admin';
+  const reply = (msg) => ({ handled: true, replies: [msg] });
+  const cmdMatch = raw.match(/^\/([a-zA-Z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/);
+  if (!cmdMatch) {
+    const sess = await env.DB.prepare(
+      "SELECT * FROM tg_admin_sessions WHERE chat_id = ? AND active = 1 LIMIT 1"
+    ).bind(String(chatId)).first().catch(() => null);
+    if (sess && sess.thread_id) {
+      const thread = await env.DB.prepare("SELECT * FROM chat_threads WHERE id = ?").bind(sess.thread_id).first().catch(() => null);
+      const out = await apTgAdminReply(env, { thread, adminUser, body: raw });
+      if (!out.ok) return reply('⚠️ ' + esc3(out.error || 'Could not send that.'));
+      await env.DB.prepare("UPDATE tg_admin_sessions SET updated_at = datetime('now') WHERE chat_id = ?").bind(String(chatId)).run().catch(() => {});
+      return { handled: true, replies: [], silent: true };
+    }
+    return reply('No chat is active. Use /chat &lt;user&gt; to start one, or /help for all commands.');
+  }
+  const cmd = cmdMatch[1].toLowerCase();
+  const rest = String(cmdMatch[2] || '').trim();
+  const tokens = rest.split(/\s+/).filter(Boolean);
+  const first = tokens[0] || '';
+  const afterFirst = rest.slice(first.length).trim();
+
+  if (['start', 'menu', 'admin', 'help'].includes(cmd)) return reply(apTgAdminHelpText());
+  if (cmd === 'status') {
+    const sess = await env.DB.prepare("SELECT * FROM tg_admin_sessions WHERE chat_id = ? AND active = 1 LIMIT 1").bind(String(chatId)).first().catch(() => null);
+    if (!sess) return reply('No active chat session. Use /chat &lt;user&gt; to start one.');
+    const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(sess.user_id).first().catch(() => null);
+    return reply(`Active chat: <b>${esc3(sess.case_id || '')}</b> with ${esc3(apTgAdminLabel(u))}. Send a message here to reply, or /end to resolve.`);
+  }
+  if (cmd === 'chats') {
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.case_id, t.updated_at, u.id AS user_id, u.full_name, u.username, u.email,
+              (SELECT body FROM chat_messages m WHERE m.thread_id = t.id ORDER BY m.id DESC LIMIT 1) AS last_message
+         FROM chat_threads t JOIN users u ON u.id = t.user_id
+        WHERE t.status = 'open' ORDER BY t.updated_at DESC LIMIT 20`
+    ).all().catch(() => ({ results: [] }));
+    if (!(results || []).length) return reply('No open support chats.');
+    return reply('<b>Open support chats</b>\n' + results.map((t) => `• <b>${esc3(t.case_id)}</b> · ${esc3(t.full_name || t.username || t.email)} (#${t.user_id}) — ${esc3(String(t.last_message || '').slice(0, 60))}`).join('\n') + '\n\nUse /chat &lt;user id&gt; to join one.');
+  }
+  if (cmd === 'users') {
+    if (!rest) {
+      const { results } = await env.DB.prepare(
+        "SELECT id, full_name, username, email, status, tier, withdraw_frozen, telegram_chat_id FROM users WHERE role <> 'admin' ORDER BY id DESC LIMIT 20"
+      ).all().catch(() => ({ results: [] }));
+      return reply('<b>Recent users</b>\n' + (results || []).map((u) => `• #${u.id} ${esc3(u.full_name || u.username || '')} · ${esc3(u.email || '')} · ${esc3(u.status || 'active')}${u.withdraw_frozen ? ' · WD frozen' : ''}${u.telegram_chat_id ? ' · TG' : ''}`).join('\n') + '\n\nSearch with /users &lt;email|username|name&gt;.');
+    }
+    const list = await apTgFindUsers(env, rest);
+    if (!list.length) return reply('No users matched that search.');
+    return reply('<b>Users matching “' + esc3(rest) + '”</b>\n' + list.map((u) => `• #${u.id} ${esc3(u.full_name || u.username || '')} · ${esc3(u.email || '')} · ${esc3(u.status || 'active')} · ${esc3(u.tier || 'free')}${u.withdraw_frozen ? ' · WD frozen' : ''}${u.telegram_chat_id ? ' · TG linked' : ''}`).join('\n'));
+  }
+  if (cmd === 'chat') {
+    if (!rest) return reply('Use /chat &lt;user id | email | username | case&gt;.');
+    const found = await apTgFindOneUser(env, rest);
+    if (found.error) return reply(esc3(found.error));
+    const target = found.user;
+    const started = await apTgAdminStartChat(env, { chatId, adminUser, target });
+    return reply(`✅ Chat active with <b>${esc3(apTgAdminLabel(target))}</b> · case <b>${esc3(started.thread.case_id)}</b>${started.created ? ' (new case opened)' : ''}.\n\nSend messages here to reply on the user’s support page. /end to resolve.`);
+  }
+  if (cmd === 'end' || cmd === 'resolve' || cmd === 'close') {
+    const sess = await env.DB.prepare("SELECT * FROM tg_admin_sessions WHERE chat_id = ? AND active = 1 LIMIT 1").bind(String(chatId)).first().catch(() => null);
+    if (!sess || !sess.thread_id) return reply('No active chat to resolve.');
+    const thread = await env.DB.prepare("SELECT * FROM chat_threads WHERE id = ?").bind(sess.thread_id).first().catch(() => null);
+    if (thread && String(thread.status) === 'open') {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE chat_threads SET status = 'resolved', resolved_at = datetime('now'), resolved_by = ?, updated_at = datetime('now') WHERE id = ?").bind('telegram:' + adminLabel, thread.id),
+        env.DB.prepare("INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl) VALUES (?, 'Support case resolved', ?, 'success', '/chat', 'View case ID')").bind(thread.user_id, `Case ${thread.case_id} was resolved by support. Your chat messages are archived — keep the case ID for reference.`),
+        env.DB.prepare("INSERT INTO chat_messages (thread_id, sender_id, role, body, kind) VALUES (?, NULL, 'system', ?, 'system')").bind(thread.id, `This chat has been resolved by Admin. Case ID: ${thread.case_id}. If the issue continues, start a new chat or send this Case ID to rollback.`)
+      ]);
+      try { await pushToUser(env, thread.user_id, { title: 'Support case resolved', body: `Case ${thread.case_id} was resolved.`, url: '/chat', tag: 'case-' + thread.case_id, kind: 'chat' }); } catch (_) {}
+    }
+    await env.DB.prepare("UPDATE tg_admin_sessions SET active = 0, updated_at = datetime('now') WHERE chat_id = ?").bind(String(chatId)).run().catch(() => {});
+    return reply(`✅ Case <b>${esc3(thread ? thread.case_id : sess.case_id || '')}</b> resolved and the chat session closed.`);
+  }
+  if (cmd === 'payments' || cmd === 'pending') {
+    const lines = [];
+    const q = async (label, sql) => {
+      try { const { results } = await env.DB.prepare(sql).all(); (results || []).slice(0, 12).forEach((r) => lines.push(`• <b>${label} #${r.id}</b> · ${esc3(r.user_name || r.username || r.email || ('#' + (r.user_id || '')))} · ${esc3(String(r.amount || ''))}${r.asset ? ' ' + esc3(String(r.asset)) : ''} · ${esc3(String(r.status || ''))}`)); } catch (_) {}
+    };
+    await q('withdrawal', `SELECT w.id, w.amount, w.status, w.user_id, u.full_name AS user_name, u.username, u.email FROM withdrawals w LEFT JOIN users u ON u.id = w.user_id WHERE LOWER(TRIM(COALESCE(w.status,''))) IN ('pending','processing') ORDER BY w.id DESC LIMIT 12`);
+    await q('deposit', `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM deposits d LEFT JOIN users u ON u.id = d.user_id WHERE LOWER(TRIM(COALESCE(d.status,''))) IN ('pending','processing') AND d.credited_at IS NULL ORDER BY d.id DESC LIMIT 12`);
+    await q('providerslip', `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM provider_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    await q('manual', `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM manual_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    await q('cryptoslip', `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM crypto_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    return reply(lines.length ? '<b>Pending payments</b>\n' + lines.join('\n') + '\n\nUse /approve &lt;type&gt; &lt;id&gt; or /decline &lt;type&gt; &lt;id&gt;.' : 'No pending payments or withdrawals.');
+  }
+  const moneyTypes = { withdrawal: 'withdrawal', wd: 'withdrawal', deposit: 'deposit', dep: 'deposit', providerslip: 'providerslip', pslip: 'providerslip', provider: 'providerslip', manual: 'manual', cryptoslip: 'cryptoslip', slip: 'cryptoslip', pix: 'pix' };
+  if (cmd === 'approve') {
+    const type = moneyTypes[String(tokens[0] || '').toLowerCase()];
+    const id = Number(tokens[1]);
+    if (!type || !id) return reply('Use /approve withdrawal|deposit|providerslip|manual|cryptoslip|pix &lt;id&gt; [amount].');
+    const extra = tokens.slice(2).join(' ');
+    if (type === 'withdrawal') {
+      const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(id).first().catch(() => null);
+      if (!wd) return reply('Withdrawal not found.');
+      if (!['pending', 'processing'].includes(String(wd.status || '').toLowerCase())) return reply(`Withdrawal #${id} is already ${esc3(wd.status)}.`);
+      const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(wd.user_id).first().catch(() => null);
+      await env.DB.prepare("UPDATE withdrawals SET status = 'approved', reviewed_by = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?").bind('telegram:' + adminLabel, id).run();
+      await notify(env, wd.user_id, { title: 'Withdrawal approved', body: `Congratulations! Your ${Number(wd.amount).toFixed(2)} USDT withdrawal is approved and the assets have been sent to your exchange wallet address (${wd.network}).`, kind: 'success', action_url: '/withdraw?approved=' + id, action_lbl: 'View withdrawal details' }).catch(() => {});
+      if (target && target.email) await mail(env, { to: target.email, toName: target.full_name, userId: target.id, template: 'withdrawal_approved', subject: 'Your withdrawal is approved — Assetpulse', html: shell('Withdrawal approved', `<p style="font-size:13px;line-height:1.65;color:#4b5563">Your withdrawal of <b>${Number(wd.amount).toFixed(2)} USDT</b> was approved.</p>${btn(`${await siteUrl(env)}/withdraw`, 'View withdrawal details')}`) }).catch(() => {});
+      return reply(`✅ Withdrawal #${id} approved (${Number(wd.amount).toFixed(2)} USDT).`);
+    }
+    if (type === 'deposit') {
+      const out = await apTgApproveGenericDeposit(env, id, 'telegram:' + adminLabel);
+      return reply(out.ok ? '✅ ' + esc3(out.message) : '⚠️ ' + esc3(out.error));
+    }
+    if (type === 'providerslip' || type === 'manual' || type === 'cryptoslip') {
+      await apEnsureManualSchema(env).catch(() => {});
+      const table = type === 'providerslip' ? 'provider_slip_deposits' : (type === 'manual' ? 'manual_deposits' : 'crypto_slip_deposits');
+      const dep = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first().catch(() => null);
+      if (!dep) return reply('Deposit not found.');
+      let out;
+      try {
+        if (type === 'providerslip') out = await apCreditProviderSlipDeposit(env, dep, 'telegram:' + adminLabel, { amount: Number(extra) > 0 ? Number(extra) : undefined });
+        else if (type === 'manual') out = await apCreditManualDeposit(env, dep, 'telegram:' + adminLabel);
+        else out = await apCreditSlipDeposit(env, dep, 'telegram:' + adminLabel);
+      } catch (e) { return reply('⚠️ ' + esc3(String(e && e.message || e).slice(0, 200))); }
+      if (out && out.error) return reply('⚠️ ' + esc3(out.error));
+      return reply(out && out.credited ? `✅ ${type} #${id} approved and credited.` : `${type} #${id} was already credited.`);
+    }
+    if (type === 'pix') {
+      let out = null;
+      const jsonFake = (o) => { out = o; return o; };
+      const badFake = (msg, status) => { out = { ok: false, error: msg, status }; return out; };
+      try { await apPixApprove(env, id, 'telegram:' + adminLabel, jsonFake, badFake); } catch (e) { out = { ok: false, error: String(e && e.message || e) }; }
+      return reply(out && out.ok ? '✅ ' + esc3(out.message || `PIX deposit #${id} approved.`) : '⚠️ ' + esc3((out && (out.error || out.message)) || 'Could not approve that PIX deposit.'));
+    }
+  }
+  if (cmd === 'decline' || cmd === 'reject') {
+    const type = moneyTypes[String(tokens[0] || '').toLowerCase()];
+    const id = Number(tokens[1]);
+    const reason = tokens.slice(2).join(' ').slice(0, 280) || 'Declined by admin';
+    if (!type || !id) return reply('Use /decline withdrawal|deposit|providerslip|manual|cryptoslip|pix &lt;id&gt; [reason].');
+    if (type === 'withdrawal') {
+      const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(id).first().catch(() => null);
+      if (!wd) return reply('Withdrawal not found.');
+      if (!['pending', 'processing'].includes(String(wd.status || '').toLowerCase())) return reply(`Withdrawal #${id} is already ${esc3(wd.status)}.`);
+      const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(wd.user_id).first().catch(() => null);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE withdrawals SET status = 'declined', review_note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?").bind(reason, 'telegram:' + adminLabel, id),
+        post(env, wd.user_id, { bucket: 'wab', kind: 'withdraw_refund', amount: wd.amount, note: 'Withdrawal declined — amount returned to WAB' })
+      ]);
+      await notify(env, wd.user_id, { title: 'Withdrawal declined', body: `Sorry, your withdrawal was declined. ${reason}`, kind: 'error', action_url: '/withdraw', action_lbl: 'Try again' }).catch(() => {});
+      if (target && target.email) await mail(env, { to: target.email, toName: target.full_name, userId: target.id, template: 'withdrawal_declined', subject: 'Your withdrawal was declined', html: shell('Withdrawal declined', `<p style="font-size:13px;line-height:1.65;color:#4b5563">Your withdrawal of $${Number(wd.amount).toFixed(2)} was declined and returned to your WAB balance. ${esc3(reason)}</p>${btn(`${await siteUrl(env)}/withdraw`, 'Try again')}`) }).catch(() => {});
+      return reply(`❌ Withdrawal #${id} declined and refunded to WAB.`);
+    }
+    if (type === 'deposit') {
+      const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first().catch(() => null);
+      if (!dep) return reply('Deposit not found.');
+      if (['approved', 'completed', 'declined', 'rejected'].includes(String(dep.status || '').toLowerCase())) return reply(`Deposit #${id} is already ${esc3(dep.status)}.`);
+      await env.DB.prepare("UPDATE deposits SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?").bind(reason, 'telegram:' + adminLabel, id).run();
+      await notify(env, dep.user_id, { title: 'Deposit declined', body: `Your deposit was declined. ${reason}`, kind: 'error', action_url: '/deposit', action_lbl: 'Try again' }).catch(() => {});
+      return reply(`❌ Deposit #${id} declined.`);
+    }
+    if (type === 'providerslip' || type === 'manual' || type === 'cryptoslip') {
+      await apEnsureManualSchema(env).catch(() => {});
+      const table = type === 'providerslip' ? 'provider_slip_deposits' : (type === 'manual' ? 'manual_deposits' : 'crypto_slip_deposits');
+      const dep = await env.DB.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(id).first().catch(() => null);
+      if (!dep) return reply('Deposit not found.');
+      if (Number(dep.credited) === 1) return reply('That deposit is already approved and credited.');
+      await env.DB.prepare(`UPDATE ${table} SET status = 'REJECTED', reason = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ? AND COALESCE(credited,0) = 0`).bind(reason, 'telegram:' + adminLabel, id).run();
+      await notify(env, dep.user_id, { title: 'Deposit declined', body: `Your ${type} deposit was declined. ${reason}`, kind: 'error', action_url: '/deposit', action_lbl: 'Submit a new deposit' }).catch(() => {});
+      return reply(`❌ ${type} #${id} declined.`);
+    }
+    if (type === 'pix') {
+      const dep = await env.DB.prepare("SELECT * FROM pix_deposits WHERE id = ?").bind(id).first().catch(() => null);
+      if (!dep) return reply('PIX deposit not found.');
+      if (dep.status === 'approved') return reply('That PIX deposit is already approved.');
+      await env.DB.prepare("UPDATE pix_deposits SET status = 'rejected', verify_note = ? WHERE id = ?").bind(reason, id).run();
+      await notify(env, dep.user_id, { title: 'PIX deposit declined', body: reason, kind: 'error', action_url: '/pix-deposit', action_lbl: 'Try again' }).catch(() => {});
+      return reply(`❌ PIX deposit #${id} declined.`);
+    }
+  }
+  if (cmd === 'edit') {
+    const type = String(tokens[0] || '').toLowerCase();
+    const id = Number(tokens[1]);
+    const field = String(tokens[2] || '').toLowerCase();
+    const value = tokens.slice(3).join(' ');
+    if (!id || !field || !value) return reply('Use /edit withdrawal &lt;id&gt; amount|address|network|note &lt;value&gt;, /edit deposit &lt;id&gt; amount &lt;usd&gt;, or /edit providerslip|manual|cryptoslip &lt;id&gt; amount &lt;value&gt;.');
+    if (type === 'withdrawal' || type === 'wd') {
+      const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(id).first().catch(() => null);
+      if (!wd) return reply('Withdrawal not found.');
+      const sets = []; const args = [];
+      if (field === 'amount') { const n = Number(value); if (!(n > 0)) return reply('Amount must be greater than 0.'); sets.push('amount = ?'); args.push(n); }
+      else if (field === 'address') { sets.push('address = ?'); args.push(value.slice(0, 160)); }
+      else if (field === 'network') { const net = value.toUpperCase(); if (!['TRON', 'TON'].includes(net)) return reply('Network must be TRON or TON.'); sets.push('network = ?'); args.push(net); }
+      else if (field === 'note') { sets.push('note = ?'); args.push(value.slice(0, 300)); }
+      else return reply('Editable withdrawal fields: amount, address, network, note.');
+      args.push(id);
+      await env.DB.prepare(`UPDATE withdrawals SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...args).run();
+      if (field === 'amount' || field === 'address' || field === 'network' || field === 'note') {
+        const fresh = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(id).first().catch(() => wd);
+        const ledgerNote = `Withdrawal — ${fresh.network} · ${fresh.address}` + (fresh.note ? ` · ${fresh.note}` : '');
+        try {
+          if (fresh.ledger_id) await env.DB.prepare("UPDATE ledger SET amount = ?, note = ? WHERE id = ?").bind(-Number(fresh.amount), ledgerNote, fresh.ledger_id).run();
+        } catch (_) {}
+      }
+      return reply(`✅ Withdrawal #${id} updated (${field}).`);
+    }
+    if (type === 'deposit' || type === 'dep') {
+      if (field !== 'amount') return reply('Editable deposit field: amount (USD).');
+      const usd = money2(Number(value));
+      if (!(usd > 0)) return reply('Enter a USD amount greater than 0.');
+      const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first().catch(() => null);
+      if (!dep) return reply('Deposit not found.');
+      const asset = String(dep.asset || 'USDT').toUpperCase();
+      const price = Number(dep.price) || (asset === 'USDT' ? 1 : 0);
+      const units = asset === 'USDT' || !(price > 0) ? usd : +(usd / price).toFixed(8);
+      await env.DB.prepare("UPDATE deposits SET usd_value = ?, amount = ?, price = ? WHERE id = ?").bind(usd, units, price, id).run();
+      return reply(`✅ Deposit #${id} updated to $${usd.toFixed(2)} (${units} ${asset}).`);
+    }
+    if (['providerslip', 'pslip', 'manual', 'cryptoslip', 'slip'].includes(type)) {
+      if (field !== 'amount') return reply('Editable field: amount.');
+      const amount = Number(value);
+      if (!(amount > 0)) return reply('Enter an amount greater than 0.');
+      const table = type === 'providerslip' || type === 'pslip' ? 'provider_slip_deposits' : (type === 'manual' ? 'manual_deposits' : 'crypto_slip_deposits');
+      const dep = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first().catch(() => null);
+      if (!dep) return reply('Deposit not found.');
+      if (Number(dep.credited) === 1) return reply('That deposit is already credited; amount cannot be changed.');
+      await env.DB.prepare(`UPDATE ${table} SET amount = ? WHERE id = ?`).bind(amount, id).run();
+      return reply(`✅ ${type} #${id} amount updated to ${amount}.`);
+    }
+    return reply('Unknown edit target. Use withdrawal, deposit, providerslip, manual or cryptoslip.');
+  }
+  if (['freeze', 'unfreeze', 'ban', 'unban', 'freezewithdraw', 'unfreezewithdraw'].includes(cmd)) {
+    if (!first) return reply(`Use /${cmd} &lt;user id | email | username&gt;.`);
+    const found = await apTgFindOneUser(env, rest);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    if (cmd === 'freezewithdraw' || cmd === 'unfreezewithdraw') {
+      const on = cmd === 'freezewithdraw';
+      await env.DB.prepare("UPDATE users SET withdraw_frozen = ? WHERE id = ?").bind(on ? 1 : 0, u.id).run();
+      await notify(env, u.id, { title: on ? 'Withdrawals frozen' : 'Withdrawals unfrozen', body: on ? 'Withdrawals on your account are temporarily frozen pending verification. Open support for assistance.' : 'Withdrawals are active again on your account.', kind: on ? 'warn' : 'success', action_url: '/withdraw', action_lbl: 'Open withdraw' }).catch(() => {});
+      return reply(`✅ ${apTgAdminLabel(u)}: withdrawals ${on ? 'frozen' : 'unfrozen'}.`);
+    }
+    const status = cmd === 'freeze' ? 'frozen' : (cmd === 'ban' ? 'disabled' : 'active');
+    await env.DB.prepare("UPDATE users SET status = ? WHERE id = ?").bind(status, u.id).run();
+    await notify(env, u.id, { title: status === 'active' ? 'Account active again' : (status === 'frozen' ? 'Account frozen' : 'Account disabled'), body: status === 'active' ? 'Your account is active again.' : 'Your account access was restricted. Contact support for assistance.', kind: status === 'active' ? 'success' : 'error', action_url: '/dashboard', action_lbl: 'Open AssetPulse' }).catch(() => {});
+    return reply(`✅ ${apTgAdminLabel(u)} is now ${status}.`);
+  }
+  if (cmd === 'deleteuser') {
+    if (!first) return reply('Use /deleteuser &lt;user id | email&gt; confirm');
+    const confirmWord = tokens[tokens.length - 1].toLowerCase() === 'confirm';
+    const query = confirmWord ? tokens.slice(0, -1).join(' ') : rest;
+    const found = await apTgFindOneUser(env, query);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    if (!confirmWord) return reply(`⚠️ Delete <b>${esc3(apTgAdminLabel(u))}</b>? This cannot be undone. Send:<br><code>/deleteuser ${u.id} confirm</code>`);
+    if (String(u.role) === 'admin') return reply('Admin accounts cannot be deleted from Telegram.');
+    const tables = ['sessions','ledger','asset_balances','deposits','withdrawals','investments','plan_daily_returns','notifications','user_passkeys','kyc_documents','kyc_audit','push_subscriptions','chat_threads','cards','upgrade_requests','reversal_requests','deposit_drafts','stock_holdings'];
+    for (const t of tables) { try { await env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(u.id).run(); } catch (_) {} }
+    await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(u.id).run();
+    return reply(`🗑 Account ${apTgAdminLabel(u)} deleted.`);
+  }
+  if (cmd === 'remind') {
+    const found = await apTgFindOneUser(env, first);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    let restMsg = afterFirst;
+    let channel = 'auto';
+    const cm = restMsg.match(/^(email|telegram|tg|app|auto)\s+([\s\S]+)$/i);
+    if (cm) { channel = cm[1].toLowerCase(); restMsg = cm[2]; }
+    const msg = restMsg.trim() || 'Reminder from AssetPulse support: please check your account and reply if you need assistance.';
+    const sent = [];
+    const base = await siteUrl(env);
+    if (channel === 'email' || (channel === 'auto' && !u.telegram_chat_id && u.email)) {
+      if (u.email) {
+        await mail(env, { to: u.email, toName: u.full_name, userId: u.id, template: 'admin_reminder', subject: 'Reminder from AssetPulse', html: shell('Reminder from AssetPulse', `<p style="font-size:13px;line-height:1.65;color:#4b5563">${esc3(msg)}</p>${btn(`${base}/dashboard`, 'Open AssetPulse')}`) }).catch(() => {});
+        sent.push('email');
+      }
+    } else if (channel === 'telegram' || channel === 'tg' || (channel === 'auto' && u.telegram_chat_id)) {
+      if (u.telegram_chat_id) {
+        const r = await sendTgMessage(env, String(u.telegram_chat_id), { text: `<b>Reminder from AssetPulse</b>\n\n${esc3(msg)}`, keyboard: [[{ text: 'Open AssetPulse', url: `${base}/dashboard` }]] }).catch(() => ({ ok: false }));
+        if (r && r.ok) sent.push('telegram');
+      }
+    } else {
+      sent.push('app');
+    }
+    await notify(env, u.id, { title: 'Reminder from AssetPulse', body: msg, kind: 'info', action_url: '/dashboard', action_lbl: 'Open AssetPulse' }).catch(() => {});
+    if (!sent.includes('app')) sent.push('app');
+    return reply(`✅ Reminder sent to ${apTgAdminLabel(u)} via ${sent.join(', ')}.`);
+  }
+  if (cmd === 'promo' || cmd === 'bonus') {
+    const found = await apTgFindOneUser(env, first);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    const restAfterUser = afterFirst;
+    const amountMatch = restAfterUser.match(/^(\d+(?:\.\d+)?)\s*([\s\S]*)$/);
+    const amount = amountMatch ? money2(Number(amountMatch[1])) : 0;
+    const note = amountMatch ? String(amountMatch[2] || '').trim() : restAfterUser;
+    if (!(amount > 0)) return reply('Use /promo &lt;user&gt; &lt;amount&gt; [note].');
+    await ensureBonus(env);
+    const code = bonusToken();
+    const title = 'Promo bonus' + (note ? ' — ' + note.slice(0, 60) : '');
+    const instructions = `Use this claim code on your dashboard to claim your $${amount.toFixed(2)} bonus${note ? ': ' + note.slice(0, 160) : '.'}`;
+    const ins = await env.DB.prepare(
+      "INSERT INTO bonus_tasks (title, instructions, reward, audience, token, created_by) VALUES (?, ?, ?, 'user', ?, ?)"
+    ).bind(title, instructions, amount, code, 'telegram:' + adminLabel).run();
+    const taskId = ins.meta.last_row_id;
+    await env.DB.prepare("INSERT INTO bonus_task_users (task_id, user_id) VALUES (?, ?) ON CONFLICT(task_id, user_id) DO NOTHING").bind(taskId, u.id).run();
+    const delivered = [];
+    try {
+      let thread = await env.DB.prepare("SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1").bind(u.id).first();
+      if (!thread) {
+        let caseId = null; try { caseId = await newCaseId(env); } catch (_) {}
+        if (!caseId) caseId = 'GC-' + new Date().getUTCFullYear() + '-' + String(Math.floor(Math.random() * 900000 + 100000));
+        const tr = await env.DB.prepare("INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, 'Promo bonus', 'open')").bind(u.id, caseId).run();
+        thread = { id: tr.meta.last_row_id, case_id: caseId };
+      }
+      const msg = `🎁 **Your bonus is ready!**\n\nAmount: **$${amount.toFixed(2)}**${note ? `\nNote: ${note}` : ''}\nClaim code: **${code}**\n\nOpen your dashboard → Bonus tasks → Claim rewards and paste this code.`;
+      await env.DB.prepare("INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, NULL, 'support', ?, 'auto', NULL)").bind(thread.id, msg).run();
+      await env.DB.prepare("UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?").bind(thread.id).run().catch(() => {});
+      delivered.push('support chat');
+    } catch (_) {}
+    await notify(env, u.id, { title: '🎁 Promo bonus code', body: `Your $${amount.toFixed(2)} bonus code is ${code}. Open Bonus tasks and claim it.`, kind: 'success', action_url: '/dashboard', action_lbl: 'Claim bonus' }).catch(() => {});
+    delivered.push('in-app');
+    if (u.email && !String(u.email).endsWith('@support.assetpulse.local')) {
+      await mail(env, { to: u.email, toName: u.full_name, userId: u.id, template: 'promo_code', subject: `Your AssetPulse bonus code — $${amount.toFixed(2)}`, html: shell('Your promo bonus code', `<p style="font-size:13px;line-height:1.65;color:#4b5563">You received a bonus of <b>$${amount.toFixed(2)}</b>${note ? ': ' + esc3(note) : '.'}</p><p style="font-size:15px;font-weight:700;letter-spacing:.08em;background:#f6f7f9;border-radius:8px;padding:12px;text-align:center">${esc3(code)}</p><p style="font-size:13px;line-height:1.65;color:#4b5563">Open Bonus tasks on your dashboard and paste this code to claim it.</p>${btn(`${await siteUrl(env)}/dashboard`, 'Claim my bonus')}`) }).catch(() => {});
+      delivered.push('email');
+    }
+    if (u.telegram_chat_id) {
+      const r = await sendTgMessage(env, String(u.telegram_chat_id), { text: `<b>🎁 Promo bonus — $${amount.toFixed(2)}</b>\n\nClaim code: <b>${esc3(code)}</b>${note ? `\nNote: ${esc3(note)}` : ''}\n\nOpen Bonus tasks on your dashboard and paste this code to claim it.`, keyboard: [[{ text: 'Claim my bonus', url: `${await siteUrl(env)}/dashboard` }]] }).catch(() => ({ ok: false }));
+      if (r && r.ok) delivered.push('telegram');
+    }
+    return reply(`🎁 Promo code <b>${esc3(code)}</b> created for ${apTgAdminLabel(u)} — $${amount.toFixed(2)}. Sent via ${delivered.join(', ')}.`);
+  }
+  if (cmd === 'terms' || cmd === 'checkbox') {
+    const found = await apTgFindOneUser(env, first);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    const message = afterFirst.trim();
+    if (!message) return reply('Use /terms &lt;user&gt; &lt;message the user must accept&gt;.');
+    const out = await apTgCreateTermsNotice(env, { user: u, message, createdBy: 'telegram:' + adminLabel });
+    return reply(`☑️ Terms checkbox #${out.id} sent to ${apTgAdminLabel(u)} via ${out.delivered.join(', ') || 'in-app'}. You will be notified here when they accept.`);
+  }
+  if (cmd === 'credit' || cmd === 'debit') {
+    const found = await apTgFindOneUser(env, first);
+    if (found.error) return reply(esc3(found.error));
+    const u = found.user;
+    const restAfterUser = afterFirst;
+    const parts = restAfterUser.split(/\s+/).filter(Boolean);
+    const amountRaw = Number(parts[0]);
+    if (!Number.isFinite(amountRaw) || amountRaw <= 0) return reply(`Use /${cmd} &lt;user&gt; &lt;amount&gt; [capital|wab|bonus] [note].`);
+    const bucket = ['capital', 'wab', 'bonus'].includes(String(parts[1] || '').toLowerCase()) ? String(parts[1]).toLowerCase() : 'capital';
+    const note = parts.slice(parts[1] && ['capital','wab','bonus'].includes(String(parts[1]).toLowerCase()) ? 2 : 1).join(' ') || (cmd === 'credit' ? 'Credited by admin' : 'Debited by admin');
+    const signed = cmd === 'credit' ? money2(amountRaw) : -money2(amountRaw);
+    await post(env, u.id, { bucket, kind: cmd === 'credit' ? 'admin_credit' : 'admin_debit', amount: signed, note }).run();
+    await notify(env, u.id, { title: 'Balance updated', body: `${signed > 0 ? '+' : ''}$${money2(signed)} in your ${bucket.toUpperCase()} balance. ${note}`, kind: 'info', action_url: '/history', action_lbl: 'View history' }).catch(() => {});
+    return reply(`✅ ${cmd === 'credit' ? 'Credited' : 'Debited'} ${apTgAdminLabel(u)}: $${money2(amountRaw).toFixed(2)} ${bucket.toUpperCase()}.`);
+  }
+  return reply('Unknown command. Use /help to see every admin command.');
+}
+
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -13062,6 +13809,40 @@ async function featureAdminRoutes(ctx) {
   {
     const aiAdmin = await emranAiRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 });
     if (aiAdmin) return aiAdmin;
+  }
+  if (path === "/api/admin/terms-checkbox" && method === "POST") {
+    const b = await body();
+    const uid = Number(b.userId || b.user_id || b.id);
+    if (!uid) return bad2("Choose a user.", 400);
+    const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+    if (!user) return bad2("User not found.", 404);
+    const out = await apTgCreateTermsNotice(env, {
+      user,
+      message: b.message || "Please accept the AssetPulse terms to continue.",
+      createdBy: (admin && (admin.username || admin.email)) || "admin"
+    });
+    return json4({ ok: true, id: out.id, delivered: out.delivered, message: `Terms checkbox #${out.id} sent to ${user.full_name || user.email}. Delivered via ${out.delivered.join(", ") || "in-app"}.` });
+  }
+  if (path === "/api/admin/terms" && method === "GET") {
+    await ensureTermsSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT t.id, t.user_id, t.message, t.status, t.created_by, t.created_at, t.accepted_at, t.accepted_via,
+              u.full_name, u.email, u.username
+         FROM terms_notices t LEFT JOIN users u ON u.id = t.user_id
+        ORDER BY t.id DESC LIMIT 100`
+    ).all().catch(() => ({ results: [] }));
+    return json4({ ok: true, terms: results || [] });
+  }
+  if (path === "/api/admin/pending-badges" && method === "GET") {
+    const one = async (sql) => { try { const r = await env.DB.prepare(sql).first(); return Number(r && r.n) || 0; } catch (_) { return 0; } };
+    const withdrawals = await one("SELECT COUNT(*) AS n FROM withdrawals WHERE LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing') AND COALESCE(reviewed_at,'') = ''");
+    const loans = await one("SELECT COUNT(*) AS n FROM loan_applications WHERE LOWER(TRIM(COALESCE(status,''))) = 'pending' AND COALESCE(reviewed_at,'') = ''");
+    const upgrades = await one("SELECT COUNT(*) AS n FROM upgrade_requests WHERE LOWER(TRIM(COALESCE(status,''))) = 'pending' AND COALESCE(reviewed_at,'') = ''");
+    const credibility = await one("SELECT COUNT(*) AS n FROM credibility_upgrades WHERE LOWER(TRIM(COALESCE(status,''))) NOT IN ('approved','rejected') AND COALESCE(reviewed_at,'') = ''");
+    const disputes = await one("SELECT COUNT(*) AS n FROM tickets WHERE subject LIKE 'Dispute%' AND LOWER(TRIM(COALESCE(status,''))) = 'open'");
+    const counts = { withdrawals, loans, upgrades, credibility, disputes };
+    counts.total = withdrawals + loans + upgrades + credibility + disputes;
+    return json4({ ok: true, counts, ...counts });
   }
   if (path === "/api/admin/deposits" && method === "GET") {
     await ensureDepositCreditSchema(env).catch(() => {
@@ -20324,6 +21105,18 @@ async function handleTelegramUpdate(env, update = {}) {
   if (cq && cq.message && cq.message.chat) {
     const chatId2 = String(cq.message.chat.id);
     await tgCall(env, "answerCallbackQuery", { callback_query_id: cq.id }).catch(() => null);
+    const cqData = String(cq.data || "");
+    const termsHit = cqData.match(/^terms_accept:(\d+)$/);
+    if (termsHit) {
+      const tu = await env.DB.prepare("SELECT * FROM users WHERE telegram_chat_id = ? LIMIT 1").bind(String(chatId2)).first().catch(() => null);
+      if (!tu) {
+        await sendTgMessage(env, chatId2, { text: "Sign in to AssetPulse and link Telegram first, or tick the checkbox on your dashboard." }).catch(() => null);
+        return { ok: true, handled: "terms_no_user" };
+      }
+      const accepted = await apTgAcceptTerms(env, Number(termsHit[1]), tu, "telegram").catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+      await sendTgMessage(env, chatId2, { text: accepted.ok ? "✅ Terms accepted. The AssetPulse team has been notified." : "⚠️ " + esc3(accepted.error || "Could not accept the terms.") }).catch(() => null);
+      return { ok: true, handled: "terms_accept", okAccept: !!accepted.ok };
+    }
     const out = await tgSupportCallback(env, { chatId: chatId2, from: cq.from || {}, data: cq.data, callbackId: cq.id }).catch((e) => ({ toast: null, messages: [], error: String(e && e.message || e) }));
     for (const m2 of out.messages || []) await sendTgMessage(env, chatId2, m2).catch(() => null);
     return { ok: true, handled: "callback", action: cq.data, sent: (out.messages || []).length };
@@ -20334,6 +21127,23 @@ async function handleTelegramUpdate(env, update = {}) {
   const fromUser = msg2.from || {};
   const username = fromUser.username ? String(fromUser.username) : null;
   const text = String(msg2.text || "").trim();
+
+  /* Admin control desk on Telegram: admin chats are handled before the
+     investor support flow, so commands and replies control the app. */
+  try {
+    const adminUser = await apTgAdminIdentity(env, chatId);
+    if (adminUser && text) {
+      const adminOut = await apTgAdminHandle(env, { chatId, from: fromUser, text, adminUser });
+      if (adminOut && adminOut.handled) {
+        for (const replyText of adminOut.replies || []) {
+          await sendTgMessage(env, chatId, { text: replyText }).catch(() => null);
+        }
+        return { ok: true, handled: "admin", replies: (adminOut.replies || []).length };
+      }
+    }
+  } catch (e) {
+    console.error("[tg-admin]", String(e && e.message || e));
+  }
 
   /* a screenshot is a guide request: store it, then answer with the exact step
      for that screen and a link that opens the page with the circle on it */
@@ -24125,7 +24935,9 @@ function apDefaultProviders() {
     { id: 'mercuryo', name: 'Mercuryo', logo: 'https://www.google.com/s2/favicons?sz=64&domain=mercuryo.io', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true, supports_pix_br: false },
     { id: 'banxa', name: 'Banxa', logo: 'https://www.google.com/s2/favicons?sz=64&domain=banxa.com', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true, supports_pix_br: false },
     { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
-    { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true }
+    { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true },
+    { id: 'bybit', name: 'Bybit', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bybit.com', website: 'https://www.bybit.com/en/register', launch_url: 'https://www.bybit.com/en/register', launch_label: 'Continue to Bybit Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: 'Buy USDT on Bybit and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: 'bitget', name: 'Bitget', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bitget.com', website: 'https://www.bitget.com/register', launch_url: 'https://www.bitget.com/register', launch_label: 'Continue to Bitget P2P Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: 'Buy USDT on Bitget and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true }
   ];
 }
 
@@ -24174,21 +24986,37 @@ function apCleanProvider(raw, base) {
     description: String(raw.description !== undefined ? raw.description : (b.description || '')).trim().slice(0, 500),
     warning: String(raw.warning !== undefined ? raw.warning : (b.warning || '')).trim().slice(0, 500),
     supports_wallet_query: raw.supports_wallet_query !== undefined ? apBool(raw.supports_wallet_query, true) : (b.supports_wallet_query !== false),
-    supports_pix_br: raw.supports_pix_br !== undefined ? apBool(raw.supports_pix_br, false) : !!b.supports_pix_br
+    supports_pix_br: raw.supports_pix_br !== undefined ? apBool(raw.supports_pix_br, false) : !!b.supports_pix_br,
+    blocks_iframe: raw.blocks_iframe !== undefined ? apBool(raw.blocks_iframe, false) : (raw.blocksIframe !== undefined ? apBool(raw.blocksIframe, false) : !!b.blocks_iframe),
+    launch_url: String(raw.launch_url !== undefined ? raw.launch_url : (raw.launchUrl !== undefined ? raw.launchUrl : (b.launch_url || ''))).trim().slice(0, 500),
+    launch_label: String(raw.launch_label !== undefined ? raw.launch_label : (raw.launchLabel !== undefined ? raw.launchLabel : (b.launch_label || ''))).trim().slice(0, 120)
   };
   if (out.order_br === null) delete out.order_br;
   if (out.order_ng === null) delete out.order_ng;
   return out;
 }
 async function apGetProviders(env) {
+  const defaults = apDefaultProviders();
   try {
     const raw = await setting3(env, 'providers', '');
     if (raw) {
       const arr = JSON.parse(raw);
-      if (Array.isArray(arr) && arr.length) return arr.map((p, i) => apCleanProvider(p, apDefaultProviders().find((d) => d.id === p.id) || {}));
+      if (Array.isArray(arr) && arr.length) {
+        const list = arr.map((p, i) => apCleanProvider(p, defaults.find((d) => d.id === p.id) || {}));
+        /* Additive guarantee: Bybit and Bitget are always available as
+           providers even when an older saved list predates them. Existing
+           providers (including admin-disabled ones) are never removed. */
+        for (const must of ['bybit', 'bitget']) {
+          if (!list.some((p) => p.id === must)) {
+            const d = defaults.find((x) => x.id === must);
+            if (d) list.push(apCleanProvider(d, d));
+          }
+        }
+        return list;
+      }
     }
   } catch (_) {}
-  return apDefaultProviders();
+  return defaults;
 }
 async function apSaveProviders(env, list) {
   await setSetting2(env, 'providers', JSON.stringify(list));
@@ -27821,6 +28649,23 @@ async function api(request, env, url) {
     }
     return json3({ ok: true, lang, translations: out.map((v) => v || "") });
   }
+  if (path === "/api/terms/mine" && method === "GET") {
+    const { user: tu, error: te } = await requireUser(request, env);
+    if (te) return te;
+    await ensureTermsSchema(env);
+    const { results } = await env.DB.prepare(
+      "SELECT id, message, status, created_at, accepted_at, accepted_via FROM terms_notices WHERE user_id = ? ORDER BY id DESC LIMIT 20"
+    ).bind(tu.id).all().catch(() => ({ results: [] }));
+    return json3({ ok: true, terms: results || [] });
+  }
+  if (path === "/api/terms/accept" && method === "POST") {
+    const { user: tu, error: te } = await requireUser(request, env);
+    if (te) return te;
+    const tb = await body().catch(() => ({})) || {};
+    const out = await apTgAcceptTerms(env, tb.id, tu, tb.via || "app");
+    if (!out.ok) return bad(out.error || "Could not accept those terms.", 400);
+    return json3({ ok: true, already: !!out.already, message: out.already ? "Terms already accepted." : "Terms accepted. The admin team has been notified." });
+  }
   if (path === "/api/chat/guest" && method === "POST") {
     const existing = await currentUser(request, env).catch(() => null);
     if (existing) {
@@ -27928,6 +28773,32 @@ async function api(request, env, url) {
         }]);
       }
     }
+    /* attach the acceptance state of any terms checkbox messages so the
+       support chat page shows an already-accepted checkbox as checked */
+    try {
+      const ids = [];
+      for (const m of messages) {
+        if (m.kind !== 'terms_checkbox' && !(m.meta && String(m.meta).includes('termsId'))) continue;
+        let mm = m.meta;
+        if (typeof mm === 'string') { try { mm = JSON.parse(mm); } catch (_) { mm = null; } }
+        if (mm && mm.termsId) ids.push(Number(mm.termsId));
+      }
+      if (ids.length) {
+        await ensureTermsSchema(env);
+        const uniq = [...new Set(ids)].filter(Boolean);
+        const { results: trs } = await env.DB.prepare(
+          `SELECT id, status, accepted_at FROM terms_notices WHERE id IN (${uniq.map(() => '?').join(',')})`
+        ).bind(...uniq).all().catch(() => ({ results: [] }));
+        const map = new Map((trs || []).map((r) => [Number(r.id), r]));
+        messages = messages.map((m) => {
+          if (m.kind !== 'terms_checkbox' && !(m.meta && String(m.meta).includes('termsId'))) return m;
+          let mm = m.meta;
+          if (typeof mm === 'string') { try { mm = JSON.parse(mm); } catch (_) { mm = null; } }
+          const hit = mm && mm.termsId ? map.get(Number(mm.termsId)) : null;
+          return hit ? { ...m, terms_status: hit.status, terms_accepted_at: hit.accepted_at } : m;
+        });
+      }
+    } catch (_) {}
     const typing = await chatTypingState(env, open && open.id);
     if (open) {
       const st5 = await getEmranState(env, open.id).catch(() => null);
@@ -28361,6 +29232,7 @@ ${reply.body}` };
     await env.DB.batch(writes);
     await setChatTyping(env, thread.id, "user", false).catch(() => {
     });
+    await apTgAdminForwardUserMessage(env, { thread, user: user2, body: msg2, hasAttachment: !!saved }).catch(() => {});
     await rememberTurn(env, { user: user2, thread, text: msg2, reply: reply ? reply.body : "", reading }).catch(() => {
     });
     const replyId = reply ? (await env.DB.prepare(`SELECT id FROM chat_messages WHERE thread_id = ? AND role = 'support' ORDER BY id DESC LIMIT 1`).bind(thread.id).first().catch(() => null) || {}).id || null : null;

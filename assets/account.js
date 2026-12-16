@@ -4,14 +4,14 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=75';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=76';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=9';
-import { openInternalBrowserTab } from './internal-browser.js?v=9';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=10';
+import { openInternalBrowserTab } from './internal-browser.js?v=10';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -266,6 +266,8 @@ VIEWS.dashboard = async () => {
         <a class="btn btn-dark btn-sm shrink-0" href="/deposit">Fund account</a>
       </div>
     </div>
+
+    <div id="ap-terms-host"></div>
 
     <!-- profile -->
     <div class="card p-4 tier-profile-card">
@@ -546,7 +548,50 @@ VIEWS.dashboard = async () => {
   /* [data-install] buttons are wired once in app.js (installApp): browser
      install prompt when offered, otherwise the signed APK download. */
   document.querySelectorAll('[data-install]').forEach((b) => { b.hidden = false; });
+  paintTermsNotices().catch(() => {});
 };
+
+/* ☑️ Admin terms checkbox: shown on the account screen and support chat. */
+async function paintTermsNotices() {
+  const host = document.getElementById('ap-terms-host');
+  if (!host) return;
+  let d = null;
+  try { d = await api('/api/terms/mine'); } catch (_) { return; }
+  const terms = (d && d.terms) || [];
+  const pending = terms.filter((t) => t.status === 'pending');
+  const accepted = terms.filter((t) => t.status === 'accepted').slice(0, 3);
+  const show = pending.concat(accepted);
+  if (!show.length) { host.innerHTML = ''; return; }
+  host.innerHTML = show.map((t) => {
+    const on = t.status === 'accepted';
+    return `<div class="card p-4" data-term-card="${t.id}" style="${on ? 'opacity:.78' : 'border-color:#bfdbfe;background:#f8fbff'}">
+      <div class="flex items-start gap-3">
+        <input type="checkbox" data-term-check="${t.id}" ${on ? 'checked disabled' : ''} style="margin-top:3px;width:20px;height:20px;accent-color:#1a6def" />
+        <div class="min-w-0 flex-1">
+          <div class="display text-[13px] font-bold">☑️ ${on ? 'Terms accepted' : 'Please accept the terms'}</div>
+          <div class="mt-1 text-[11.5px] leading-relaxed text-muted">${esc(t.message || '')}</div>
+          ${on ? `<div class="mt-1 text-[10.5px] text-green font-semibold">Accepted${t.accepted_at ? ' · ' + dateShort(t.accepted_at) : ''} — admin notified ✓</div>` : '<div class="mt-1 text-[10.5px] text-muted">Tick the checkbox to accept and notify the admin team.</div>'}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  host.querySelectorAll('[data-term-check]').forEach((cb) => {
+    cb.onchange = async () => {
+      if (!cb.checked) return;
+      cb.disabled = true;
+      try {
+        const r = await api('/api/terms/accept', { method: 'POST', body: JSON.stringify({ id: +cb.dataset.termCheck, via: 'account_screen' }) });
+        toast(r.message || 'Terms accepted.');
+        await paintTermsNotices();
+      } catch (err) { cb.checked = false; cb.disabled = false; toast(err.message || 'Could not accept the terms.', 'err'); }
+    };
+  });
+  const qid = new URLSearchParams(location.search).get('terms');
+  if (qid) {
+    const card = host.querySelector(`[data-term-card="${qid}"]`);
+    if (card) setTimeout(() => { try { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {} }, 350);
+  }
+}
 
 function openChat() {
   /* One routing path for every support control: hand off to the Zoho
@@ -2516,6 +2561,37 @@ VIEWS.admin = async () => {
     }
   } catch (_) {}
 
+  /* Pending badges for the other admin action tabs: Withdrawals, Loans,
+     Upgrades, Credibility and Disputes. Only requests the admin has not yet
+     attended to are counted; the badge disappears as soon as the request is
+     approved, declined or otherwise reviewed. */
+  try {
+    const badgeTabs = { withdrawals: 'withdrawals', loans: 'loans', upgrades: 'upgrades', credibility: 'credibility', disputes: 'disputes' };
+    const paintOne = (tab, n) => {
+      const el = $(`[data-tab="${tab}"]`);
+      if (!el) return;
+      let b = el.querySelector('[data-pending-badge]');
+      if (n > 0) {
+        if (!b) { b = document.createElement('span'); b.setAttribute('data-pending-badge', '1'); b.style.cssText = 'display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:5px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font:700 10px/17px Inter,sans-serif'; el.appendChild(b); }
+        b.textContent = n > 9 ? '9+' : String(n);
+      } else if (b) b.remove();
+    };
+    const paintBadges = async () => {
+      const d = await api('/api/admin/pending-badges').catch(() => null);
+      if (!d || d.ok === false) return;
+      const counts = d.counts || d;
+      Object.keys(badgeTabs).forEach((k) => paintOne(badgeTabs[k], Math.max(0, Number(counts[k]) || 0)));
+    };
+    await paintBadges();
+    window.__apBadgeRefresh = paintBadges;
+    clearInterval(window.__apBadgeTimer);
+    window.__apBadgeTimer = setInterval(() => { if (!document.hidden) paintBadges().catch(() => {}); }, 30000);
+    const wakeBadges = () => { if (!document.hidden) paintBadges().catch(() => {}); };
+    window.addEventListener('focus', wakeBadges);
+    document.addEventListener('visibilitychange', wakeBadges);
+    $$('[data-tabs] button').forEach((b) => b.addEventListener('click', () => setTimeout(() => { try { paintBadges().catch(() => {}); } catch (_) {} }, 700)));
+  } catch (_) {}
+
 
   /* new user messages must reach the operator without a refresh, on any tab */
   clearInterval(window.__apAdminAlertTimer);
@@ -2679,7 +2755,7 @@ ADMIN_TABS.providers = async (panel) => {
 
   const editor = panel.querySelector('[data-p-editor]');
   const openEditor = (p) => {
-    const v = p || { id: '', name: '', logo: '', website: '', best_for: '', fee: '', fee_detail: '', time: '', methods: [], countries: [], enabled: true, order: 99, order_br: '', order_ng: '', rating: 4.5, description: '', warning: '', supports_wallet_query: true, supports_pix_br: false };
+    const v = p || { id: '', name: '', logo: '', website: '', launch_url: '', launch_label: '', best_for: '', fee: '', fee_detail: '', time: '', methods: [], countries: [], enabled: true, order: 99, order_br: '', order_ng: '', rating: 4.5, description: '', warning: '', supports_wallet_query: true, supports_pix_br: false, blocks_iframe: false };
     editor.style.display = 'block';
     editor.innerHTML = `<div class="flex items-center justify-between gap-2">
       <h2 class="display text-[13.5px] font-bold">${p ? 'Edit provider' : 'Add provider'}</h2>
@@ -2690,6 +2766,8 @@ ADMIN_TABS.providers = async (panel) => {
       <div><label class="field-label">Name</label><input class="field" data-pf="name" value="${escAttr(v.name)}" placeholder="Provider name" /></div>
       <div><label class="field-label">Logo URL</label><input class="field" data-pf="logo" value="${escAttr(v.logo)}" placeholder="https://.../logo.png (optional)" /></div>
       <div><label class="field-label">Website URL</label><input class="field" data-pf="website" value="${escAttr(v.website)}" placeholder="https://provider.com" /></div>
+      <div><label class="field-label">Companion launch URL (opens in a sized window when iframe is blocked)</label><input class="field" data-pf="launch_url" value="${escAttr(v.launch_url || '')}" placeholder="https://www.bybit.com/en/register" /></div>
+      <div><label class="field-label">Launch button label</label><input class="field" data-pf="launch_label" value="${escAttr(v.launch_label || '')}" placeholder="Continue to Bybit Web" /></div>
       <div><label class="field-label">Best for</label><input class="field" data-pf="best_for" value="${escAttr(v.best_for)}" placeholder="Bank, Pix, Card" /></div>
       <div><label class="field-label">Fee</label><input class="field" data-pf="fee" value="${escAttr(v.fee)}" placeholder="~2%" /></div>
       <div><label class="field-label">Fee detail</label><input class="field" data-pf="fee_detail" value="${escAttr(v.fee_detail)}" placeholder="Card 1.49% + processing..." /></div>
@@ -2700,10 +2778,11 @@ ADMIN_TABS.providers = async (panel) => {
       <div><label class="field-label">Order for Brazil</label><input class="field numeric" type="number" data-pf="order_br" value="${escAttr(v.order_br ?? '')}" placeholder="optional" /></div>
       <div><label class="field-label">Order for Nigeria</label><input class="field numeric" type="number" data-pf="order_ng" value="${escAttr(v.order_ng ?? '')}" placeholder="optional" /></div>
       <div><label class="field-label">Rating (0-5)</label><input class="field numeric" type="number" step="0.1" min="0" max="5" data-pf="rating" value="${escAttr(v.rating ?? 4.5)}" /></div>
-      <div class="flex items-center gap-4 pt-5">
+      <div class="flex flex-wrap items-center gap-4 pt-5">
         <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="enabled" ${v.enabled ? 'checked' : ''} /> Enabled</label>
         <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="supports_wallet_query" ${v.supports_wallet_query !== false ? 'checked' : ''} /> walletAddress query</label>
         <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="supports_pix_br" ${v.supports_pix_br ? 'checked' : ''} /> Pix (BR)</label>
+        <label class="flex items-center gap-2 text-[12px]"><input type="checkbox" data-pf="blocks_iframe" ${v.blocks_iframe || v.blocksIframe ? 'checked' : ''} /> Blocks iframe (launch card)</label>
       </div>
       <div class="sm:col-span-2"><label class="field-label">Description</label><textarea class="field min-h-[70px]" data-pf="description">${esc(v.description || '')}</textarea></div>
       <div class="sm:col-span-2"><label class="field-label">Warning (shown for this provider)</label><textarea class="field min-h-[60px]" data-pf="warning">${esc(v.warning || '')}</textarea></div>
@@ -2719,7 +2798,8 @@ ADMIN_TABS.providers = async (panel) => {
       const val = (k) => { const el = editor.querySelector(`[data-pf="${k}"]`); if (!el) return ''; return el.type === 'checkbox' ? el.checked : el.value.trim(); };
       const payload = {
         id: val('id') || undefined,
-        name: val('name'), logo: val('logo'), website: val('website'), best_for: val('best_for'),
+        name: val('name'), logo: val('logo'), website: val('website'),
+        launch_url: val('launch_url'), launch_label: val('launch_label'), best_for: val('best_for'),
         fee: val('fee'), fee_detail: val('fee_detail'), time: val('time'),
         methods: String(val('methods')).split(',').map((x) => x.trim()).filter(Boolean),
         countries: String(val('countries')).split(',').map((x) => x.trim()).filter(Boolean),
@@ -2728,6 +2808,7 @@ ADMIN_TABS.providers = async (panel) => {
         order_ng: val('order_ng') === '' ? undefined : Number(val('order_ng')),
         rating: Number(val('rating')) || 0, description: val('description'), warning: val('warning'),
         supports_wallet_query: val('supports_wallet_query'), supports_pix_br: val('supports_pix_br'),
+        blocks_iframe: val('blocks_iframe'),
       };
       if (!payload.name) return toast('Provider name is required.', 'err');
       btn.disabled = true;
@@ -3681,6 +3762,7 @@ ADMIN_TABS.users = async (panel) => {
           <button class="${u.email_verified ? 'btn btn-ghost btn-sm' : 'btn btn-green btn-sm'}" data-verify="${u.id}" data-verified="${u.email_verified ? 1 : 0}" title="Mark this account verified / unverified">${u.email_verified ? 'Unverify' : 'Verify account'}</button>
           <button class="btn btn-ghost btn-sm" data-wfreeze="${u.id}" data-wf="${u.withdraw_frozen ? 1 : 0}" title="Freeze or unfreeze withdrawals on this account">${u.withdraw_frozen ? 'Unfreeze withdrawals' : 'Freeze withdrawals'}</button>
           <button class="btn btn-ghost btn-sm" data-setpw="${u.id}" data-email="${esc(u.email)}" title="Set a new password for this account">Set password</button>
+          <button class="btn btn-ghost btn-sm" data-terms="${u.id}" data-name="${esc(u.full_name || u.email || '')}" title="Send a ☑️ terms checkbox to this user (chat, account, email, Telegram)">☑️ Terms</button>
           <button class="btn btn-ghost btn-sm" style="color:#b91c1c" data-deluser="${u.id}" data-email="${esc(u.email)}" title="Delete this account">Delete</button>
         </div>
       </td>
@@ -3701,6 +3783,14 @@ ADMIN_TABS.users = async (panel) => {
         try { if (r.adminToken) sessionStorage.setItem('ap_admin_token', r.adminToken); } catch (_) {}
         toast(`Logged in as ${r.as}`);
         location.href = r.redirect || '/dashboard';
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    panel.querySelectorAll('[data-terms]').forEach((btn) => (btn.onclick = async () => {
+      const message = prompt(`Message for ${btn.dataset.name || 'this user'} to accept (shown with the ☑️ checkbox):`, 'Please accept the AssetPulse terms to continue.');
+      if (!message) return;
+      try {
+        const r = await api('/api/admin/terms-checkbox', { method: 'POST', body: JSON.stringify({ userId: +btn.dataset.terms, message }) });
+        toast(r.message || 'Terms checkbox sent.');
       } catch (err) { toast(err.message, 'err'); }
     }));
     panel.querySelectorAll('[data-balance]').forEach((btn) => (btn.onclick = async () => {
@@ -5316,6 +5406,7 @@ function tgReadParams(panel) {
 
 ADMIN_TABS.telegram = async (panel) => {
   const st = await api('/api/admin/telegram');
+  const ac = await api('/api/admin/telegram/alert-chat').catch(() => ({ chat: '', recent_chats: [] }));
   const c = st.config || {};
   const ic = st.investor_count || { day: '', effective: 0, source: 'auto', label: '', standing: null, override: null, upcoming: [] };
   const on = (v) => (v ? 'on' : '');
@@ -5350,6 +5441,16 @@ ADMIN_TABS.telegram = async (panel) => {
   panel.innerHTML = `
     <div class="space-y-3">
       ${statusCard}
+
+      <div class="card p-4">
+        <h2 class="display text-[13.5px] font-bold">Admin control from Telegram</h2>
+        <p class="mt-1 text-[11px] text-muted">Set the Telegram chat id that receives admin alerts and can control the app. Link your admin account's Telegram chat id (or use the alert chat). From that chat send <code>/help</code> to see every command: start/take over support chats, reply to users, resolve chats, freeze/ban/delete users, freeze withdrawals, send reminders, promo codes, terms checkboxes, approve/decline/edit payments and credit/debit balances.</p>
+        <div class="mt-3 grid gap-2 sm:grid-cols-2">
+          <div><label class="field-label">Admin Telegram chat id</label><input class="field" data-admin-chat value="${esc(ac.chat || '')}" placeholder="e.g. 6474909261" /></div>
+          <div class="flex items-end gap-2"><button class="btn btn-dark btn-sm" data-admin-chat-save>Save admin chat</button><button class="btn btn-ghost btn-sm" data-admin-chat-test>Send test alert</button></div>
+        </div>
+        ${(ac.recent_chats || []).length ? `<div class="mt-2 text-[10.5px] text-muted">Recent Telegram chats: ${ac.recent_chats.map((x) => `<button type="button" class="btn btn-ghost btn-sm" data-pick-chat="${esc(String(x.chat_id))}">${esc(String(x.display || x.chat_id))}</button>`).join(' ')}</div>` : ''}
+      </div>
 
       <div class="card p-4">
         <h2 class="display text-[13.5px] font-bold">Daily automation</h2>
@@ -5599,6 +5700,27 @@ ADMIN_TABS.telegram = async (panel) => {
       await ADMIN_TABS.telegram(panel);
     } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
   };
+  const adminChatSave = panel.querySelector('[data-admin-chat-save]');
+  if (adminChatSave) adminChatSave.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/alert-chat', { method: 'POST', body: JSON.stringify({ chat: (panel.querySelector('[data-admin-chat]') || {}).value.trim() }) });
+      toast(r.message || 'Admin chat saved.');
+      await ADMIN_TABS.telegram(panel);
+    } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  };
+  const adminChatTest = panel.querySelector('[data-admin-chat-test]');
+  if (adminChatTest) adminChatTest.onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      const r = await api('/api/admin/telegram/alert-chat', { method: 'POST', body: JSON.stringify({ test: true }) });
+      toast(r.message || 'Test alert sent.');
+    } catch (err) { toast(err.message, 'err'); } finally { e.currentTarget.disabled = false; }
+  };
+  panel.querySelectorAll('[data-pick-chat]').forEach((b) => (b.onclick = () => {
+    const input = panel.querySelector('[data-admin-chat]');
+    if (input) { input.value = b.dataset.pickChat; input.focus(); }
+  }));
   const testBtn = panel.querySelector('[data-tg-test]');
   if (testBtn) testBtn.onclick = async (e) => {
     e.currentTarget.disabled = true;

@@ -38,6 +38,7 @@
     thinkingLabel: '',
     stopped: false,
     voted: {},
+    terms: [],
   };
 
   /* ------------------------------------------------------------- helpers */
@@ -271,6 +272,18 @@
         '</div>';
     }
     var body = m.body ? '<div class="apc-text">' + md(m.body) + '</div>' : '';
+    /* ☑️ Terms checkbox sent by the admin — tick it here to accept. */
+    var termsBox = '';
+    if (m.kind === 'terms_checkbox' || meta.termsId) {
+      var tid = meta.termsId || (String(m.body || '').match(/#?(\d+)/) || [])[1];
+      var mineTerm = (state.terms || []).filter(function (t) { return String(t.id) === String(tid); })[0];
+      var accepted = mineTerm && mineTerm.status === 'accepted';
+      var label = meta.message || m.body || 'Please accept the terms to continue.';
+      termsBox = '<div class="apc-terms" style="margin:8px 0 2px;padding:10px;border:1px solid #dbe7ff;border-radius:10px;background:#f5f9ff">' +
+        '<label style="display:flex;align-items:flex-start;gap:8px;cursor:' + (accepted ? 'default' : 'pointer') + '">' +
+        '<input type="checkbox" data-apc-terms="' + esc(tid || '') + '" ' + (accepted ? 'checked disabled' : '') + ' style="margin-top:2px;width:17px;height:17px;accent-color:#1a6def" />' +
+        '<span style="font-size:11.5px;line-height:1.45;color:#111827">' + esc(label) + (accepted ? ' <b style="color:#0f9b6c">— Accepted ✓</b>' : ' <b>— tick to accept</b>') + '</span></label></div>';
+    }
     /* 👍 / 👎 under every answer — a 👎 is saved as a failed answer, which the
        operator can turn into a correction, and Emran learns it instantly. */
     var feedback = '';
@@ -282,7 +295,7 @@
         '<button type="button" data-apc-vote="down" data-apc-msg="' + esc(m.id) + '" class="' + (v === 'down' ? 'on' : '') + '">👎 Not helpful</button>' +
         '</div>';
     }
-    return '<div class="apc-bubble apc-' + (m.role || 'user') + '">' + head + stepChip + shot + body + actions + '</div>' +
+    return '<div class="apc-bubble apc-' + (m.role || 'user') + '">' + head + stepChip + shot + body + termsBox + actions + '</div>' +
       feedback +
       '<div class="apc-time">' + (m.pending ? 'sending…' : timeShort(m.created_at)) + '</div>';
   }
@@ -545,6 +558,20 @@
   }
 
   function onPanelClick(ev) {
+    var termBox = ev.target.closest && ev.target.closest('[data-apc-terms]');
+    if (termBox) {
+      if (termBox.disabled) return;
+      var tid = termBox.dataset.apcTerms;
+      if (!tid) return;
+      api('/api/terms/accept', { method: 'POST', body: { id: +tid, via: 'support_chat' } }).then(function (r) {
+        if (window.APToast) { try { window.APToast(r.message || 'Terms accepted.', 'ok'); } catch (e) {} }
+        return load();
+      }).catch(function (err) {
+        termBox.checked = false;
+        if (window.APToast) { try { window.APToast(err.message || 'Could not accept the terms.', 'err'); } catch (e) {} }
+      });
+      return;
+    }
     var q = ev.target.closest && ev.target.closest('[data-apc-q]');
     if (q) { quickSend(q.dataset.apcQ); return; }
     var choice = ev.target.closest && ev.target.closest('[data-apc-choice]');
@@ -1462,8 +1489,11 @@
           state.thread = d.openThread || null;
           return { messages: d.messages || [], typing: !!d.supportTyping };
         });
+    var termsP = admin ? Promise.resolve(null) : api('/api/terms/mine').catch(function () { return { terms: [] }; });
 
-    return p.then(function (d) {
+    return Promise.all([p, termsP]).then(function (res) {
+      var d = res[0];
+      if (res[1]) state.terms = res[1].terms || [];
       var prev = state.messages.length;
       var locals = (state.messages || []).filter(function (m) { return m.local; });
       var incoming = d.messages || [];

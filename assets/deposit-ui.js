@@ -10,6 +10,8 @@ export const PROVIDER_DEFAULTS = [
   { id: 'banxa', name: 'Banxa', logo: 'https://www.google.com/s2/favicons?sz=64&domain=banxa.com', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true, supports_pix_br: false },
   { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
   { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true },
+  { id: 'bybit', name: 'Bybit', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bybit.com', website: 'https://www.bybit.com/en/register', launch_url: 'https://www.bybit.com/en/register', launch_label: 'Continue to Bybit Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: 'Buy USDT on Bybit and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+  { id: 'bitget', name: 'Bitget', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bitget.com', website: 'https://www.bitget.com/register', launch_url: 'https://www.bitget.com/register', launch_label: 'Continue to Bitget P2P Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: 'Buy USDT on Bitget and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
 ];
 
 export const DEPOSIT_I18N = {
@@ -100,6 +102,15 @@ export const DEPOSIT_I18N = {
     confirm: 'Confirm',
     embeddedBlocked: 'This provider blocks embedding in a web page. Open this checkout in the AssetPulse mobile app, or tap Retry. Your AssetPulse session stays open.',
     openProviderWindow: 'Open {provider} in a new window',
+    launchCardTitle: 'Continue on {provider}',
+    launchCardBody: 'This exchange blocks in-app embedding, so it opens in a sized companion browser window right beside AssetPulse.',
+    copyAdminAddressFirst: 'Copy your AssetPulse admin wallet address before you withdraw from {provider}.',
+    doneUploadSlip: 'Done — Upload Payment Slip',
+    companionBlocked: 'The companion window was blocked. Tap the button again or allow pop-ups for this site.',
+    walletAddressLabel: 'AssetPulse admin wallet address',
+    launchStepOne: '1. Open the exchange in the companion window and buy USDT.',
+    launchStepTwo: '2. Withdraw USDT to the AssetPulse admin address below.',
+    launchStepThree: '3. Come back and upload your payment slip.',
     copy: 'Copy',
     copied: 'Copied.',
     copyFailed: 'Copy failed — press and hold the address to copy it.',
@@ -288,6 +299,10 @@ export function normalizeProvider(raw, idx = 0) {
   p.warning = String(p.warning || base.warning || '');
   if (p.supports_wallet_query === undefined) p.supports_wallet_query = base.supports_wallet_query !== false;
   if (p.supports_pix_br === undefined) p.supports_pix_br = !!base.supports_pix_br;
+  p.launch_url = String(p.launch_url || p.launchUrl || base.launch_url || '');
+  p.launch_label = String(p.launch_label || p.launchLabel || base.launch_label || '');
+  const blockRaw = p.blocks_iframe !== undefined ? p.blocks_iframe : (p.blocksIframe !== undefined ? p.blocksIframe : base.blocks_iframe);
+  p.blocks_iframe = !!(blockRaw === true || blockRaw === 1 || blockRaw === '1' || blockRaw === 'true' || blockRaw === 'on');
   return p;
 }
 

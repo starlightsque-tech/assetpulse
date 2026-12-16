@@ -3,7 +3,7 @@
    Never opens an external browser: the provider runs inside the iframe on web
    and inside the native in-app WebView when the Android bridge is present. */
 
-import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=9';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=10';
 
 const DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 const DEFAULT_ARB_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
@@ -11,8 +11,17 @@ const DEFAULT_BTC_WALLET = 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt';
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-top-navigation-by-user-activation';
 const ALLOW = 'payment; clipboard-write; camera; microphone';
 
+export function providerBlocksIframe(provider) {
+  if (!provider) return false;
+  const raw = provider.blocks_iframe !== undefined ? provider.blocks_iframe : provider.blocksIframe;
+  if (raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on') return true;
+  const id = String(provider.id || '').toLowerCase();
+  const site = String(provider.website || provider.url || provider.launch_url || '').toLowerCase();
+  return id === 'bybit' || id === 'bitget' || /(^|\.)bybit\.com|(^|\.)bitget\.com/.test(site);
+}
+
 export function buildProviderUrl(provider, walletAddress) {
-  const raw = String((provider && (provider.website || provider.url)) || '').trim();
+  const raw = String((provider && (provider.launch_url || provider.website || provider.url)) || '').trim();
   const id = String((provider && provider.id) || '').toLowerCase();
   /* Paybis: direct link mode — no API key, no widget, no wallet query. */
   if (id === 'paybis') return 'https://paybis.com';
@@ -20,7 +29,7 @@ export function buildProviderUrl(provider, walletAddress) {
   let url;
   try { url = new URL(raw); } catch (_) { return raw; }
   const supports = provider && provider.supports_wallet_query !== false && provider.supportsWalletQuery !== false;
-  if (supports && walletAddress) {
+  if (supports && walletAddress && !providerBlocksIframe(provider)) {
     try { url.searchParams.set('walletAddress', walletAddress); } catch (_) {}
   }
   return url.toString();
@@ -170,6 +179,77 @@ export function openInternalBrowserTab(opts = {}) {
     loadTimer = setTimeout(() => { if (!loaded) showBlocked('timeout'); }, 6500);
   };
 
+  /* Providers that send X-Frame-Options / CSP frame-ancestors (Bybit, Bitget
+     and any admin-added provider with blocks_iframe) can never render in an
+     iframe — they get the in-app launch & transfer card inside this same tab. */
+  const blockedProvider = providerBlocksIframe(provider);
+  const launchUrl = url || String(provider.launch_url || provider.website || '').trim();
+  const launchLabel = String(provider.launch_label || provider.launchLabel || '').trim() || `Continue to ${providerName} Web`;
+  const renderLaunchCard = () => {
+    if (frame) { try { frame.remove(); } catch (_) {} frame = null; }
+    finishProgress();
+    const networkLabel = network === 'btc' ? t('networkBtc') : (network === 'arb' ? t('networkArb') : (network === 'solana' ? t('networkSolana') : t('networkTrc20')));
+    body.innerHTML = `<div class="ap-ib-launch" style="max-width:560px;margin:0 auto;padding:22px 18px;display:flex;flex-direction:column;gap:14px;font-family:Inter,system-ui,sans-serif">
+      <div style="text-align:center">
+        <div style="display:inline-flex;align-items:center;justify-content:center;width:54px;height:54px;border-radius:16px;background:#f3e8ff;color:#5b21b6;font-size:22px;font-weight:800">${escapeHtml(providerName.slice(0, 2).toUpperCase())}</div>
+        <h2 style="margin:10px 0 4px;font-size:19px;font-weight:800;color:#111418">${escapeHtml(t('launchCardTitle', { provider: providerName }))}</h2>
+        <p style="margin:0;font-size:12px;line-height:1.55;color:#5f6b7a">${escapeHtml(t('launchCardBody'))}</p>
+      </div>
+      <div style="border:1px solid #e6e8ec;border-radius:14px;padding:14px;background:#faf8ff">
+        <div style="font-size:11px;font-weight:700;color:#5b21b6;margin-bottom:8px">${escapeHtml(t('launchStepOne'))}</div>
+        <button type="button" class="ap-dep-purple" data-ib-launch style="font-size:14px">${escapeHtml(launchLabel)} ↗</button>
+        <div data-ib-launch-note style="display:none;margin-top:8px;font-size:11px;color:#b45309"></div>
+      </div>
+      <div style="border:1px solid #e6e8ec;border-radius:14px;padding:14px;background:#fff">
+        <div style="font-size:11px;font-weight:700;color:#111418;margin-bottom:4px">${escapeHtml(t('launchStepTwo'))}</div>
+        <div style="font-size:11px;line-height:1.5;color:#5f6b7a;margin-bottom:8px">${escapeHtml(t('copyAdminAddressFirst', { provider: providerName }))}</div>
+        <div style="font-size:10px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;color:#5f6b7a;margin-bottom:4px">${escapeHtml(t('walletAddressLabel'))} · ${escapeHtml(networkLabel)}</div>
+        <div data-ib-card-addr style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;word-break:break-all;background:#f8fafc;border:1px solid #e6e8ec;border-radius:10px;padding:10px;color:#111418">${escapeHtml(walletAddress)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <button type="button" class="ap-ib-btn" data-ib-card-copy style="flex:1;border-color:#c9b8f7;color:#5b21b6;background:#faf8ff;font-weight:700">${escapeHtml(t('copyAddress'))}</button>
+          <button type="button" class="ap-ib-btn" data-ib-card-addr-sheet>${escapeHtml(t('showAdminAddress'))}</button>
+        </div>
+      </div>
+      <div style="border:1px solid #c9ecd9;border-radius:14px;padding:14px;background:#f0fdf4">
+        <div style="font-size:11px;font-weight:700;color:#166534;margin-bottom:8px">${escapeHtml(t('launchStepThree'))}</div>
+        <button type="button" class="ap-dep-purple" data-ib-card-done style="background:#16a34a">${escapeHtml(t('doneUploadSlip'))}</button>
+      </div>
+      <div class="ap-dep-warn">${escapeHtml(t('adminWarning'))}</div>
+    </div>`;
+    const launchBtn = body.querySelector('[data-ib-launch]');
+    const launchNote = body.querySelector('[data-ib-launch-note]');
+    if (launchBtn) launchBtn.onclick = () => {
+      let win = null;
+      try {
+        win = window.open(launchUrl, 'ap_companion_' + String(provider.id || 'provider'), 'width=520,height=780,menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes');
+      } catch (_) { win = null; }
+      if (win) {
+        try { win.opener = window; win.focus(); } catch (_) {}
+        if (launchNote) launchNote.style.display = 'none';
+      } else if (launchNote) {
+        launchNote.textContent = t('companionBlocked');
+        launchNote.style.display = 'block';
+      }
+    };
+    const copyBtn = body.querySelector('[data-ib-card-copy]');
+    if (copyBtn) copyBtn.onclick = async () => {
+      const ok = await copyToClipboard(walletAddress);
+      if (window.APToast) { try { window.APToast(ok ? t('copied') : t('copyFailed'), ok ? 'ok' : 'err'); } catch (_) {} }
+      copyBtn.textContent = ok ? '✓ ' + t('copied') : t('copyAddress');
+    };
+    const sheetBtn = body.querySelector('[data-ib-card-addr-sheet]');
+    if (sheetBtn) sheetBtn.onclick = () => openSheet();
+    const doneBtn = body.querySelector('[data-ib-card-done]');
+    if (doneBtn) doneBtn.onclick = () => finishSent();
+  };
+  const refreshLaunchCardAddress = () => {
+    const addrEl = body.querySelector('[data-ib-card-addr]');
+    if (addrEl) addrEl.textContent = walletAddress;
+  };
+
+  if (blockedProvider) {
+    renderLaunchCard();
+  } else {
   /* Native in-app WebView overlay (Android app). Never an external browser. */
   const bridge = nativeInternalBridge();
   if (bridge) {
@@ -187,6 +267,7 @@ export function openInternalBrowserTab(opts = {}) {
     } catch (_) { mountFrame(url); }
   } else {
     mountFrame(url);
+  }
   }
 
   root.addEventListener('click', (e) => {
@@ -265,7 +346,8 @@ export function openInternalBrowserTab(opts = {}) {
         walletAddress = walletFor(network);
         url = buildProviderUrl(provider, walletAddress);
         paintSheetNetwork();
-        if (frame) mountFrame(url);
+        if (blockedProvider) refreshLaunchCardAddress();
+        else if (frame) mountFrame(url);
       };
     });
     sheet.querySelector('[data-sheet-x]').onclick = closeSheet;
@@ -314,6 +396,7 @@ export function openInternalBrowserTab(opts = {}) {
   root.querySelector('[data-ib-back]').onclick = close;
   root.querySelector('[data-ib-forward]').onclick = () => { try { frame && frame.contentWindow.history.forward(); } catch (_) {} };
   root.querySelector('[data-ib-refresh]').onclick = () => {
+    if (blockedProvider) { renderLaunchCard(); return; }
     if (frame) { try { frame.contentWindow.location.reload(); } catch (_) { mountFrame(url); } }
     else mountFrame(url);
   };
