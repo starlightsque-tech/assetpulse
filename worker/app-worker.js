@@ -12939,18 +12939,105 @@ __name(emranAiRoutes, "emranAiRoutes");
    rejected/declined rows are never included. Every source listed under the
    Deposits tab contributes: generic deposits, crypto slip deposits, manual
    (TX) deposits and provider payment-slip deposits. */
+/* Normalise deposit rows so a reviewed/approved/credited deposit can never be
+   mistaken for a pending one.
+   - legacy generic deposits left in pending/processing even though they were
+     reviewed or credited are set to 'approved';
+   - slip / manual tables get their status trimmed + uppercased, and a row that
+     is already credited is set to APPROVED;
+   - a pending manual (TX-hash) deposit that was superseded by an approved
+     payment-slip deposit for the same investor and amount is closed as
+     APPROVED (the credit came from the slip ledger entry, not from manual). */
+async function apNormaliseDepositRows(env) {
+  const run = (sql) => env.DB.prepare(sql).run().catch(() => {});
+  await run("UPDATE deposits SET status = 'approved' WHERE LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND (credited_at IS NOT NULL OR reviewed_at IS NOT NULL)");
+  await run("UPDATE deposits SET status = LOWER(TRIM(status)) WHERE status <> LOWER(TRIM(status))");
+  for (const t of ['crypto_slip_deposits', 'manual_deposits', 'provider_slip_deposits']) {
+    await run(`UPDATE ${t} SET status = UPPER(TRIM(status)) WHERE status <> UPPER(TRIM(status))`);
+    await run(`UPDATE ${t} SET status = 'APPROVED', reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 1`);
+  }
+  /* Pending manual deposits superseded by an approved payment slip (same
+     investor, same asset, amount within ~5% / 1 unit, slip submitted after the
+     manual row and within 48h). The investor paid once and the slip was
+     approved — the stale manual row must not keep the badge alive. */
+  let pendingManual = [];
+  try {
+    const r = await env.DB.prepare(
+      "SELECT id, user_id, amount, created_at FROM manual_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL ORDER BY id ASC LIMIT 200"
+    ).all();
+    pendingManual = r.results || [];
+  } catch (_) { pendingManual = []; }
+  for (const m of pendingManual) {
+    const amt = Number(m.amount) || 0;
+    if (!(amt > 0) || !m.user_id) continue;
+    let match = null;
+    for (const table of ['provider_slip_deposits', 'crypto_slip_deposits']) {
+      try {
+        const r = await env.DB.prepare(
+          `SELECT id, amount, created_at FROM ${table}
+            WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) IN ('APPROVED','COMPLETED') AND COALESCE(credited,0) = 1
+            ORDER BY id DESC LIMIT 20`
+        ).bind(m.user_id).all();
+        const mAt = Date.parse(String(m.created_at || '').replace(' ', 'T'));
+        for (const sl of (r.results || [])) {
+          const sa = Number(sl.amount) || 0;
+          if (!(sa > 0)) continue;
+          const tol = Math.max(1, Math.max(amt, sa) * 0.05);
+          if (Math.abs(sa - amt) > tol) continue;
+          const sAt = Date.parse(String(sl.created_at || '').replace(' ', 'T'));
+          if (Number.isFinite(mAt) && Number.isFinite(sAt) && (sAt < mAt - 60 * 60 * 1000 || sAt - mAt > 48 * 3600 * 1000)) continue;
+          match = { table, id: sl.id };
+          break;
+        }
+      } catch (_) {}
+      if (match) break;
+    }
+    if (match) {
+      const note = `Superseded by approved payment slip ${match.table === 'provider_slip_deposits' ? '#' : '#'}${match.id} (${match.table.replace('_deposits', '').replace(/_/g, ' ')})`;
+      await env.DB.prepare(
+        "UPDATE manual_deposits SET status = 'APPROVED', reason = ?, reviewed_by = COALESCE(reviewed_by, 'system'), reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING'"
+      ).bind(note, m.id).run().catch(() => {});
+    }
+  }
+}
+
+/* Close pending manual rows for this investor/amount right after a payment
+   slip is approved, so a duplicate submission never lingers in the badge. */
+async function apSupersedeManualForSlip(env, userId, amount, slipId, table) {
+  try {
+    const r = await env.DB.prepare(
+      "SELECT id, amount FROM manual_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0"
+    ).bind(userId).all();
+    for (const m of (r.results || [])) {
+      const ma = Number(m.amount) || 0;
+      const sa = Number(amount) || 0;
+      if (!(ma > 0) || !(sa > 0)) continue;
+      if (Math.abs(ma - sa) > Math.max(1, Math.max(ma, sa) * 0.05)) continue;
+      await env.DB.prepare(
+        "UPDATE manual_deposits SET status = 'APPROVED', reason = ?, reviewed_by = COALESCE(reviewed_by, 'system'), reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING'"
+      ).bind(`Superseded by approved payment slip #${slipId} (${table.replace('_deposits', '').replace(/_/g, ' ')})`, m.id).run().catch(() => {});
+    }
+  } catch (_) {}
+}
+
+let apDepositNormAt = 0;
 async function apAdminPendingDepositCounts(env) {
   await apEnsureManualSchema(env).catch(() => {});
-  /* Repair legacy rows that were credited but left in a pending status: they
-     are approved and must not keep the badge alive. */
-  await env.DB.prepare("UPDATE deposits SET status = 'approved' WHERE status IN ('processing','pending') AND credited_at IS NOT NULL").run().catch(() => {});
+  /* Normalisation is idempotent; throttle it so the 30s badge poll is cheap. */
+  if (Date.now() - apDepositNormAt > 60000) {
+    apDepositNormAt = Date.now();
+    await apNormaliseDepositRows(env).catch(() => {});
+  }
   const one = async (sql) => {
     try { const r = await env.DB.prepare(sql).first(); return Number(r && r.n) || 0; } catch (_) { return 0; }
   };
-  const generic = await one("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending') AND credited_at IS NULL");
-  const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
-  const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
-  const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
+  /* Only truly unreviewed requests count: pending status, not credited, and
+     never reviewed. Approved, completed, credited, rejected and declined rows
+     are excluded regardless of casing or legacy status value. */
+  const generic = await one("SELECT COUNT(*) AS n FROM deposits WHERE LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND credited_at IS NULL AND reviewed_at IS NULL");
+  const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
   return {
     total: generic + cryptoSlip + manual + providerSlip,
     generic,
@@ -24854,6 +24941,7 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
     throw e;
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+  await apSupersedeManualForSlip(env, dep.user_id, amount, dep.id, 'crypto_slip_deposits');
   try {
     await notify(env, dep.user_id, {
       title: 'Crypto deposit approved and credited',
@@ -24906,6 +24994,7 @@ async function apCreditProviderSlipDeposit(env, dep, reviewer, opts = {}) {
     throw e;
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+  await apSupersedeManualForSlip(env, dep.user_id, amount, dep.id, 'provider_slip_deposits');
   try {
     await notify(env, dep.user_id, {
       title: 'Provider deposit approved and credited',

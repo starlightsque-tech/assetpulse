@@ -1879,7 +1879,12 @@ export const EXTRA_ADMIN_TABS = {
     /* the count on the Deposits tab is only what the investor actually
        submitted and that still waits for approval — declined deposits and
        drafts never count */
-    const pending = Number(res.pending_count) || deposits.filter((d) => ['processing', 'pending'].includes(String(d.status))).length;
+    /* the server's pending_count covers every deposit source (generic, crypto
+       slip, manual, provider slip) and excludes anything reviewed; fall back to
+       the list only when the field is missing */
+    const pending = Number.isFinite(Number(res.pending_count))
+      ? Math.max(0, Number(res.pending_count))
+      : deposits.filter((d) => ['processing', 'pending'].includes(String(d.status).toLowerCase())).length;
     const declined = deposits.filter((d) => ['declined', 'rejected'].includes(String(d.status))).length;
     panel.innerHTML = `<div class="card p-4"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Deposits</h2>
       <div class="flex flex-wrap items-center gap-2">

@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-1044` |
-| Published at | `2026-12-16 10:45 UTC` |
+| Version | `2026.12.16-1215` |
+| Published at | `2026-12-16 11:15 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
@@ -21,6 +21,29 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-1215
+
+- **Live-data finding.** The Deposits badge showed 1 because a stale
+  `manual_deposits` row (id 1, user 1003064, Alchemy Pay, 59.024599 USDT,
+  status PENDING, reason "TX not found yet…", created 10:23 UTC) was left over
+  from the old TX-hash flow; the same payment was submitted later as a payment
+  slip and approved (provider_slip_deposits id 1, APPROVED, credited, ledger
+  entry 356). All 12 generic deposits were already `approved` and credited.
+- **Server normalisation** (`apNormaliseDepositRows`, throttled to once a
+  minute): legacy generic deposits left pending/processing but credited or
+  reviewed are set to `approved`; slip/manual statuses are trimmed and
+  uppercased, and credited rows become `APPROVED`; a pending manual TX-hash row
+  superseded by an approved payment-slip deposit for the same investor and
+  amount (within ~5% / 1 unit, slip submitted after it, within 48h) is closed as
+  `APPROVED` with a "Superseded by approved payment slip #N" reason.
+- **Count filter hardened**: generic pending requires `credited_at IS NULL AND
+  reviewed_at IS NULL`; crypto-slip, manual and provider-slip pending require
+  `UPPER(TRIM(status)) = 'PENDING'`, `credited = 0` and `reviewed_at IS NULL`.
+  Approving a slip also immediately supersedes any matching pending manual row.
+- **Admin UI**: the Deposits header count uses the server `pending_count`
+  directly (no `||` fallback to the list), so it matches the badge.
+- Cache bump: account.js v135, extras.js v74, sw.js build `2026.12.16-1215`.
 
 ## What changed in 2026.12.16-1200
 
