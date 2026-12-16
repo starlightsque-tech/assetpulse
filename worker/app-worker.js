@@ -23855,11 +23855,14 @@ __name(uniqueRefCode, "uniqueRefCode");
 
 /* ==========================================================================
    AssetPulse Provider-Choice Directory — providers, admin settings, manual
-   USDT (BSC / BEP20) deposit verification. No aggregator APIs.
+   USDT (TRC20 primary / Arbitrum One backup) deposit verification, and
+   auto-scanned crypto deposit slips. No aggregator APIs.
    ========================================================================== */
-const AP_BSC_USDT_CONTRACT = '0x55d398326f99059ff775485246999027b3197955';
+const AP_ARB_USDT_CONTRACT = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9';
+const AP_ARB_USDT_CONTRACT_DISPLAY = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9';
 const AP_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const AP_DEFAULT_BSC_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+const AP_DEFAULT_ARB_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+const AP_DEFAULT_BSC_WALLET = AP_DEFAULT_ARB_WALLET;
 const AP_TRC20_USDT_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const AP_DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 
@@ -23947,19 +23950,21 @@ async function apWalletSettings(env) {
     (env && env.ADMIN_TRON_WALLET) ||
     AP_DEFAULT_TRC20_WALLET
   ).trim();
-  const bscRaw = String(
-    await setting3(env, 'admin_usdt_bsc', '') ||
+  const arbRaw = String(
+    await setting3(env, 'admin_usdt_arb', '') ||
     await setting3(env, 'admin_usdt_evm', '') ||
+    await setting3(env, 'admin_usdt_bsc', '') ||
     (env && env.ADMIN_EVM_ADDRESS) ||
-    AP_DEFAULT_BSC_WALLET
+    AP_DEFAULT_ARB_WALLET
   ).trim();
   const sol = String(await setting3(env, 'admin_usdt_solana', '') || '').trim();
   const trc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc20Raw) ? trc20Raw : AP_DEFAULT_TRC20_WALLET;
-  const bsc = /^0x[0-9a-fA-F]{40}$/.test(bscRaw) ? bscRaw : AP_DEFAULT_BSC_WALLET;
+  const arb = /^0x[0-9a-fA-F]{40}$/.test(arbRaw) ? arbRaw : AP_DEFAULT_ARB_WALLET;
   return {
     admin_usdt_trc20: trc20,
-    admin_usdt_bsc: bsc,
-    admin_usdt_evm: bsc,
+    admin_usdt_arb: arb,
+    admin_usdt_bsc: arb,
+    admin_usdt_evm: arb,
     admin_usdt_solana: sol,
     admin_wallet_address: trc20,
     admin_default_network: 'trc20',
@@ -23991,10 +23996,31 @@ async function apEnsureManualSchema(env) {
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)').run().catch(() => {});
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)').run().catch(() => {});
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'").run().catch(() => {});
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS crypto_slip_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER NOT NULL,
+       network TEXT NOT NULL DEFAULT 'TRC20',
+       amount REAL NOT NULL DEFAULT 0,
+       declared_amount REAL,
+       slip TEXT NOT NULL,
+       scan_status TEXT NOT NULL DEFAULT 'pending',
+       scan_raw TEXT,
+       scan_confidence REAL,
+       status TEXT NOT NULL DEFAULT 'PENDING',
+       reason TEXT,
+       credited INTEGER NOT NULL DEFAULT 0,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       reviewed_by TEXT,
+       reviewed_at TEXT
+     )`
+  ).run();
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_crypto_slip_user ON crypto_slip_deposits (user_id, id DESC)').run().catch(() => {});
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_slip_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT'").run().catch(() => {});
   apManualSchemaReady = true;
 }
-async function apBscRpc(env, method, params) {
-  const urls = ['https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com', 'https://binance.llamarpc.com'];
+async function apArbRpc(env, method, params) {
+  const urls = ['https://arb1.arbitrum.io/rpc', 'https://arbitrum-one.publicnode.com', 'https://arbitrum.drpc.org'];
   for (const u of urls) {
     try {
       const ctrl = new AbortController();
@@ -24008,27 +24034,24 @@ async function apBscRpc(env, method, params) {
   }
   return null;
 }
-async function apBscScanTxInfo(env, txHash) {
-  const key = String((env && env.BSCSCAN_API_KEY) || '').trim();
-  const urls = [];
-  const u1 = new URL('https://api.bscscan.com/api');
-  u1.searchParams.set('module', 'transaction');
-  u1.searchParams.set('action', 'gettxinfo');
-  u1.searchParams.set('txhash', txHash);
-  if (key) u1.searchParams.set('apikey', key);
-  urls.push(u1.toString());
+async function apArbScanReceipt(env, txHash) {
+  const key = String((env && (env.ARBISCAN_API_KEY || env.ETHERSCAN_API_KEY || env.BSCSCAN_API_KEY)) || '').trim();
+  if (!key) return null;
   try {
-    for (const u of urls) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 12000);
-      const r = await fetch(u, { headers: { accept: 'application/json' }, signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!r.ok) continue;
-      const j = await r.json().catch(() => null);
-      if (j && j.result && typeof j.result === 'object') return j.result;
-    }
-  } catch (_) {}
-  return null;
+    const u = new URL('https://api.etherscan.io/v2/api');
+    u.searchParams.set('chainid', '42161');
+    u.searchParams.set('module', 'proxy');
+    u.searchParams.set('action', 'eth_getTransactionReceipt');
+    u.searchParams.set('txhash', txHash);
+    u.searchParams.set('apikey', key);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch(u.toString(), { headers: { accept: 'application/json' }, signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    return j && j.result && typeof j.result === 'object' ? j.result : null;
+  } catch (_) { return null; }
 }
 function apHexToDec(hex) {
   try { return BigInt(hex || '0x0').toString(); } catch (_) { return '0'; }
@@ -24227,42 +24250,24 @@ async function apReconcileTrc20(env, opts = {}) {
   };
 }
 async function apVerifyDepositByNetwork(env, network, txHash, claimed, wallets) {
-  if (network === 'BSC' || network === 'EVM' || network === 'BEP20') {
-    return apCheckBscDeposit(env, txHash, claimed, wallets.admin_usdt_bsc);
+  if (['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(String(network || '').toUpperCase())) {
+    return apCheckArbDeposit(env, txHash, claimed, (wallets && (wallets.admin_usdt_arb || wallets.admin_usdt_evm || wallets.admin_usdt_bsc)));
   }
   return apCheckTrc20Deposit(env, txHash, claimed, wallets.admin_usdt_trc20);
 }
 
-async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
+async function apCheckArbDeposit(env, txHash, claimed, adminWallet) {
   const hash = String(txHash || '').toLowerCase();
   const wallet = String(adminWallet || '').toLowerCase().replace(/^0x/, '');
   const result = { status: 'PENDING', reason: 'TX not found yet, wait 2 mins and tap Retry.', amount: 0, to: null, source: null };
-  if (!/^0x[0-9a-f]{64}$/.test(hash)) return { status: 'FAILED', reason: 'Invalid transaction hash.', amount: 0 };
-  if (!/^[0-9a-f]{40}$/.test(wallet)) return { status: 'PENDING', reason: 'Admin BSC wallet is not configured.', amount: 0 };
+  if (!/^0x[0-9a-f]{64}$/.test(hash)) return { status: 'FAILED', reason: 'Invalid Arbitrum transaction hash.', amount: 0 };
+  if (!/^[0-9a-f]{40}$/.test(wallet)) return { status: 'PENDING', reason: 'Admin Arbitrum wallet is not configured.', amount: 0 };
 
-  /* 1) BSCScan gettxinfo (as specified) — also provides native tx target. */
-  const info = await apBscScanTxInfo(env, hash);
-  if (info) result.source = 'bscscan';
   let receipt = null;
-  try { receipt = await apBscRpc(env, 'eth_getTransactionReceipt', [hash]); } catch (_) {}
-  if (!receipt && info && String(info.blockNumber || '') !== '' && Number(info.blockNumber) > 0) {
-    result.status = 'PENDING';
-    result.reason = 'Transaction is still pending confirmation.';
-    return result;
-  }
+  try { receipt = await apArbRpc(env, 'eth_getTransactionReceipt', [hash]); } catch (_) {}
   if (!receipt) {
-    /* try BSCScan proxy receipt if RPC unavailable */
-    try {
-      const key = String((env && env.BSCSCAN_API_KEY) || '').trim();
-      const u = new URL('https://api.bscscan.com/api');
-      u.searchParams.set('module', 'proxy');
-      u.searchParams.set('action', 'eth_getTransactionReceipt');
-      u.searchParams.set('txhash', hash);
-      if (key) u.searchParams.set('apikey', key);
-      const r = await fetch(u.toString(), { headers: { accept: 'application/json' } });
-      const j = await r.json().catch(() => null);
-      if (j && j.result && typeof j.result === 'object') receipt = j.result;
-    } catch (_) {}
+    receipt = await apArbScanReceipt(env, hash);
+    if (receipt) result.source = 'arbiscan';
   }
   if (!receipt) return result;
 
@@ -24275,7 +24280,7 @@ async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
   for (const log of logs) {
     const addr = String(log.address || '').toLowerCase();
     const topics = Array.isArray(log.topics) ? log.topics : [];
-    if (addr !== AP_BSC_USDT_CONTRACT) continue;
+    if (addr !== AP_ARB_USDT_CONTRACT) continue;
     if (String(topics[0] || '').toLowerCase() !== AP_TRANSFER_TOPIC) continue;
     const toTopic = String(topics[2] || '').toLowerCase();
     if (!toTopic.endsWith(wallet)) continue;
@@ -24283,20 +24288,10 @@ async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
     total += apBigToNum(raw, 18);
     toSeen = '0x' + wallet;
   }
-  /* Fallback: native transfer directly to admin wallet (rare, but BSCScan gettxinfo reports it) */
-  if (!(total > 0) && info) {
-    const to = String(info.to || '').toLowerCase();
-    const val = apBigToNum(apHexToDec(info.value), 18);
-    if (to === '0x' + wallet && val > 0) {
-      total = val;
-      toSeen = to;
-    }
-  }
   if (!(total > 0)) {
-    const failed = result.source === 'bscscan' || !!receipt;
     return {
-      status: failed ? 'FAILED' : 'PENDING',
-      reason: failed ? 'This transaction does not send USDT (BSC / BEP20) to the AssetPulse admin wallet.' : result.reason,
+      status: 'FAILED',
+      reason: 'This transaction does not send USDT on Arbitrum One to the AssetPulse admin wallet.',
       amount: 0,
       to: null
     };
@@ -24310,7 +24305,7 @@ async function apCheckBscDeposit(env, txHash, claimed, adminWallet) {
       to: toSeen
     };
   }
-  return { status: 'COMPLETED', reason: 'Deposit verified on BSCScan and credited.', amount: total, to: toSeen, source: result.source || 'bsc-rpc' };
+  return { status: 'COMPLETED', reason: 'Deposit verified on Arbitrum and credited.', amount: total, to: toSeen, source: result.source || 'arb-rpc' };
 }
 async function apCreditManualDeposit(env, dep, reviewer) {
   await apEnsureManualSchema(env);
@@ -24357,6 +24352,224 @@ async function apCreditManualDeposit(env, dep, reviewer) {
   const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
   return { credited: true, already: false, deposit: fresh || dep };
 }
+/* ------------------------------------------------------- Crypto slip scanner
+   Reads the exact amount sent from an uploaded payment slip. Uses the
+   operator's OpenAI-compatible vision key (Emran AI config / GROQ_API_KEY /
+   OPENAI_API_KEY / AI_API_KEY), then OCR.space as a text fallback. If no
+   amount is clearly visible it returns amount:null so the app asks for a
+   clearer picture instead of guessing. */
+function apSlipAmountFromText(text) {
+  const raw = String(text || '').replace(/\u00a0/g, ' ').replace(/\r/g, '\n');
+  if (!raw.trim()) return null;
+  const lines = raw.split('\n').map((x) => x.trim()).filter(Boolean);
+  const cleanNum = (v) => Number(String(v || '').replace(/,/g, '').replace(/[^0-9.]/g, ''));
+  const badLine = /\b(fee|fees|gas|network fee|balance|available|limit|rate|price|total fee)\b/i;
+  const goodLine = /\b(amount|sent|send|paid|pay|transferred|transfer|deposit|deposited|received|value)\b/i;
+  const found = [];
+  for (const line of lines) {
+    if (badLine.test(line) || !goodLine.test(line)) continue;
+    const m = line.match(/(\d[\d,]*(?:\.\d+)?)/);
+    if (!m) continue;
+    const n = cleanNum(m[1]);
+    if (Number.isFinite(n) && n > 0 && n <= 1e9) found.push({ n, line });
+  }
+  if (found.length) {
+    const preferred = found.find((x) => /(amount|sent|paid|transferred|deposit)/i.test(x.line)) || found[0];
+    return { amount: preferred.n, currency: 'USDT', confidence: 0.62, reason: 'OCR text amount' };
+  }
+  /* Only one explicit USDT/USDC/USD figure in the whole slip: accept it. */
+  const tokenMatches = [...raw.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|USD|Tether)\b/gi)]
+    .map((m) => cleanNum(m[1])).filter((n) => Number.isFinite(n) && n > 0 && n <= 1e9);
+  const uniq = [...new Set(tokenMatches)];
+  if (uniq.length === 1) return { amount: uniq[0], currency: 'USDT', confidence: 0.58, reason: 'Single USD-stable figure in OCR text' };
+  return null;
+}
+function apSlipParseVisionContent(content) {
+  const txt = String(content || '').trim();
+  if (!txt) return null;
+  let obj = null;
+  const fenced = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1] : txt;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try { obj = JSON.parse(candidate.slice(start, end + 1)); } catch (_) {}
+  }
+  if (!obj) {
+    const m = txt.match(/"amount"\s*:\s*("?)([0-9][0-9,]*(?:\.[0-9]+)?)\1/i);
+    if (m) obj = { amount: m[2], confidence: 0.7 };
+  }
+  if (!obj) return null;
+  let amount = NaN;
+  if (typeof obj.amount === 'number') amount = obj.amount;
+  else {
+    const rawAmt = String(obj.amount == null ? '' : obj.amount).replace(/,/g, '');
+    const numMatch = rawAmt.match(/\d+(?:\.\d+)?/);
+    if (numMatch) amount = Number(numMatch[0]);
+  }
+  const reason = String(obj.reason || obj.note || '').slice(0, 240);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) {
+    return { amount: null, currency: null, confidence: 0, reason: reason || 'amount not visible' };
+  }
+  return {
+    amount: Math.round(amount * 1e6) / 1e6,
+    currency: String(obj.currency || 'USDT').toUpperCase().slice(0, 12),
+    confidence: Math.max(0, Math.min(1, Number(obj.confidence) || 0.85)),
+    reason: reason || 'vision amount'
+  };
+}
+async function apSlipVisionCall(baseUrl, apiKey, model, slipDataUrl) {
+  const url = String(baseUrl || '').replace(/\/+$/, '') + '/chat/completions';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 22000);
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: 220,
+        messages: [
+          { role: 'system', content: 'You are a precise payment-slip OCR assistant. Read the image and return ONLY a JSON object, no markdown.' },
+          { role: 'user', content: [
+            { type: 'text', text: 'Read this payment receipt/slip image. Find the exact amount of USDT/crypto actually sent, transferred or paid by the sender. Ignore fees, gas, network fees, balances, limits and prices. Return ONLY JSON: {"amount": number or null, "currency": "USDT", "confidence": 0-1, "reason": "short"}. If the image does not clearly show the deposit/transfer amount, return {"amount": null, "currency": null, "confidence": 0, "reason": "amount not visible"}. Never guess.' },
+            { type: 'image_url', image_url: { url: slipDataUrl } }
+          ] }
+        ]
+      }),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    const content = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+    if (Array.isArray(content)) return content.map((p) => (p && p.text) || '').join('');
+    return content == null ? null : String(content);
+  } catch (_) { clearTimeout(timer); return null; }
+}
+async function apSlipOcrSpace(env, slipDataUrl) {
+  const key = String((env && (env.OCR_SPACE_API_KEY || env.OCRSPACE_API_KEY)) || 'helloworld').trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 28000);
+  try {
+    const form = new URLSearchParams();
+    form.set('apikey', key);
+    form.set('base64Image', slipDataUrl);
+    form.set('language', 'eng');
+    form.set('isOverlayRequired', 'false');
+    form.set('OCREngine', '2');
+    form.set('scale', 'true');
+    const r = await fetch('https://api.ocr.space/parse/image', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: form.toString(),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!r.ok) return null;
+    const j = await r.json().catch(() => null);
+    const text = ((j && j.ParsedResults) || []).map((x) => (x && x.ParsedText) || '').join('\n');
+    return text || null;
+  } catch (_) { clearTimeout(timer); return null; }
+}
+async function apScanSlipAmount(env, slipDataUrl) {
+  const slip = String(slipDataUrl || '');
+  if (!/^data:image\/(png|jpe?g|webp);base64,/i.test(slip)) return { ok: false, amount: null, reason: 'invalid_image' };
+  const cfg = await emranAIConfig(env).catch(() => null);
+  const candidates = [];
+  const add = (baseUrl, apiKey, model) => {
+    const b = String(baseUrl || '').replace(/\/+$/, '');
+    const k = String(apiKey || '').trim();
+    const m = String(model || '').trim();
+    if (!b || !k || !m || /^cf-byok/i.test(k)) return;
+    if (candidates.some((c) => c.baseUrl === b && c.apiKey === k && c.model === m)) return;
+    candidates.push({ baseUrl: b, apiKey: k, model: m });
+  };
+  const keyBase = (key) => /^gsk_/i.test(key) ? 'https://api.groq.com/openai/v1' : (/^sk-/i.test(key) ? 'https://api.openai.com/v1' : '');
+  if (cfg && cfg.apiKey) {
+    const isGroq = /^gsk_/i.test(cfg.apiKey);
+    const isOpenAi = /^sk-/i.test(cfg.apiKey);
+    let base = cfg.baseUrl || keyBase(cfg.apiKey) || 'https://api.openai.com/v1';
+    if (isGroq && !/groq/i.test(base)) base = 'https://api.groq.com/openai/v1';
+    if (isOpenAi && /groq/i.test(base)) base = 'https://api.openai.com/v1';
+    const visionModel = isGroq ? 'meta-llama/llama-4-scout-17b-16e-instruct' : (isOpenAi ? (/gpt-4o/i.test(cfg.model || '') ? cfg.model : 'gpt-4o-mini') : cfg.model);
+    add(base, cfg.apiKey, visionModel);
+  }
+  const envGroq = String((env && env.GROQ_API_KEY) || '').trim();
+  if (envGroq) add('https://api.groq.com/openai/v1', envGroq, 'meta-llama/llama-4-scout-17b-16e-instruct');
+  const envOpenAi = String((env && env.OPENAI_API_KEY) || '').trim();
+  if (envOpenAi) add('https://api.openai.com/v1', envOpenAi, 'gpt-4o-mini');
+  const envAi = String((env && env.AI_API_KEY) || '').trim();
+  if (envAi) add(keyBase(envAi) || 'https://api.openai.com/v1', envAi, /^gsk_/i.test(envAi) ? 'meta-llama/llama-4-scout-17b-16e-instruct' : 'gpt-4o-mini');
+  const envOr = String((env && env.OPENROUTER_API_KEY) || '').trim();
+  if (envOr) add('https://openrouter.ai/api/v1', envOr, 'google/gemini-2.0-flash-001');
+
+  let lastReason = 'amount_not_visible';
+  for (const c of candidates.slice(0, 2)) {
+    let content = await apSlipVisionCall(c.baseUrl, c.apiKey, c.model, slip);
+    if (!content && /llama-4-scout/i.test(c.model)) {
+      content = await apSlipVisionCall(c.baseUrl, c.apiKey, 'meta-llama/llama-4-maverick-17b-128e-instruct', slip);
+    }
+    if (!content) continue;
+    const parsed = apSlipParseVisionContent(content);
+    if (parsed && parsed.amount > 0) {
+      return { ok: true, amount: parsed.amount, currency: parsed.currency || 'USDT', confidence: parsed.confidence || 0.85, reason: parsed.reason || 'vision amount', source: 'vision' };
+    }
+    if (parsed && parsed.reason) lastReason = parsed.reason;
+  }
+  const ocrText = await apSlipOcrSpace(env, slip);
+  if (ocrText) {
+    const fromText = apSlipAmountFromText(ocrText);
+    if (fromText && fromText.amount > 0) return { ok: true, amount: fromText.amount, currency: 'USDT', confidence: fromText.confidence, reason: fromText.reason, source: 'ocr' };
+    const looksLikeAmountMissing = /amount|total|sent|paid/i.test(ocrText) && !/\d/.test(ocrText.replace(/[^0-9]/g, ''));
+    if (looksLikeAmountMissing) lastReason = 'amount not clearly visible';
+  }
+  return { ok: false, amount: null, reason: lastReason || 'amount_not_visible' };
+}
+async function apCreditSlipDeposit(env, dep, reviewer) {
+  await apEnsureManualSchema(env);
+  const amount = Math.round((Number(dep.amount) || 0) * 1e6) / 1e6;
+  if (!(amount > 0)) return { credited: false, already: false, error: 'No scanned amount on this slip.' };
+  const claim = await env.DB.prepare(
+    `UPDATE crypto_slip_deposits SET status = 'COMPLETED', credited = 1,
+       reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
+     WHERE id = ? AND credited = 0`
+  ).bind(reviewer || 'admin', dep.id).run();
+  const changed = Number(claim && claim.meta && claim.meta.changes) || 0;
+  if (!changed) {
+    const fresh = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+    return { credited: false, already: true, deposit: fresh || dep };
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+       VALUES (?, 'deposit', 'CRYPTO_SLIP_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_SLIP_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, amount, `Crypto deposit slip #${dep.id} (auto-scanned ${amount} USDT)`, dep.id, `SLIP-${dep.id}`, reviewer || 'admin').run();
+  } catch (e) {
+    const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
+    if (!hit) {
+      await env.DB.prepare("UPDATE crypto_slip_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+      throw e;
+    }
+  }
+  await creditAssetUnits(env, dep.user_id, 'USDT', amount).catch(async (e) => {
+    await env.DB.prepare("UPDATE crypto_slip_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+    throw e;
+  });
+  await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+  try {
+    await notify(env, dep.user_id, {
+      title: 'Crypto deposit approved and credited',
+      body: `${amount.toFixed(2)} USDT was credited to your deposit balance.`,
+      kind: 'success',
+      action_url: '/dashboard',
+      action_lbl: 'Open dashboard'
+    });
+  } catch (_) {}
+  const fresh = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+  return { credited: true, already: false, deposit: fresh || dep };
+}
 async function apProviderRoutes(ctx) {
   const { request, env, url, path, method, body, json, bad } = ctx;
 
@@ -24370,7 +24583,7 @@ async function apProviderRoutes(ctx) {
       networks: {
         default: 'trc20',
         trc20: { label: 'USDT TRC20 (Tron)', address: wallets.admin_usdt_trc20, token_contract: AP_TRC20_USDT_CONTRACT, primary: true },
-        bsc: { label: 'USDT BSC (BEP20)', address: wallets.admin_usdt_bsc, token_contract: AP_BSC_USDT_CONTRACT, primary: false, backup: true },
+        arb: { label: 'USDT Arbitrum One (ARB)', address: wallets.admin_usdt_arb, token_contract: AP_ARB_USDT_CONTRACT_DISPLAY, primary: false, backup: true },
         solana: { label: 'USDT Solana (SOL)', address: wallets.admin_usdt_solana, optional: true }
       }
     });
@@ -24386,18 +24599,18 @@ async function apProviderRoutes(ctx) {
     const rawTx = String(b.txHash || b.tx_hash || '').trim();
     if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent (USDT).', 400);
     let net = String(b.network || '').trim().toUpperCase();
-    if (!net) net = /^0x/i.test(rawTx) ? 'BSC' : 'TRC20';
-    if (net === 'EVM' || net === 'BEP20' || net === 'BSC') net = 'BSC';
+    if (!net) net = /^0x/i.test(rawTx) ? 'ARB' : 'TRC20';
+    if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
     else if (net === 'TRON' || net === 'TRC20') net = 'TRC20';
-    else return bad('Network must be TRC20 (default) or BSC (backup).', 400);
+    else return bad('Network must be TRC20 (default) or Arbitrum One (backup).', 400);
     let txHash = rawTx.toLowerCase();
     if (net === 'TRC20') {
       txHash = txHash.replace(/^0x/, '');
       if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Invalid TRON transaction hash (64 hex characters).', 400);
     } else {
-      if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid BSC transaction hash (0x + 64 hex).', 400);
+      if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid Arbitrum transaction hash (0x + 64 hex).', 400);
     }
-    const methodLabel = net === 'TRC20' ? 'USDT TRC20 (Tron)' : 'USDT BSC (BEP20)';
+    const methodLabel = net === 'TRC20' ? 'USDT TRC20 (Tron)' : 'USDT Arbitrum One (ARB)';
     const wallets = await apWalletSettings(env);
     let existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(txHash).first().catch(() => null);
     if (existing && Number(existing.user_id) > 0 && Number(existing.user_id) !== Number(user.id)) {
@@ -24419,7 +24632,7 @@ async function apProviderRoutes(ctx) {
       }
       const check = await apVerifyDepositByNetwork(env, net, txHash, Number(existing.amount), wallets);
       if (check.status === 'COMPLETED') {
-        await apCreditManualDeposit(env, existing, net === 'TRC20' ? 'tronscan' : 'bscscan');
+        await apCreditManualDeposit(env, existing, net === 'TRC20' ? 'tronscan' : 'arbiscan');
         return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
       }
       if (check.status === 'FAILED') {
@@ -24432,12 +24645,12 @@ async function apProviderRoutes(ctx) {
     const ins = await env.DB.prepare(
       `INSERT INTO manual_deposits (user_id, provider, method, network, amount, tx_hash, status, reason)
        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)`
-    ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : 'Checking BSCScan…').run();
+    ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : 'Checking Arbitrum…').run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
     const check = await apVerifyDepositByNetwork(env, net, txHash, amount, wallets);
     if (check.status === 'COMPLETED') {
-      await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'bscscan');
+      await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'arbiscan');
       const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
       return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: fresh });
     }
@@ -24455,7 +24668,7 @@ async function apProviderRoutes(ctx) {
     const { user, error } = await requireUser(request, env);
     if (error) return error;
     await apEnsureManualSchema(env);
-    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase().replace(/^0x/, (url.searchParams.get('network') || '').toLowerCase() === 'bsc' ? '0x' : '');
+    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase().replace(/^0x/, ['bsc','arb','arbitrum','evm','bep20'].includes((url.searchParams.get('network') || '').toLowerCase()) ? '0x' : '');
     if (!txHash) return bad('txHash is required.', 400);
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? AND user_id = ? LIMIT 1').bind(txHash, user.id).first().catch(() => null);
     if (!dep) return json({ ok: true, status: 'PENDING', message: 'TX not found yet, wait 2 mins and tap Retry.' });
@@ -24502,15 +24715,15 @@ async function apProviderRoutes(ctx) {
     const trcIn = b.admin_usdt_trc20 !== undefined ? b.admin_usdt_trc20 : (b.admin_trc20_address !== undefined ? b.admin_trc20_address : cur.admin_usdt_trc20);
     const trc = String(trcIn).trim();
     if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc)) return bad('Enter a valid TRC20 (Tron) wallet address (starts with T, 34 characters).', 400);
-    const bscIn = b.admin_usdt_bsc !== undefined ? b.admin_usdt_bsc : (b.admin_usdt_evm !== undefined ? b.admin_usdt_evm : cur.admin_usdt_bsc);
-    const bsc = String(bscIn).trim();
-    if (bsc && !/^0x[0-9a-fA-F]{40}$/.test(bsc)) return bad('Enter a valid BSC (BEP20) backup wallet address (0x + 40 hex characters), or leave it empty.', 400);
+    const arbIn = b.admin_usdt_arb !== undefined ? b.admin_usdt_arb : (b.admin_usdt_evm !== undefined ? b.admin_usdt_evm : (b.admin_usdt_bsc !== undefined ? b.admin_usdt_bsc : cur.admin_usdt_arb));
+    const arb = String(arbIn).trim();
+    if (arb && !/^0x[0-9a-fA-F]{40}$/.test(arb)) return bad('Enter a valid Arbitrum One (USDT) backup wallet address (0x + 40 hex characters), or leave it empty.', 400);
     const sol = String(b.admin_usdt_solana !== undefined ? b.admin_usdt_solana : cur.admin_usdt_solana).trim();
     if (sol && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(sol)) return bad('Enter a valid Solana wallet address, or leave it empty.', 400);
     await setSetting2(env, 'admin_usdt_trc20', trc);
-    if (bsc) {
-      await setSetting2(env, 'admin_usdt_bsc', bsc);
-      await setSetting2(env, 'admin_usdt_evm', bsc);
+    if (arb) {
+      await setSetting2(env, 'admin_usdt_arb', arb);
+      await setSetting2(env, 'admin_usdt_evm', arb);
     }
     await setSetting2(env, 'admin_usdt_solana', sol);
     return json({ ok: true, message: 'Wallet settings saved.', settings: await apWalletSettings(env) });
@@ -24606,12 +24819,12 @@ async function apProviderRoutes(ctx) {
       return json({ ok: true, message: 'Deposit is already completed.', status: 'COMPLETED' });
     }
     const wallets = await apWalletSettings(env);
-    const net = String(dep.network || 'TRC20').toUpperCase() === 'BSC' ? 'BSC' : 'TRC20';
+    const net = ['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(String(dep.network || 'TRC20').toUpperCase()) ? 'ARB' : 'TRC20';
     const check = await apVerifyDepositByNetwork(env, net, dep.tx_hash, Number(dep.amount), wallets);
     if (check.status === 'COMPLETED') {
       if (Number(dep.user_id) > 0) {
-        await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'bscscan');
-        return json({ ok: true, message: net === 'TRC20' ? 'Verified on Tronscan and credited.' : 'Verified on BSCScan and credited.', status: 'COMPLETED', amount: check.amount });
+        await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'arbiscan');
+        return json({ ok: true, message: net === 'TRC20' ? 'Verified on Tronscan and credited.' : 'Verified on Arbitrum and credited.', status: 'COMPLETED', amount: check.amount });
       }
       await env.DB.prepare("UPDATE manual_deposits SET status = 'PENDING', reason = ? WHERE id = ?")
         .bind(`Verified on-chain (${check.amount.toFixed(4)} USDT) — awaiting claim by investor`, id).run();
@@ -24623,6 +24836,151 @@ async function apProviderRoutes(ctx) {
     }
     await env.DB.prepare('UPDATE manual_deposits SET reason = ? WHERE id = ?').bind(check.reason, id).run();
     return json({ ok: true, message: check.reason || 'Not found on-chain yet — still pending.', status: 'PENDING' });
+  }
+
+  /* ---- Crypto deposit slip: upload, scan, admin review, exact credit ---- */
+  if (path === '/api/crypto-slip-deposits' && method === 'POST') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const b = await body();
+    const slip = String(b.slip || '');
+    if (!/^data:image\/(png|jpe?g|webp);base64,/i.test(slip) || slip.length < 60) return bad('Upload a PNG, JPEG or WebP picture of the payment slip.', 400);
+    if (slip.length > 1.2e6) return bad('That payment slip is too large — use an image under ~850KB.', 400);
+    let net = String(b.network || 'TRC20').trim().toUpperCase();
+    if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
+    else net = 'TRC20';
+    const scan = await apScanSlipAmount(env, slip);
+    if (!scan.ok || !(scan.amount > 0)) {
+      return json({
+        ok: false,
+        code: 'AMOUNT_NOT_VISIBLE',
+        error: 'We could not see the deposit amount in that picture. Please upload a clearer picture that clearly shows the amount you sent.'
+      }, 422);
+    }
+    const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
+    const reason = `Auto-scanned ${amount} USDT — awaiting admin approval`;
+    const ins = await env.DB.prepare(
+      `INSERT INTO crypto_slip_deposits (user_id, network, amount, slip, scan_status, scan_raw, scan_confidence, status, reason)
+       VALUES (?, ?, ?, ?, 'amount_detected', ?, ?, 'PENDING', ?)`
+    ).bind(user.id, net, amount, slip, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, reason).run();
+    const id = ins && ins.meta ? ins.meta.last_row_id : null;
+    try {
+      await env.DB.prepare(
+        `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
+         SELECT id, 'New crypto deposit slip to review', ?, 'warning', '/admin?tab=providers', 'Review deposit' FROM users WHERE role = 'admin'`
+      ).bind(`${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} USDT on ${net === 'ARB' ? 'Arbitrum One' : 'TRC20'}.`).run();
+    } catch (_) {}
+    return json({
+      ok: true,
+      status: 'PENDING',
+      message: `Payment slip received. Detected ${amount} USDT sent. Waiting for admin approval.`,
+      deposit: { id, amount, network: net, status: 'PENDING' }
+    });
+  }
+  if (path === '/api/crypto-slip-deposits/mine' && method === 'GET') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT id, network, amount, scan_status, status, reason, credited, created_at, reviewed_at
+         FROM crypto_slip_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50`
+    ).bind(user.id).all().catch(() => ({ results: [] }));
+    return json({ ok: true, deposits: results || [] });
+  }
+  const csUserMatch = path.match(/^\/api\/crypto-slip-deposits\/(\d+)$/);
+  if (csUserMatch && method === 'GET') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const dep = await env.DB.prepare(
+      `SELECT id, network, amount, scan_status, status, reason, credited, created_at, reviewed_at
+         FROM crypto_slip_deposits WHERE id = ? AND user_id = ? LIMIT 1`
+    ).bind(Number(csUserMatch[1]), user.id).first().catch(() => null);
+    if (!dep) return bad('Deposit slip not found.', 404);
+    return json({ ok: true, deposit: dep });
+  }
+  if (path === '/api/admin/crypto-slip-deposits' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT d.id, d.user_id, d.network, d.amount, d.declared_amount, d.scan_status, d.scan_confidence,
+              d.status, d.reason, d.credited, d.created_at, d.reviewed_by, d.reviewed_at,
+              u.full_name AS user_name, u.username, u.email AS user_email
+         FROM crypto_slip_deposits d LEFT JOIN users u ON u.id = d.user_id
+        ORDER BY d.id DESC LIMIT 200`
+    ).all().catch(() => ({ results: [] }));
+    return json({ ok: true, deposits: results || [] });
+  }
+  const csAdminMatch = path.match(/^\/api\/admin\/crypto-slip-deposits\/(\d+)\/(slip|rescan|approve|reject)$/);
+  if (csAdminMatch && (method === 'GET' || method === 'POST')) {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const id = Number(csAdminMatch[1]);
+    const action = csAdminMatch[2];
+    const dep = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(id).first().catch(() => null);
+    if (!dep) return bad('Crypto deposit slip not found.', 404);
+    const reviewer = auth.user.username || auth.user.email || 'admin';
+    if (action === 'slip') {
+      return json({ ok: true, slip: dep.slip });
+    }
+    if (action === 'reject') {
+      const reason = String((await body()).reason || 'Rejected by admin').slice(0, 300);
+      await env.DB.prepare("UPDATE crypto_slip_deposits SET status = 'REJECTED', reason = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?")
+        .bind(reason, reviewer, id).run();
+      try {
+        await notify(env, dep.user_id, {
+          title: 'Crypto deposit slip declined',
+          body: `Your crypto deposit slip was declined. ${reason}`,
+          kind: 'error', action_url: '/deposit', action_lbl: 'Upload a new slip'
+        });
+      } catch (_) {}
+      return json({ ok: true, message: 'Crypto deposit slip rejected.', status: 'REJECTED' });
+    }
+    if (action === 'rescan') {
+      const scan = await apScanSlipAmount(env, dep.slip);
+      if (!scan.ok || !(scan.amount > 0)) {
+        await env.DB.prepare("UPDATE crypto_slip_deposits SET scan_status = 'amount_not_found', scan_raw = ?, reason = ? WHERE id = ?")
+          .bind(JSON.stringify(scan).slice(0, 1000), 'Amount not clearly visible on the slip — upload a clearer picture.', id).run().catch(() => {});
+        return json({ ok: false, code: 'AMOUNT_NOT_VISIBLE', error: 'The scanner could not read an amount on this slip. Ask the investor to upload a clearer picture that shows the amount.' }, 422);
+      }
+      const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
+      await env.DB.prepare("UPDATE crypto_slip_deposits SET amount = ?, scan_status = 'amount_detected', scan_raw = ?, scan_confidence = ?, reason = ? WHERE id = ?")
+        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} USDT — awaiting admin approval`, id).run();
+      return json({ ok: true, message: `Slip scanned: ${amount} USDT detected.`, amount, status: dep.status });
+    }
+    if (action === 'approve') {
+      if (String(dep.status).toUpperCase() === 'COMPLETED' && Number(dep.credited) === 1) {
+        return json({ ok: true, message: 'This crypto deposit was already approved and credited.', status: 'COMPLETED', amount: Number(dep.amount) || 0 });
+      }
+      if (String(dep.status).toUpperCase() === 'REJECTED') return bad('This crypto deposit slip was rejected. Reject cannot be approved.', 409);
+      const scan = await apScanSlipAmount(env, dep.slip);
+      if (!scan.ok || !(scan.amount > 0)) {
+        await env.DB.prepare("UPDATE crypto_slip_deposits SET status = 'NEEDS_RESLIP', scan_status = 'amount_not_found', scan_raw = ?, reason = ? WHERE id = ?")
+          .bind(JSON.stringify(scan).slice(0, 1000), 'Amount not clearly visible — investor asked to upload a clearer picture.', id).run().catch(() => {});
+        try {
+          await notify(env, dep.user_id, {
+            title: 'Upload a clearer payment slip',
+            body: 'We could not see the deposit amount in your slip picture. Please upload a clearer picture that clearly shows the amount you sent so admin can approve and credit it.',
+            kind: 'warning', action_url: '/deposit', action_lbl: 'Upload clearer picture'
+          });
+        } catch (_) {}
+        return json({ ok: false, code: 'AMOUNT_NOT_VISIBLE', error: 'The scanner could not read the amount on this slip. The investor has been asked to upload a clearer picture that clearly shows the amount.' }, 422);
+      }
+      const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
+      await env.DB.prepare("UPDATE crypto_slip_deposits SET amount = ?, scan_status = 'amount_detected', scan_raw = ?, scan_confidence = ?, status = 'PENDING', reason = ? WHERE id = ?")
+        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} USDT — approving`, id).run();
+      const freshDep = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(id).first();
+      const out = await apCreditSlipDeposit(env, freshDep || { ...dep, amount }, reviewer);
+      return json({
+        ok: true,
+        message: out.credited ? `Slip scanned at ${amount} USDT — approved and credited.` : 'This crypto deposit was already credited.',
+        status: 'COMPLETED',
+        amount
+      });
+    }
   }
 
   return null;

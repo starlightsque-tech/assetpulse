@@ -54,19 +54,19 @@ export const DEPOSIT_I18N = {
     network: 'Network: USDT TRC20 (Tron)',
     sendOnlyWarning: 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.',
     networkTrc20: 'USDT · TRC20 (Tron) — default',
-    networkBsc: 'USDT · BSC (BEP20) — backup',
+    networkArb: 'USDT · Arbitrum One (ARB) — backup',
     networkSolana: 'USDT · Solana (SOL) — optional',
     networkTrc20Short: 'TRC20',
-    networkBscShort: 'BSC',
+    networkArbShort: 'ARB',
     networkSolanaShort: 'Solana',
-    networkTrc20Note: 'TRC20 (Tron) is the primary network. Use BSC only as a backup if TRC20 is unavailable.',
-    networkBscNote: 'BSC (BEP20) is a backup network — use TRC20 (Tron) by default.',
+    networkTrc20Note: 'TRC20 (Tron) is the primary network. Use Arbitrum only as a backup if TRC20 is unavailable.',
+    networkArbNote: 'Arbitrum One is the backup network — use TRC20 (Tron) by default.',
     networkSolanaNote: 'Solana is optional — use TRC20 (Tron) by default.',
     sendOnlyWarningTrc20: 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.',
-    sendOnlyWarningBsc: 'Send ONLY USDT on BSC (BEP20), not another network, or funds will be lost.',
+    sendOnlyWarningArb: 'Send ONLY USDT on Arbitrum One (ARB), not another network, or funds will be lost.',
     sendOnlyWarningSolana: 'Send ONLY USDT on Solana (SOL), not another network, or funds will be lost.',
     copyForProviderTrc20: 'Copy for provider — paste this address as the USDT (TRC20 / Tron) payout wallet inside {provider}.',
-    copyForProviderBsc: 'Copy for provider — paste this address as the USDT (BSC / BEP20) payout wallet inside {provider}.',
+    copyForProviderArb: 'Copy for provider — paste this address as the USDT (Arbitrum One) payout wallet inside {provider}.',
     copyForProviderSolana: 'Copy for provider — paste this address as the USDT (Solana) payout wallet inside {provider}.',
     networkLabel: 'Network',
     secureWallet: 'AssetPulse Secure Wallet',
@@ -91,6 +91,20 @@ export const DEPOSIT_I18N = {
     pendingTitle: 'Verification pending',
     status: 'Status',
     payWithBank: 'Pay with Bank Transfer',
+    cryptoDepositBtn: 'I will send with crypto deposit',
+    cryptoSlipTitle: 'Crypto deposit — upload payment slip',
+    cryptoSlipIntro: 'Send USDT to the AssetPulse wallet address shown above, then upload a clear picture of your payment or payment slip. We scan it automatically to read the exact amount you sent.',
+    cryptoSlipNetwork: 'Network used',
+    cryptoSlipUpload: 'Upload payment slip',
+    cryptoSlipChoose: 'Choose picture',
+    cryptoSlipSubmit: 'Upload slip for confirmation',
+    cryptoSlipScanning: 'Scanning your payment slip for the amount…',
+    cryptoSlipNeedClear: 'We could not see the deposit amount in that picture. Please upload a clearer picture that clearly shows the amount you sent.',
+    cryptoSlipPending: 'Payment slip received. We detected {amount} USDT sent. Your deposit is waiting for admin approval, then the exact amount will be credited to your balance.',
+    cryptoSlipRejected: 'This payment slip was declined. {reason}',
+    cryptoSlipApproved: 'Approved and credited: {amount} USDT was added to your balance.',
+    cryptoSlipFileHint: 'PNG, JPG or WebP. Make sure the amount is clearly visible.',
+    cryptoSlipDetected: 'Detected amount: {amount} USDT',
   },
   pt: {
     title: 'Financie sua conta AssetPulse',
@@ -133,19 +147,19 @@ export const DEPOSIT_I18N = {
     network: 'Rede: USDT TRC20 (Tron)',
     sendOnlyWarning: 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.',
     networkTrc20: 'USDT · TRC20 (Tron) — padrão',
-    networkBsc: 'USDT · BSC (BEP20) — backup',
+    networkArb: 'USDT · Arbitrum One (ARB) — backup',
     networkSolana: 'USDT · Solana (SOL) — opcional',
     networkTrc20Short: 'TRC20',
-    networkBscShort: 'BSC',
+    networkArbShort: 'ARB',
     networkSolanaShort: 'Solana',
-    networkTrc20Note: 'TRC20 (Tron) é a rede principal. Use BSC apenas como backup se a TRC20 estiver indisponível.',
-    networkBscNote: 'BSC (BEP20) é uma rede de backup — use TRC20 (Tron) por padrão.',
+    networkTrc20Note: 'TRC20 (Tron) é a rede principal. Use Arbitrum apenas como backup se a TRC20 estiver indisponível.',
+    networkArbNote: 'Arbitrum One é a rede de backup — use TRC20 (Tron) por padrão.',
     networkSolanaNote: 'Solana é opcional — use TRC20 (Tron) por padrão.',
     sendOnlyWarningTrc20: 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.',
-    sendOnlyWarningBsc: 'Envie SOMENTE USDT na rede BSC (BEP20), não em outra rede, ou os fundos serão perdidos.',
+    sendOnlyWarningArb: 'Envie SOMENTE USDT na rede Arbitrum One (ARB), não em outra rede, ou os fundos serão perdidos.',
     sendOnlyWarningSolana: 'Envie SOMENTE USDT na rede Solana (SOL), não em outra rede, ou os fundos serão perdidos.',
     copyForProviderTrc20: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (TRC20 / Tron) dentro do {provider}.',
-    copyForProviderBsc: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (BSC / BEP20) dentro do {provider}.',
+    copyForProviderArb: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (Arbitrum One) dentro do {provider}.',
     copyForProviderSolana: 'Copiar para o provedor — cole este endereço como carteira de recebimento USDT (Solana) dentro do {provider}.',
     networkLabel: 'Rede',
     secureWallet: 'Carteira Segura AssetPulse',
@@ -170,6 +184,20 @@ export const DEPOSIT_I18N = {
     pendingTitle: 'Verificação pendente',
     status: 'Status',
     payWithBank: 'Pagar com Transferência Bancária',
+    cryptoDepositBtn: 'Vou enviar com depósito em cripto',
+    cryptoSlipTitle: 'Depósito em cripto — enviar comprovante',
+    cryptoSlipIntro: 'Envie USDT para o endereço da carteira AssetPulse mostrado acima e depois envie uma foto nítida do pagamento ou comprovante. A leitura do valor exato enviado é automática.',
+    cryptoSlipNetwork: 'Rede usada',
+    cryptoSlipUpload: 'Enviar comprovante',
+    cryptoSlipChoose: 'Escolher imagem',
+    cryptoSlipSubmit: 'Enviar comprovante para confirmação',
+    cryptoSlipScanning: 'Lendo o valor no seu comprovante…',
+    cryptoSlipNeedClear: 'Não foi possível ver o valor do depósito nessa imagem. Envie uma foto mais nítida que mostre claramente o valor enviado.',
+    cryptoSlipPending: 'Comprovante recebido. Detectamos {amount} USDT enviados. Seu depósito aguarda aprovação do administrador; depois o valor exato será creditado no seu saldo.',
+    cryptoSlipRejected: 'Este comprovante foi recusado. {reason}',
+    cryptoSlipApproved: 'Aprovado e creditado: {amount} USDT foram adicionados ao seu saldo.',
+    cryptoSlipFileHint: 'PNG, JPG ou WebP. Certifique-se de que o valor esteja bem visível.',
+    cryptoSlipDetected: 'Valor detectado: {amount} USDT',
   },
 };
 
@@ -383,6 +411,15 @@ export function injectDepositStyles() {
   .ap-ib-modal .box { width:100%; max-width:400px; background:#fff; border-radius:16px; padding:18px; }
   .ap-ib-addr { font-family:ui-monospace,Menlo,monospace; font-size:14px; font-weight:700; word-break:break-all; background:#f1f3f7; border-radius:10px; padding:12px; margin:10px 0; }
   .ap-ib-bottom { padding-bottom:calc(8px + env(safe-area-inset-bottom,0px)); }
+  .ap-cur-flag { font-size:17px; line-height:1; width:24px; text-align:center; flex:0 0 24px; }
+  .ap-cur-row { width:100%; background:transparent; text-align:left; font-family:inherit; }
+  .ap-cur-check { width:22px; height:22px; flex:0 0 22px; border:1.5px solid #cbd5e1; border-radius:6px; display:grid; place-items:center; font-size:13px; font-weight:800; color:#fff; background:#fff; }
+  .ap-dd-row.selected .ap-cur-check { background:#7c3aed; border-color:#7c3aed; color:#fff; }
+  .ap-slip-box { border:1px dashed #c9b8f7; background:#faf8ff; border-radius:14px; padding:14px; margin-top:12px; }
+  .ap-slip-preview { max-width:100%; max-height:260px; border-radius:12px; border:1px solid #e6e8ec; margin-top:10px; display:block; }
+  .ap-slip-status { border-radius:12px; padding:11px 12px; font-size:12px; line-height:1.55; margin-top:12px; border:1px solid #fde68a; background:#fffbeb; color:#92400e; }
+  .ap-slip-status.ok { border-color:#a7f3d0; background:#ecfdf5; color:#065f46; }
+  .ap-slip-status.err { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
   `;
   document.head.appendChild(st);
 }
