@@ -9,9 +9,9 @@
 | Version | `2026.12.16-2321` |
 | Published at | `2026-12-16 23:22 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2235` |
+| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2321` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `511e1cf` (published version record `de5ed60`) |
+| Build commit | `cf83765` |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
@@ -21,6 +21,30 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-2321
+
+- **Fund Account embedded WebView drawer** (`assets/deposit-ui.js`,
+  `assets/account.js`). The Fund Account tab now contains
+  `<section id="fund-webview-panel" class="ap-webview-panel" hidden>` with a
+  header showing the exchange name, the selected AssetPulse deposit address
+  and a Copy button, plus a Close button. Choosing a provider opens the drawer
+  inside the tab, keeping the deposit address pinned at the top while the
+  exchange loads below in `.ap-fund-iframe`.
+- **Iframe-blocking exchanges** (Bybit, Bitget, any provider with
+  `blocks_iframe: true`) render the launch & transfer card inside the same
+  drawer body: companion-window launch button, copyable deposit address and
+  **Done — Upload Payment Slip** returning to the existing payment-slip flow.
+- **Android wrapper embedded WebView** (`android/src/com/assetpulse/app/MainActivity.java`).
+  The `AssetPulseAndroid` JS bridge now exposes `openEmbeddedWebView(url, title)`
+  and `closeEmbeddedWebView()`. A secondary WebView is docked below the
+  AssetPulse top bar (`marginTop = 64dp`), with DOM storage, database,
+  multiple windows and third-party cookies enabled, and a WebViewClient that
+  keeps navigation inside the embedded view. Back closes/goes back inside the
+  embedded WebView first. Version bumped to `1.2.5` / `202612039` (APK rebuild
+  required to ship the new binary).
+- Cache bump: `account.js` v137, `deposit-ui.js` v11, `internal-browser.js`
+  v11, `sw.js` build `2026.12.16-2321`.
 
 ## What changed in 2026.12.16-2235
 
