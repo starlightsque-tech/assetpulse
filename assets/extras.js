@@ -81,7 +81,6 @@ style.textContent = `
 @keyframes beep{0%{box-shadow:0 0 0 0 #f0b429a0}70%{box-shadow:0 0 0 7px #f0b42900}100%{box-shadow:0 0 0 0 #f0b42900}}
 @keyframes beepblue{0%{box-shadow:0 0 0 0 #1a6defa0}70%{box-shadow:0 0 0 7px #1a6def00}100%{box-shadow:0 0 0 0 #1a6def00}}
 .bank-card{border-radius:18px;padding:18px;color:#fff;background:linear-gradient(130deg,#1b2330,#2f3b4f 55%,#111826);box-shadow:0 24px 50px -28px #000c;position:relative;overflow:hidden}
-.bank-card.virtual{background:linear-gradient(130deg,#0f2b52,#1a6def 70%,#0e2350)}
 .bank-card .num{font-family:Poppins,Inter,sans-serif;letter-spacing:.14em;font-size:16px;margin:18px 0 10px}
 .bank-card .meta{display:flex;justify-content:space-between;font-size:9.5px;text-transform:uppercase;letter-spacing:.12em;opacity:.85}
 .bank-card .brand{position:absolute;right:16px;top:14px;font-family:Poppins,Inter,sans-serif;font-weight:800;font-size:13px;color:#fff}
@@ -172,13 +171,8 @@ export async function card() {
     view(shell(`
       <div class="card p-4">
         <h2 class="display text-[14px] font-bold">Apply for an Assetpulse card</h2>
-        <p class="mt-1 text-[11.5px] text-muted">Choose the card that fits how you invest. Applications are reviewed by our team within 48 hours.</p>
+        <p class="mt-1 text-[11.5px] text-muted">Apply for the Assetpulse physical card. Applications are reviewed by our team within 48 hours.</p>
         <div class="mt-3 grid gap-3 sm:grid-cols-2">
-          <div class="tier-card premium">
-            <div class="tier-head"><span class="tier-name">Virtual card</span><span class="badge-on">free</span></div>
-            <p class="text-[11.5px] text-muted">For making your investment payments and online purchases.</p>
-            <button class="btn btn-blue btn-sm mt-3 w-full" data-apply="virtual">Apply for Assetpulse virtual card</button>
-          </div>
           <div class="tier-card supreme">
             <div class="tier-head"><span class="tier-name">Physical card</span><span class="badge-on">${fmtUSD(d.prices?.physical || 25)}</span></div>
             <p class="text-[11.5px] text-muted">For investment payments, ATM withdrawals, crypto payments and online purchases.</p>
@@ -199,7 +193,6 @@ export async function card() {
       <div class="card p-4">
         <div class="display text-[13px] font-bold">Need another card?</div>
         <div class="mt-2 flex flex-wrap gap-2">
-          <button class="btn btn-ghost btn-sm" data-apply="virtual">Apply for a virtual card</button>
           <button class="btn btn-ghost btn-sm" data-apply="physical">Apply for a physical card</button>
         </div>
       </div>
@@ -208,10 +201,10 @@ export async function card() {
 
   const form = $('[data-form]');
 
-  const openForm = (type) => {
+  const openForm = () => {
     if (!form) return;
     form.hidden = false;
-    form.innerHTML = `<h2 class="display text-[13.5px] font-bold">${type === 'physical' ? 'Physical' : 'Virtual'} card application</h2>
+    form.innerHTML = `<h2 class="display text-[13.5px] font-bold">Physical card application</h2>
       <p class="mt-1 text-[10.5px] text-muted">The name, username, country and email must match your Assetpulse account exactly.</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div><label class="field-label">Full name</label><input class="field" data-f="fullName" value="" placeholder="Exactly as on your ID" /></div>
@@ -221,10 +214,10 @@ export async function card() {
         <div class="sm:col-span-2"><label class="field-label">Billing address</label><input class="field" data-f="billingAddress" placeholder="Street, city, postal code" /></div>
         <div class="sm:col-span-2"><label class="field-label">Account password</label><input class="field" type="password" data-f="password" placeholder="Confirm with your password" /></div>
       </div>
-      <div class="mt-3 flex gap-2"><button class="btn btn-dark btn-sm" data-submit="${type}">Submit application</button><button class="btn btn-ghost btn-sm" data-cancel>Cancel</button></div>`;
+      <div class="mt-3 flex gap-2"><button class="btn btn-dark btn-sm" data-submit="physical">Submit application</button><button class="btn btn-ghost btn-sm" data-cancel>Cancel</button></div>`;
     $('[data-cancel]').onclick = () => (form.hidden = true);
     $('[data-submit]').onclick = async (e) => {
-      const payload = { type };
+      const payload = { type: 'physical' };
       $$('[data-f]').forEach((el) => (payload[el.dataset.f] = el.value));
       e.currentTarget.disabled = true;
       try {
@@ -288,7 +281,7 @@ function renderCard(c) {
     return `<div class="card p-4">
       <div class="flex items-center justify-between gap-2"><div class="display text-[14px] font-bold capitalize">${esc(c.type)} card</div>${badge('completed')}</div>
       <div class="progress-dots">${dots}</div>
-      <p class="mt-3 rounded-lg bg-green/10 p-2.5 text-[11.5px] leading-relaxed text-[#0f9b6c]">Your Assetpulse ${esc(c.type)} card application request has been reviewed and processed successfully. Kindly wait while our team gets your virtual card ready and update you within 24hrs.</p>
+      <p class="mt-3 rounded-lg bg-green/10 p-2.5 text-[11.5px] leading-relaxed text-[#0f9b6c]">Your Assetpulse card application request has been reviewed and processed successfully. Kindly wait while our team gets your card ready and update you within 24hrs.</p>
     </div>`;
   }
 
@@ -1054,7 +1047,7 @@ export async function settings() {
 
     <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Cards</h2>
-      <p class="mt-1 text-[11.5px] text-muted">Manage your Assetpulse virtual and physical cards, card PIN and auto-renewal.</p>
+      <p class="mt-1 text-[11.5px] text-muted">Manage your Assetpulse physical card, card PIN and auto-renewal.</p>
       <a class="btn btn-ghost btn-sm mt-2 inline-block" href="/card">Open card centre</a>
     </div>
 
