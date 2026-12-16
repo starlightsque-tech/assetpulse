@@ -9,9 +9,9 @@
 | Version | `2026.12.16-2235` |
 | Published at | `2026-12-16 22:36 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
+| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2235` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `main` after the admin Site version auto-refresh + `/version.json` no-store fix |
+| Build commit | `511e1cf` (published version record `de5ed60`) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
@@ -21,6 +21,49 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-2235
+
+- **Bybit and Bitget providers + iframe-block fallback.** Added to both
+  `apDefaultProviders()` (Worker) and `PROVIDER_DEFAULTS` (deposit UI) without
+  removing any existing provider. New provider fields: `blocks_iframe`,
+  `launch_url`, `launch_label`; the admin Payment providers editor can set them
+  for any new exchange website. Providers with `blocks_iframe: true` (Bybit
+  `https://www.bybit.com/en/register`, Bitget `https://www.bitget.com/register`)
+  no longer show a blank iframe inside the Internal tab: the tab renders an
+  in-app launch & transfer card with a prominent companion-window button
+  (`window.open`, sized 520×780), the selected AssetPulse admin wallet address
+  with one-click copy, and **Done — Upload Payment Slip** returning to the
+  existing payment-slip upload view.
+- **Admin pending badges.** New `GET /api/admin/pending-badges` counts only
+  unreviewed items for Withdrawals, Loans, Upgrades, Credibility and Disputes;
+  the admin console paints red counts on those tab buttons (same behaviour as
+  Deposits), refreshes on action/focus and clears the badge once the request is
+  attended to.
+- **Admin control from Telegram.** Admin Telegram chats (linked admin account,
+  configured alert chat or support admin chat) get `/help` with commands:
+  `/chat <user>` to take over/start a support chat, plain replies from Telegram
+  to answer the user on the support page, `/end` to resolve, `/chats`, `/users`,
+  `/freeze`, `/unfreeze`, `/ban`, `/unban`, `/deleteuser <id> confirm`,
+  `/freezewithdraw`, `/unfreezewithdraw`, `/remind`, `/promo`, `/terms`,
+  `/payments`, `/approve`, `/decline`, `/edit`, `/credit`, `/debit`, `/status`.
+  User messages in an active Telegram-taken-over chat are forwarded to the
+  admin chat. New table `tg_admin_sessions`.
+- **☑️ Terms checkbox notices.** Admin panel Users row has a **☑️ Terms**
+  button and Telegram has `/terms <user> <message>`. Delivery to support chat,
+  dashboard account screen, in-app notification, email and Telegram (inline
+  checkbox callback). Accepting in any channel marks `terms_notices` accepted
+  and notifies all admins in-app and on Telegram. New user APIs
+  `/api/terms/mine`, `/api/terms/accept`; admin APIs
+  `/api/admin/terms-checkbox`, `/api/admin/terms`; migration
+  `cloudflare/migrations/2026-12-16-admin-telegram-terms.sql`.
+- **Publish workflow signing/rule bypass.** `publish.yml` checkout now uses
+  `secrets.PUBLISH_PAT || github.token` so the auto-stamped version commit and
+  `latest-published` tag can be pushed under the repository ruleset. Workflow
+  run `49922357352` published `2026.12.16-2235` successfully.
+- Cache bump: `account.js` v136, `extras.js` v76, `deposit-ui.js` v10,
+  `internal-browser.js` v10, `support-dock.js` v38, `sw.js` build
+  `2026.12.16-2235`.
 
 ## What changed in 2026.12.16-1215
 
