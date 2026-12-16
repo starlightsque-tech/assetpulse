@@ -10826,7 +10826,7 @@ var accent = /* @__PURE__ */ __name((label) => `<p style="font-size:11px;letter-
    admin JSON API under /api/admin/tracker/*. No cookies are set, no raw IP is
    stored and no form values are ever accepted.
    =========================================================================== */
-var TRK_KINDS = ["pageview", "route", "click", "scroll", "form", "beat", "leave"];
+var TRK_KINDS = ["pageview", "route", "click", "scroll", "form", "beat", "leave", "return"];
 var TRK_BOT_RE = /(bot|crawler|spider|headless|curl|wget|python|monitor|preview|facebookexternalhit|slurp|bingpreview|lighthouse)/i;
 var trkSchemaReady = false;
 var trkMigrated = false;
@@ -11151,6 +11151,8 @@ async function trackerIngest(request, env, settings) {
   let screen = null;
   let language = null;
   let duration = 0;
+  let returnedAwayMs = 0;
+  let isReturn = false;
   const rows = [];
   for (const ev of events) {
     if (!ev || typeof ev !== "object") continue;
@@ -11171,6 +11173,10 @@ async function trackerIngest(request, env, settings) {
       if (!language && ev.lang) language = trkStr(ev.lang, 20);
     }
     if (kind === "leave" && value && /^\d{1,9}$/.test(value)) duration = Math.max(duration, Number(value));
+    if (kind === "return") {
+      isReturn = true;
+      if (value && /^\d{1,10}$/.test(value)) returnedAwayMs = Math.max(returnedAwayMs, Number(value));
+    }
     if (kind !== "beat") {
       lastPath = path;
       lastTitle = title || lastTitle;
@@ -11265,6 +11271,33 @@ async function trackerIngest(request, env, settings) {
       }
     } catch (_) {
     }
+  }
+
+  /* ---- user returned to the app after leaving (e.g. went to a crypto app
+     to send a deposit and came back). Notify Telegram @Assetpulse_support. */
+  if (settings.alerts && isReturn && !isBot) {
+    try {
+      const whereParts = [city, region, country].filter(Boolean);
+      const where = whereParts.join(", ");
+      const registered = !!(knownUser && knownUser.label);
+      const who = registered ? knownUser.label : "New visitor";
+      const awaySec = Math.round(returnedAwayMs / 1000);
+      const awayTxt = awaySec >= 60 ? Math.floor(awaySec / 60) + "m " + (awaySec % 60) + "s" : awaySec + "s";
+      const heading = registered ? "User returned to Assetpulse" : "New visitor returned to Assetpulse";
+      const tgHtml = `<b>${heading}</b>\n` +
+        `Name: <b>${esc3(who)}</b>${registered ? ' (registered user)' : ' (not registered)'}\n` +
+        `Location: ${trkFlag(country)} ${esc3(where || 'Unknown')}\n` +
+        `Country: ${esc3(country || 'Unknown')}${region ? ' · Region: ' + esc3(region) : ''}${city ? ' · City: ' + esc3(city) : ''}\n` +
+        `Device: ${esc3(meta.device || 'unknown')} · ${esc3(meta.browser || 'unknown')}${meta.os ? ' · ' + esc3(meta.os) : ''}${screen ? ' · ' + esc3(screen) : ''}${language ? ' · ' + esc3(language) : ''}\n` +
+        `Returned to page: <code>${esc3(lastPath || entryPath || '/')}</code>${lastTitle ? '\nTitle: ' + esc3(lastTitle) : ''}\n` +
+        `Away for: ${esc3(awayTxt)}\n` +
+        `Returned just now · ${esc3(nowIso.replace('T', ' ').slice(0, 19))} UTC\n` +
+        `Session: <code>${esc3(sid)}</code>`;
+      await sendTgMessage(env, AP_SUPPORT_TG_CHAT_ID, {
+        text: tgHtml.slice(0, 3800),
+        keyboard: [[{ text: "Open live visitors", url: "https://assetpulse-app.pages.dev/admin/tracker?session=" + encodeURIComponent(sid) }]]
+      }).catch(() => ({ ok: false }));
+    } catch (_) {}
   }
 
   if (Math.random() < 0.05) {
@@ -11620,6 +11653,7 @@ async function trackerAdminRoutes(ctx) {
           else if (e.kind === "form") lastAction = "focused: " + (e.label || "field");
           else if (e.kind === "pageview" || e.kind === "route") lastAction = "viewed " + (e.path || "/");
           else if (e.kind === "leave") lastAction = "left the page";
+          else if (e.kind === "return") lastAction = "returned to the app";
         }
       }
       return {

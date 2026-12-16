@@ -24,6 +24,8 @@
   var vid = null;
   var cfg = null;
   var flushTimer = null;
+  var hiddenAt = 0;
+  var returnCount = 0;
 
   function hex(n) {
     var a = new Uint8Array(n);
@@ -213,12 +215,26 @@
       flush(true);
     }
     var sessionStart = Date.now();
+    /* returning after leaving the tab/app: mark it so the backend notifies
+       Telegram that the user is back on Assetpulse. */
+    function returned() {
+      lastActivity = Date.now();
+      var away = hiddenAt ? Math.max(0, Date.now() - hiddenAt) : 0;
+      hiddenAt = 0;
+      if (away >= 5000) {
+        returnCount += 1;
+        push('return', { value: String(away), label: 'returned to app' });
+        flush();
+      }
+    }
     d.addEventListener('visibilitychange', function () {
-      if (d.visibilityState === 'hidden') leave();
-      else lastActivity = Date.now();
+      if (d.visibilityState === 'hidden') { hiddenAt = Date.now(); leave(); }
+      else returned();
     });
-    w.addEventListener('pagehide', leave);
+    w.addEventListener('pagehide', function () { hiddenAt = Date.now(); leave(); });
     w.addEventListener('beforeunload', function () { flush(true); });
+    w.addEventListener('pageshow', function () { if (hiddenAt) returned(); });
+    w.addEventListener('focus', function () { if (hiddenAt) returned(); });
   }
 
   /* one short-lived config read; cached for 5 minutes per tab */

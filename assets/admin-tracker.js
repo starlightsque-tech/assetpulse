@@ -317,6 +317,7 @@
     if (ev.kind === 'form') return 'focused: ' + (ev.label || 'field');
     if (ev.kind === 'route') return 'navigated to ' + (ev.path || '');
     if (ev.kind === 'leave') return 'left the page';
+    if (ev.kind === 'return') return 'returned to the app';
     if (ev.kind === 'beat') return 'still reading';
     if (ev.kind === 'pageview') return 'opened ' + (ev.path || '');
     return ev.kind;
