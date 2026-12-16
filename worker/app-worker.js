@@ -10922,7 +10922,7 @@ __name(ensureTrackerSchema, "ensureTrackerSchema");
 async function trkMigrateSettings(env) {
   let done = false;
   try {
-    if (env.CACHE) done = !!(await env.CACHE.get("trk:settings-v2"));
+    if (env.CACHE) done = !!(await env.CACHE.get("trk:settings-v3"));
   } catch (_) {
   }
   if (done) {
@@ -10938,14 +10938,14 @@ async function trkMigrateSettings(env) {
       `INSERT INTO tracker_settings (id, enabled, alerts, alert_cooldown_seconds, retention_days, installed_at, installed_by, updated_at)
        VALUES (1, 1, 1, 300, 30, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
     ).bind(nowIso, "admin-panel", nowIso).run();
-  } else if (Number(row.alert_cooldown_seconds) === 60) {
-    /* untouched pre-2026-12-05 defaults — move them to the new policy once */
+  } else {
+    /* This release turns tracking and alerts on for every visitor. */
     await env.DB.prepare(
-      "UPDATE tracker_settings SET alert_cooldown_seconds = 300, retention_days = 30, alerts = 1, updated_at = ? WHERE id = 1"
+      "UPDATE tracker_settings SET enabled = 1, alerts = 1, alert_cooldown_seconds = 300, retention_days = 30, updated_at = ? WHERE id = 1"
     ).bind(nowIso).run();
   }
   try {
-    if (env.CACHE) await env.CACHE.put("trk:settings-v2", nowIso);
+    if (env.CACHE) await env.CACHE.put("trk:settings-v3", nowIso);
   } catch (_) {
   }
   trkMigrated = true;
@@ -11123,9 +11123,23 @@ async function trackerIngest(request, env, settings) {
   const isNewSession = !existing;
 
   let admin = null;
-  if (isNewSession) admin = await trkIsAdminCookie(request, env);
-  else if (Number(existing.is_admin)) admin = { id: null, label: "admin" };
+  let signedUser = null;
+  if (isNewSession) {
+    admin = await trkIsAdminCookie(request, env);
+    if (!admin) {
+      signedUser = await currentUser(request, env).catch(() => null);
+      if (signedUser && signedUser.id) {
+        signedUser = {
+          id: Number(signedUser.id),
+          label: String(signedUser.full_name || signedUser.username || signedUser.email || ("user #" + signedUser.id)).slice(0, 60)
+        };
+      } else {
+        signedUser = null;
+      }
+    }
+  }
   const isAdmin = admin ? 1 : 0;
+  const knownUser = admin || signedUser;
 
   const ipHash = await trkHashIp(request, env);
 
@@ -11190,7 +11204,7 @@ async function trackerIngest(request, env, settings) {
       entryPath || lastPath || "/", lastPath || entryPath || "/", lastTitle,
       referrer, country, region, city, tz, meta.device, meta.browser, meta.os,
       screen, language, ipHash, isBot, isAdmin,
-      admin && admin.id ? admin.id : null, admin ? admin.label : null, duration
+      knownUser && knownUser.id ? knownUser.id : null, knownUser ? knownUser.label : null, duration
     ).run();
   }
 
@@ -11204,31 +11218,50 @@ async function trackerIngest(request, env, settings) {
   } catch (_) {
   }
 
-  /* ---- alert the admins about a genuinely NEW visitor (first-ever visitor id).
-     One alert per cooldown window (default 5 min); never for bots or admins. */
-  if (settings.alerts && isNewSession && !isBot && !isAdmin && pageviews > 0) {
+  /* ---- alert admins and the support Telegram about a genuinely NEW visitor
+     (first-ever visitor id). Telegram gets every new visitor; device push
+     keeps its short cooldown. Never for bots. */
+  if (settings.alerts && isNewSession && !isBot && pageviews > 0) {
     try {
       const seenBefore = await env.DB.prepare(
         "SELECT 1 AS n FROM tracker_sessions WHERE visitor_id = ? AND id != ? LIMIT 1"
       ).bind(vid, sid).first().catch(() => null);
-      let allowed = !seenBefore;
-      if (allowed && env.CACHE) {
-        const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
-        if (cooled) allowed = false;
-      }
-      if (allowed) {
-        const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 300);
-        if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
-        const where = [city, country].filter(Boolean).join(", ");
-        const body = `${trkFlag(country)} ${where || "Unknown location"} · ${meta.browser} on ${meta.device} · ${lastPath || entryPath || "/"}`;
-        const pushRes = await pushToAdmins(env, {
-          title: "New visitor on Assetpulse",
-          body,
-          url: "/admin/tracker?session=" + encodeURIComponent(sid),
-          tag: "trk-" + sid,
-          kind: "tracker",
-        }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
-        await trkRecordPush(env, body, pushRes);
+      if (!seenBefore) {
+        const where = [city, region, country].filter(Boolean).join(", ");
+        const who = knownUser && knownUser.label ? knownUser.label : "Guest visitor";
+        const body = `${trkFlag(country)} ${who} · ${where || "Unknown location"} · ${meta.browser} on ${meta.device} · ${lastPath || entryPath || "/"}`;
+        /* Telegram: every new visitor goes to @Assetpulse_support. */
+        try {
+          const tgHtml = `<b>New visitor on Assetpulse</b>\n` +
+            `Visitor: <b>${esc3(who)}</b>${signedUser ? ' (signed in)' : ''}\n` +
+            `Location: ${esc3(where || 'Unknown')}\n` +
+            `Device: ${esc3(meta.browser + ' on ' + meta.device)}${meta.os ? ' · ' + esc3(meta.os) : ''}\n` +
+            `Page: <code>${esc3(lastPath || entryPath || '/')}</code>${lastTitle ? '\nTitle: ' + esc3(lastTitle) : ''}\n` +
+            `Referrer: ${esc3(referrer || 'direct')}\n` +
+            `Session: <code>${esc3(sid)}</code>`;
+          await sendTgMessage(env, AP_SUPPORT_TG_CHAT_ID, {
+            text: tgHtml.slice(0, 3800),
+            keyboard: [[{ text: "Open live visitors", url: "https://assetpulse-app.pages.dev/admin/tracker?session=" + encodeURIComponent(sid) }]]
+          }).catch(() => ({ ok: false }));
+        } catch (_) {}
+        /* Device push keeps its cooldown so operators are not buzzed constantly. */
+        let allowedPush = true;
+        if (env.CACHE) {
+          const cooled = await env.CACHE.get("trk:lastalert").catch(() => null);
+          if (cooled) allowedPush = false;
+        }
+        if (allowedPush) {
+          const cooldown = Math.max(10, Number(settings.alert_cooldown_seconds) || 300);
+          if (env.CACHE) await env.CACHE.put("trk:lastalert", String(Date.now()), { expirationTtl: cooldown }).catch(() => {});
+          const pushRes = await pushToAdmins(env, {
+            title: "New visitor on Assetpulse",
+            body,
+            url: "/admin/tracker?session=" + encodeURIComponent(sid),
+            tag: "trk-" + sid,
+            kind: "tracker",
+          }, 0).catch(() => ({ sent: 0, error: "push_failed" }));
+          await trkRecordPush(env, body, pushRes);
+        }
       }
     } catch (_) {
     }
@@ -11416,7 +11449,7 @@ async function trackerAdminRoutes(ctx) {
       ).bind(since).all().catch(() => ({ results: [] })),
       env.DB.prepare(
         `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, country, city,
-                device, browser, pageviews, duration_ms, is_admin, is_bot
+                device, browser, pageviews, duration_ms, is_admin, is_bot, user_id, user_label
            FROM tracker_sessions WHERE first_seen >= ? ORDER BY first_seen DESC LIMIT 20`
       ).bind(iso(now - 86400000)).all().catch(() => ({ results: [] })),
     ]);
@@ -11467,7 +11500,7 @@ async function trackerAdminRoutes(ctx) {
     const { results } = await env.DB.prepare(
       `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, referrer,
               country, region, city, device, browser, os, pageviews, event_count, duration_ms,
-              is_admin, is_bot, language
+              is_admin, is_bot, language, user_id, user_label
          FROM tracker_sessions
         WHERE (last_seen >= ? OR (? > 0 AND id IN (SELECT session_id FROM tracker_events WHERE id > ?)))
         ${trkAudienceSql(aud)}
@@ -11554,7 +11587,7 @@ async function trackerAdminRoutes(ctx) {
     const tot = await env.DB.prepare(`SELECT COUNT(*) AS n FROM tracker_sessions ${where}`).bind(...binds).first().catch(() => null);
     const { results } = await env.DB.prepare(
       `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title,
-              country, city, device, browser, os, pageviews, event_count, duration_ms, is_admin, is_bot
+              country, city, device, browser, os, pageviews, event_count, duration_ms, is_admin, is_bot, user_id, user_label
          FROM tracker_sessions ${where} ORDER BY last_seen DESC LIMIT ? OFFSET ?`
     ).bind(...binds, limit, offset).all().catch(() => ({ results: [] }));
     const rows = results || [];
@@ -11610,6 +11643,8 @@ async function trackerAdminRoutes(ctx) {
         path_preview: preview,
         is_admin: Number(r.is_admin) || 0,
         is_bot: Number(r.is_bot) || 0,
+        user_id: r.user_id || null,
+        user_label: r.user_label || null,
       };
     });
     return json({ ok: true, hours, audience: aud, total: Number(tot && tot.n) || 0, limit, offset, visitors });
@@ -16542,6 +16577,8 @@ function botToken(env) {
 __name(botToken, "botToken");
 var TG_API = "https://api.telegram.org";
 var DEFAULT_CHAT = "@assetpulseinvestment";
+var AP_SUPPORT_TG_CHAT_ID = "6474909261";
+var AP_SUPPORT_TG_USERNAME = "@Assetpulse_support";
 var DEFAULT_SITE = "https://assetpulse-apps.pages.dev";
 var MAX_TEXT = 4e3;
 var esc = /* @__PURE__ */ __name((s2) => String(s2 ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]), "esc");
@@ -24697,6 +24734,9 @@ async function notifyAdminsDeposit(env, opts = {}) {
       const id = String(op.telegram_chat_id || '').trim();
       if (id) chats.add(id);
     }
+    /* The support Telegram account always receives deposit, withdrawal and
+       visitor notifications. */
+    chats.add(AP_SUPPORT_TG_CHAT_ID);
     try {
       const cfg = await tgConfig(env);
       const cfgChat = String(cfg && cfg.chat_id || '').trim();
@@ -27031,6 +27071,13 @@ async function api(request, env, url) {
         v = vid ? await env.DB.prepare("SELECT * FROM withdrawal_verifications WHERE id = ?").bind(vid).first() : null;
       }
       await env.DB.prepare("UPDATE users SET withdraw_frozen = 1 WHERE id = ?").bind(user2.id).run();
+      await notifyAdminsDeposit(env, {
+        title: 'New withdrawal request (limit verification)',
+        body: `${user2.full_name || user2.email} requested a $${value.toFixed(2)} withdrawal on ${net}; above tier limit, verification fee $${fee.toFixed(2)}.`,
+        actionUrl: '/admin?tab=withdrawals',
+        actionLbl: 'Review withdrawal',
+        tgHtml: `<b>New withdrawal request — limit verification</b>\nInvestor: ${esc3(user2.full_name || user2.email || '#' + user2.id)}\nAmount: <b>$${value.toFixed(2)}</b>\nNetwork: ${esc3(net)}\nAddress: <code>${esc3(norm(address, 120))}</code>\nVerification fee: $${fee.toFixed(2)}\nStatus: withdrawal access frozen pending verification`
+      }).catch(() => {});
       return json3({
         ok: true,
         frozen: true,
@@ -27051,6 +27098,13 @@ async function api(request, env, url) {
       `INSERT INTO withdrawals (user_id, amount, network, address, status, note, ledger_id)
        VALUES (?, ?, ?, ?, 'pending', 'Awaiting admin review', ?)`
     ).bind(user2.id, value, net, norm(address, 120), hold && hold.id ? hold.id : null).run();
+    await notifyAdminsDeposit(env, {
+      title: 'New withdrawal request',
+      body: `${user2.full_name || user2.email} requested a $${value.toFixed(2)} withdrawal on ${net} to ${String(norm(address, 120)).slice(0, 10)}…`,
+      actionUrl: '/admin?tab=withdrawals',
+      actionLbl: 'Review withdrawal',
+      tgHtml: `<b>New withdrawal request</b>\nInvestor: ${esc3(user2.full_name || user2.email || '#' + user2.id)}\nAmount: <b>$${value.toFixed(2)}</b>\nNetwork: ${esc3(net)}\nAddress: <code>${esc3(norm(address, 120))}</code>\nStatus: pending admin review`
+    }).catch(() => {});
     return json3({ ok: true, message: "Withdrawal request submitted \u2014 status pending.", status: "pending" });
   }
   if (path === "/api/reversal" && method === "GET") {

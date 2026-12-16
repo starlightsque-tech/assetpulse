@@ -9,7 +9,7 @@
     sessions: [],
     events: [],
     lastEventId: 0,
-    filter: 'humans',
+    filter: 'all',
     search: '',
     paused: false,
     hours: 24,
@@ -343,14 +343,14 @@
       return '<div class="vcard" data-sid="' + esc(s.id) + '">' +
         '<div class="row1">' +
         '<span class="flag">' + flag(s.country) + '</span>' +
-        '<span class="who">' + esc([s.city, s.country].filter(Boolean).join(', ') || 'Unknown location') + '</span>' +
+        '<span class="who">' + esc(s.user_label || [s.city, s.country].filter(Boolean).join(', ') || 'Guest visitor') + '</span>' +
         (Number(s.is_admin) ? '<span class="pill admin">admin</span>' : '') +
         (Number(s.is_bot) ? '<span class="pill bot">bot</span>' : '') +
         '<span class="pill ' + (liveNow ? 'act' : 'idle') + '">' + (liveNow ? 'live' : ago(s.last_seen)) + '</span>' +
         '<span class="spacer"></span>' +
         '<span class="timer" data-first="' + esc(s.first_seen) + '" data-last="' + esc(s.last_seen) + '" data-dur="' + (Number(s.duration_ms) || 0) + '">' + fmtDuration(sessDuration(s)) + '</span>' +
         '</div>' +
-        '<div class="meta">' + esc(s.browser || '?') + ' · ' + esc(s.device || '?') + ' · ' + esc(s.os || '?') +
+        '<div class="meta">' + (s.user_label ? esc([s.city, s.country].filter(Boolean).join(', ') || 'Unknown location') + ' · ' : '') + esc(s.browser || '?') + ' · ' + esc(s.device || '?') + ' · ' + esc(s.os || '?') +
         ' · ' + (Number(s.pageviews) || 0) + ' pv · ' + esc(s.visitor_id || '').slice(0, 8) + '…</div>' +
         '<div class="path"><b>' + esc(s.last_title || s.last_path || '/') + '</b>' + (act ? ' · <span class="muted">' + esc(act) + '</span>' : '') + '</div>' +
         (chips ? '<div class="trail">' + chips + '</div>' : '') +
@@ -368,7 +368,7 @@
       return '<div class="ev">' +
         '<span class="t">' + esc(hhmmss(e.ts)) + '</span>' +
         '<span class="badge k-' + esc(e.kind) + '">' + esc(e.kind) + '</span>' +
-        '<div class="b"><div class="p">' + flag(e.country) + ' ' + esc(e.path || '/') + '</div>' +
+        '<div class="b"><div class="p">' + flag(e.country) + ' ' + esc(e.user_label ? e.user_label + ' · ' : '') + esc(e.path || '/') + '</div>' +
         (label ? '<div class="l">' + esc(String(label).slice(0, 100)) + '</div>' : '') +
         '</div></div>';
     }).join('');

@@ -126,6 +126,7 @@
   }
 
   function routeChange() {
+    lastActivity = Date.now();
     push('route');
     maxScroll = 0;
     scrollMarks = {};
@@ -146,7 +147,7 @@
     var hb = Math.max(10, Math.min(120, Number(cfg && cfg.heartbeat) || 20));
     heartbeatTimer = setInterval(function () {
       if (d.visibilityState !== 'visible') return;
-      if (Date.now() - lastActivity > hb * 1000 * 3) return;
+      /* keep every open visitor marked live, even while they read a long page */
       push('beat');
     }, hb * 1000);
 
@@ -236,7 +237,8 @@
   }
 
   function boot() {
-    if (navigator.doNotTrack === '1' || w.doNotTrack === '1' || navigator.globalPrivacyControl) return;
+    /* Track every visitor on AssetPulse, including browsers with Do Not Track
+       or Global Privacy Control set; the tracker stores no cookies and no raw IP. */
     var cached = readConfig();
     if (cached) {
       cfg = cached;
