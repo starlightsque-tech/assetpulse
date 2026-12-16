@@ -2321,21 +2321,12 @@ async function milestoneGuide(env, threadId, key, data = {}) {
       };
     }
   }
-  if (key === "deposit:method" && data.method && data.method !== "crypto") {
-    const label = String(data.method) === "giftcard" ? "Gift card" : "Loan funds";
-    await clearGuide(env, threadId);
-    return {
-      clear: true,
-      guide: null,
-      body: `You chose **${label}**. Fill in the details on the page, attach your payment slip and tap Submit deposit \u2014 I will stay here if you need anything.`
-    };
-  }
   if (key === "deposit:submit") {
     await clearGuide(env, threadId);
     return {
       clear: true,
       guide: null,
-      body: `Congratulations \u{1F389} Your deposit was successful and submitted. Kindly wait for our team to review your deposit and approve it for you \u2014 it will be credited to your account. Do you still need any other help?`
+      body: `Congratulations \u{1F389} Your deposit slip was submitted successfully. Kindly wait for our team to review and approve it \u2014 once approved it will show as Approved and the exact amount will be credited to your account. Do you still need any other help?`
     };
   }
   if (key === "transfer:submit") {
@@ -4156,19 +4147,18 @@ var init_support = __esm({
       deposit: {
         title: "Deposit",
         launch: "/deposit",
-        launchLabel: "Open the deposit page",
-        intro: "I will walk you through the deposit one step at a time, and I will wait for you at every step until you have done it.",
+        launchLabel: "Open the fund account page",
+        intro: "I will walk you through the current AssetPulse fund-account flow one step at a time, and highlight each control on your screen.",
         steps: [
-          s("/dashboard", 'a[href="/deposit"]', "Deposit", "Open your Dashboard and tap the Deposit tile.", { x: 0.28, y: 0.42, w: 0.32, h: 0.09 }),
-          s("/deposit", "", "Payment method", "Select any payment method you want to use for this deposit \u2014 crypto, gift card or loan funds. Tap the one you want and I will continue with you.", { x: 0.1, y: 0.32, w: 0.8, h: 0.18 }, "deposit:method"),
-          s("/deposit", "", "Crypto coin", "Choose one crypto you want to deposit \u2014 USDT, BTC, BNB or ETH. Tap the coin you want to use and I will show you its address.", { x: 0.1, y: 0.34, w: 0.8, h: 0.2 }, "deposit:coin"),
-          s("/deposit", "[data-copy]", "Copy address", "Tap Copy to copy the deposit address for the coin you selected. Send the exact amount to that address.", { x: 0.62, y: 0.36, w: 0.28, h: 0.07 }, "deposit:copy"),
-          s("/deposit", "[data-usd]", "Amount (USD)", "Now type the amount you are sending in USD, so we can match your payment.", { x: 0.1, y: 0.58, w: 0.8, h: 0.07 }, "deposit:amount"),
-          s("/deposit", "[data-proceed]", "Proceed", "Tap Proceed. The payment slip page will open.", { x: 0.1, y: 0.74, w: 0.8, h: 0.08 }, "deposit:proceed"),
-          s("/deposit", "[data-upload]", "Upload payment slip", "Tap the upload button to add a picture or screenshot of your deposit or payment slip.", { x: 0.1, y: 0.4, w: 0.8, h: 0.09 }, "deposit:slip"),
-          s("/deposit", "[data-submit]", "Submit deposit", "Tap Submit deposit so your payment is sent to the Assetpulse team for confirmation.", { x: 0.1, y: 0.7, w: 0.8, h: 0.08 }, "deposit:submit")
+          s("/dashboard", '#ap-fund-card a[href="/deposit"]', "Fund account", "Open your Dashboard and tap Fund account.", { x: 0.62, y: 0.28, w: 0.3, h: 0.08 }),
+          s("/deposit", "[data-currency-dd] .ap-dd-trigger", "Choose your currency", "Open the currency dropdown and select your currency. It starts on the currency for your account country, and you can scroll or search the full list.", { x: 0.08, y: 0.2, w: 0.42, h: 0.09 }, "deposit:currency"),
+          s("/deposit", "#ap-method-sel", "Payment method", "Choose the payment method you want to use for this deposit.", { x: 0.52, y: 0.2, w: 0.4, h: 0.09 }, "deposit:method"),
+          s("/deposit", "[data-network-card]", "Deposit address", "Choose the network for the address you will send to. TRC20 is the default; Arbitrum and Bitcoin are backup addresses. Tap Copy address when you have selected the right network.", { x: 0.08, y: 0.34, w: 0.84, h: 0.2 }, "deposit:copy"),
+          s("/deposit", "[data-crypto-slip]", "I will send with crypto deposit", "After sending the crypto, tap I will send with crypto deposit to open the payment slip page.", { x: 0.1, y: 0.56, w: 0.8, h: 0.08 }, "deposit:proceed"),
+          s("/deposit", "[data-slip-choose]", "Upload payment slip", "Tap Choose picture and attach a clear picture of your payment or payment slip. The amount must be clearly visible.", { x: 0.1, y: 0.44, w: 0.8, h: 0.09 }, "deposit:slip"),
+          s("/deposit", "[data-slip-submit]", "Upload slip for confirmation", "Tap Upload slip for confirmation. AssetPulse scans the picture for the exact amount and sends it to the admin team for approval.", { x: 0.1, y: 0.7, w: 0.8, h: 0.08 }, "deposit:submit")
         ],
-        done: "Your deposit was submitted successfully. Kindly wait for our team to review and approve it \u2014 it will be credited to your account. Do you still need any other help?"
+        done: "Your crypto deposit slip was submitted successfully. AssetPulse detected the amount and the admin team has been notified. Once approved, the deposit will show as Approved and the exact amount will be credited to your balance. Do you still need any other help?"
       },
       withdraw: {
         title: "Withdrawal",
@@ -4203,18 +4193,20 @@ var init_support = __esm({
       buycrypto: {
         title: "Buy crypto",
         launch: "/deposit",
-        launchLabel: "Open the deposit page",
-        intro: "I will show you how to buy crypto with a card and send it to your Assetpulse deposit address.",
+        launchLabel: "Open the fund account page",
+        intro: "I will show you how to buy crypto with a card, bank or local payment method and send it to your AssetPulse deposit address using the latest fund-account flow.",
         steps: [
-          s("/dashboard", 'a[href="/deposit"]', "Deposit", "Open your Dashboard and tap Deposit.", { x: 0.28, y: 0.42, w: 0.32, h: 0.09 }),
-          s("/deposit", '[data-method="crypto"]', "Crypto", "Choose Crypto as the deposit method.", { x: 0.1, y: 0.4, w: 0.8, h: 0.1 }),
-          s("/deposit", 'a[href*="bybit"]', "Buy with card on Bybit", "Tap \u201CBuy \u2026 with card on Bybit\u201D. You can pay with a card or bank transfer there.", { x: 0.1, y: 0.56, w: 0.8, h: 0.07 }),
-          s("/deposit", "[data-copy]", "Copy address", "Copy your Assetpulse deposit address.", { x: 0.6, y: 0.38, w: 0.28, h: 0.07 }),
-          s("/deposit", "[data-address]", "Deposit address", "Paste that address into the exchange withdrawal screen and send the coin to it.", { x: 0.1, y: 0.44, w: 0.8, h: 0.08 }),
-          s("/deposit", "[data-usd]", "Amount (USD)", "Back here, type the USD amount you sent.", { x: 0.1, y: 0.62, w: 0.8, h: 0.07 }),
-          s("/deposit", "[data-submit]", "Submit deposit", "Attach the exchange receipt and submit so the team can confirm it.", { x: 0.1, y: 0.82, w: 0.8, h: 0.08 })
+          s("/dashboard", '#ap-fund-card a[href="/deposit"]', "Fund account", "Open your Dashboard and tap Fund account.", { x: 0.62, y: 0.28, w: 0.3, h: 0.08 }),
+          s("/deposit", "[data-currency-dd] .ap-dd-trigger", "Choose your currency", "Open the currency dropdown and select your currency. It starts on the currency for your account country, and you can scroll or search the full list.", { x: 0.08, y: 0.2, w: 0.42, h: 0.09 }, "deposit:currency"),
+          s("/deposit", "#ap-method-sel", "Payment method", "Choose Card, Bank Transfer or Pix, depending on what is available for your currency.", { x: 0.52, y: 0.2, w: 0.4, h: 0.09 }, "deposit:method"),
+          s("/deposit", "[data-dd-host] .ap-dd-trigger", "Choose Provider", "Open Choose Provider and pick the provider you want to buy crypto with.", { x: 0.1, y: 0.48, w: 0.8, h: 0.09 }, "deposit:provider"),
+          s("/deposit", "[data-net-copy]", "Copy address", "Copy the AssetPulse deposit address for the selected network. You will use it as the withdrawal or payout address in the provider checkout.", { x: 0.58, y: 0.46, w: 0.3, h: 0.07 }, "deposit:copy"),
+          s("/deposit", "[data-continue]", "Continue with provider", "Tap Continue with provider. The secure in-app checkout opens inside AssetPulse so you can buy crypto with your card, bank or local payment method and send it to the address you copied.", { x: 0.1, y: 0.68, w: 0.8, h: 0.08 }, "deposit:continue"),
+          s("/deposit", "[data-crypto-slip]", "I will send with crypto deposit", "After sending the crypto, tap I will send with crypto deposit to open the payment slip page.", { x: 0.1, y: 0.56, w: 0.8, h: 0.08 }, "deposit:proceed"),
+          s("/deposit", "[data-slip-choose]", "Upload payment slip", "Tap Choose picture and attach a clear picture of your exchange receipt or payment slip. The amount must be clearly visible.", { x: 0.1, y: 0.44, w: 0.8, h: 0.09 }, "deposit:slip"),
+          s("/deposit", "[data-slip-submit]", "Upload slip for confirmation", "Tap Upload slip for confirmation. AssetPulse scans the picture for the exact amount and sends it to the admin team for approval.", { x: 0.1, y: 0.7, w: 0.8, h: 0.08 }, "deposit:submit")
         ],
-        done: "Once the exchange sends the coin and the team confirms it, the crypto appears in your deposit balance in about the time the network takes to confirm."
+        done: "Once the exchange sends the coin and the admin team approves your payment slip, the crypto appears in your deposit balance. The deposit will show as Approved once it is approved."
       },
       card: {
         title: "Card application",
@@ -4379,8 +4371,8 @@ var init_support = __esm({
       {
         topic: "Deposits",
         question: "How do I make a deposit?",
-        keywords: "deposit, fund, funding, top up, add money, payment method, crypto deposit, gift card, bank transfer, loan funds",
-        answer: "Open your dashboard and tap Deposit. Choose the method you want \u2014 crypto, gift card, bank transfer or loan funds. For crypto, pick the coin, copy the address shown on that screen and send the exact amount; then enter the USD amount, attach your payment slip and tap Submit deposit. It shows as processing until our team confirms the payment, then it is credited to your deposit balance automatically."
+        keywords: "deposit, fund, funding, top up, add money, payment method, crypto deposit, provider, payment slip, bank transfer",
+        answer: "Open your dashboard and tap Fund account. On the fund page choose your currency, payment method and provider \u2014 or tap I will send with crypto deposit. Choose the network address you are sending to (TRC20 is default; Arbitrum and Bitcoin are backup addresses) and copy it. After sending, upload a clear picture of your payment slip; AssetPulse scans the exact amount and sends it to the admin team. Once approved, the deposit shows as Approved and the exact amount is credited to your deposit balance."
       },
       {
         topic: "Deposits",
@@ -4445,8 +4437,8 @@ var init_support = __esm({
       {
         topic: "Crypto",
         question: "How do I buy crypto to deposit?",
-        keywords: "buy crypto, buy bitcoin, buy usdt, bybit, card, exchange, no crypto",
-        answer: "On the Deposit page choose Crypto, then tap \u201CBuy \u2026 with card on Bybit\u201D. You can pay by card or bank transfer there, and send the coin to the Assetpulse address shown on the same screen. Make sure the coin and network match what the deposit screen says, then come back, enter the USD amount, attach the exchange receipt and submit."
+        keywords: "buy crypto, buy bitcoin, buy usdt, provider, card, bank, pix, exchange, no crypto",
+        answer: "On the fund account page choose your currency and payment method, open Choose Provider, pick a provider and tap Continue with provider. The secure in-app checkout opens inside AssetPulse, where you can buy crypto with card, bank or local payment methods. Copy the AssetPulse deposit address for the matching network and use it as the payout address. After sending, tap I will send with crypto deposit and upload a clear picture of the receipt or payment slip; the app scans the amount and notifies the admin for approval."
       },
       {
         topic: "Cards",
@@ -22479,7 +22471,7 @@ var BUTTON_REGISTRY = [
   { page: "Public site", buttons: ["Create account", "Create your free account", "Sign in", "Get the app", "Install", "Download the Android app", "Browse the newsroom", "View live plans", "Read the FAQ", "Contact support"] },
   { page: "Header & menu", buttons: ["Dashboard", "Investor view", "Overview", "Pricing", "About", "Terms of service", "Privacy policy", "Risk disclosure", "Live chat", "Support"] },
   { page: "Dashboard (account)", buttons: ["Deposit", "Withdraw", "Transfer", "Invest", "Upgrade account", "Convert", "Cards", "Loan", "Stock plans", "Referrals", "History", "Settings", "Back to dashboard"] },
-  { page: "Deposit", buttons: ["Crypto", "Gift card", "Bank transfer", "Loan funds", "Copy address", "Proceed", "Upload payment slip", "Submit deposit", "Try again", "Support"] },
+  { page: "Deposit", buttons: ["Choose Provider", "Continue with provider", "I will send with crypto deposit", "Copy address", "Upload payment slip", "Upload slip for confirmation", "Try again", "Support"] },
   { page: "Withdraw", buttons: ["Submit withdrawal request", "Try again", "Support"] },
   { page: "Transfer & convert", buttons: ["Transfer", "Convert", "Proceed"] },
   { page: "Asset reversal", buttons: ["Proceed", "Copy payment address", "I'll pay now", "Upload payment slip", "Submit payment for confirmation", "Connect with a coin reverse agent", "View my request", "Start a different dispute"] },
@@ -23869,6 +23861,7 @@ const AP_ARB_USDT_CONTRACT_DISPLAY = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9
 const AP_TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const AP_DEFAULT_ARB_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
 const AP_DEFAULT_BSC_WALLET = AP_DEFAULT_ARB_WALLET;
+const AP_DEFAULT_BTC_WALLET = 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt';
 const AP_TRC20_USDT_CONTRACT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const AP_DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 
@@ -23964,14 +23957,22 @@ async function apWalletSettings(env) {
     AP_DEFAULT_ARB_WALLET
   ).trim();
   const sol = String(await setting3(env, 'admin_usdt_solana', '') || '').trim();
+  const btcRaw = String(
+    await setting3(env, 'admin_btc_address', '') ||
+    await setting3(env, 'admin_btc', '') ||
+    AP_DEFAULT_BTC_WALLET
+  ).trim();
   const trc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc20Raw) ? trc20Raw : AP_DEFAULT_TRC20_WALLET;
   const arb = /^0x[0-9a-fA-F]{40}$/.test(arbRaw) ? arbRaw : AP_DEFAULT_ARB_WALLET;
+  const btc = /^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(btcRaw) ? btcRaw : AP_DEFAULT_BTC_WALLET;
   return {
     admin_usdt_trc20: trc20,
     admin_usdt_arb: arb,
     admin_usdt_bsc: arb,
     admin_usdt_evm: arb,
     admin_usdt_solana: sol,
+    admin_btc_address: btc,
+    admin_btc: btc,
     admin_wallet_address: trc20,
     admin_default_network: 'trc20',
     admin_secure_wallet: 'AssetPulse Secure Wallet'
@@ -24256,10 +24257,32 @@ async function apReconcileTrc20(env, opts = {}) {
   };
 }
 async function apVerifyDepositByNetwork(env, network, txHash, claimed, wallets) {
-  if (['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(String(network || '').toUpperCase())) {
+  const n = String(network || '').toUpperCase();
+  if (n === 'BTC' || n === 'BITCOIN') {
+    return apCheckBtcDeposit(env, txHash, claimed, (wallets && (wallets.admin_btc_address || wallets.admin_btc)));
+  }
+  if (['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(n)) {
     return apCheckArbDeposit(env, txHash, claimed, (wallets && (wallets.admin_usdt_arb || wallets.admin_usdt_evm || wallets.admin_usdt_bsc)));
   }
   return apCheckTrc20Deposit(env, txHash, claimed, wallets.admin_usdt_trc20);
+}
+async function apCheckBtcDeposit(env, txHash, claimed, adminWallet) {
+  const hash = String(txHash || '').trim().toLowerCase();
+  const wallet = String(adminWallet || '').trim();
+  if (!/^[0-9a-f]{64}$/.test(hash)) return { status: 'FAILED', reason: 'Invalid Bitcoin transaction ID (64 hex characters).', amount: 0, network: 'BTC' };
+  if (!/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return { status: 'PENDING', reason: 'Admin Bitcoin wallet is not configured.', amount: 0, network: 'BTC' };
+  let transfer = null;
+  try { transfer = await apPixFetchBtcTx(env, hash, wallet); } catch (e) {
+    if (e && e.status === 404) return { status: 'PENDING', reason: 'TX not found yet, wait 2 mins and tap Retry.', amount: 0, network: 'BTC' };
+    return { status: 'PENDING', reason: (e && e.message) || 'Bitcoin explorer unavailable — retry shortly.', amount: 0, network: 'BTC' };
+  }
+  if (!transfer) return { status: 'FAILED', reason: `This transaction does not pay the AssetPulse Bitcoin wallet (${wallet}).`, amount: 0, network: 'BTC' };
+  if (!transfer.confirmed) return { status: 'PENDING', reason: 'Transaction is still pending confirmation.', amount: transfer.amount || 0, network: 'BTC' };
+  const total = Number(transfer.amount) || 0;
+  const want = Number(claimed) || 0;
+  if (!(total > 0)) return { status: 'FAILED', reason: 'Transaction has no Bitcoin output to the AssetPulse wallet.', amount: 0, network: 'BTC' };
+  if (total + 1e-8 < want) return { status: 'FAILED', reason: `Transaction amount (${total} BTC) is less than the amount claimed (${want} BTC).`, amount: total, network: 'BTC' };
+  return { status: 'COMPLETED', reason: 'Deposit verified on Bitcoin and credited.', amount: total, to: wallet, source: 'blockstream', network: 'BTC' };
 }
 
 async function apCheckArbDeposit(env, txHash, claimed, adminWallet) {
@@ -24316,8 +24339,15 @@ async function apCheckArbDeposit(env, txHash, claimed, adminWallet) {
 async function apCreditManualDeposit(env, dep, reviewer) {
   await apEnsureManualSchema(env);
   const amount = Number(dep.amount) || 0;
+  const asset = ['BTC', 'BITCOIN'].includes(String(dep.network || '').toUpperCase()) ? 'BTC' : 'USDT';
+  let usdValue = amount;
+  if (asset === 'BTC') {
+    const px = await prices(env).catch(() => ({}));
+    usdValue = Math.round(amount * (Number(px && px.BTC) || 0) * 100) / 100;
+    if (!(usdValue > 0)) usdValue = amount;
+  }
   const claim = await env.DB.prepare(
-    `UPDATE manual_deposits SET status = 'COMPLETED', credited = 1,
+    `UPDATE manual_deposits SET status = 'APPROVED', credited = 1,
        verified_at = COALESCE(verified_at, datetime('now')),
        reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
      WHERE id = ? AND credited = 0`
@@ -24330,8 +24360,8 @@ async function apCreditManualDeposit(env, dep, reviewer) {
   try {
     await env.DB.prepare(
       `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
-       VALUES (?, 'deposit', 'MANUAL_USDT_DEPOSIT', ?, 'USDT', ?, 'MANUAL_USDT_DEPOSIT', ?, ?, ?, datetime('now'))`
-    ).bind(dep.user_id, amount, `Manual USDT deposit via ${dep.provider || 'provider'} (${String(dep.tx_hash || '').slice(0, 12)}…)`, dep.id, dep.tx_hash, reviewer || 'tronscan').run();
+       VALUES (?, 'deposit', 'MANUAL_USDT_DEPOSIT', ?, ?, ?, 'MANUAL_USDT_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, usdValue, asset, `Manual ${asset} deposit via ${dep.provider || 'provider'} (${String(dep.tx_hash || '').slice(0, 12)}…)`, dep.id, dep.tx_hash, reviewer || 'tronscan').run();
   } catch (e) {
     /* unique reference guard: if ledger already has it, do not credit twice */
     const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'MANUAL_USDT_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
@@ -24340,7 +24370,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
       throw e;
     }
   }
-  await creditAssetUnits(env, dep.user_id, 'USDT', amount).catch(async (e) => {
+  await creditAssetUnits(env, dep.user_id, asset, amount).catch(async (e) => {
     /* rollback claim if balance credit fails */
     await env.DB.prepare("UPDATE manual_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
     throw e;
@@ -24349,7 +24379,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
   try {
     await notify(env, dep.user_id, {
       title: 'Deposit verified and credited',
-      body: `${amount.toFixed(2)} USDT was credited to your deposit balance.`,
+      body: `${amount} ${asset} was credited to your deposit balance.`,
       kind: 'success',
       action_url: '/dashboard',
       action_lbl: 'Open dashboard'
@@ -24537,8 +24567,15 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   await apEnsureManualSchema(env);
   const amount = Math.round((Number(dep.amount) || 0) * 1e6) / 1e6;
   if (!(amount > 0)) return { credited: false, already: false, error: 'No scanned amount on this slip.' };
+  const asset = ['BTC', 'BITCOIN'].includes(String(dep.network || '').toUpperCase()) ? 'BTC' : 'USDT';
+  let usdValue = amount;
+  if (asset === 'BTC') {
+    const px = await prices(env).catch(() => ({}));
+    usdValue = Math.round(amount * (Number(px && px.BTC) || 0) * 100) / 100;
+    if (!(usdValue > 0)) usdValue = amount;
+  }
   const claim = await env.DB.prepare(
-    `UPDATE crypto_slip_deposits SET status = 'COMPLETED', credited = 1,
+    `UPDATE crypto_slip_deposits SET status = 'APPROVED', credited = 1,
        reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
      WHERE id = ? AND credited = 0`
   ).bind(reviewer || 'admin', dep.id).run();
@@ -24550,8 +24587,8 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   try {
     await env.DB.prepare(
       `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
-       VALUES (?, 'deposit', 'CRYPTO_SLIP_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_SLIP_DEPOSIT', ?, ?, ?, datetime('now'))`
-    ).bind(dep.user_id, amount, `Crypto deposit slip #${dep.id} (auto-scanned ${amount} USDT)`, dep.id, `SLIP-${dep.id}`, reviewer || 'admin').run();
+       VALUES (?, 'deposit', 'CRYPTO_SLIP_DEPOSIT', ?, ?, ?, 'CRYPTO_SLIP_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, usdValue, asset, `Crypto deposit slip #${dep.id} (auto-scanned ${amount} ${asset})`, dep.id, `SLIP-${dep.id}`, reviewer || 'admin').run();
   } catch (e) {
     const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
     if (!hit) {
@@ -24559,7 +24596,7 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
       throw e;
     }
   }
-  await creditAssetUnits(env, dep.user_id, 'USDT', amount).catch(async (e) => {
+  await creditAssetUnits(env, dep.user_id, asset, amount).catch(async (e) => {
     await env.DB.prepare("UPDATE crypto_slip_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
     throw e;
   });
@@ -24567,7 +24604,7 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   try {
     await notify(env, dep.user_id, {
       title: 'Crypto deposit approved and credited',
-      body: `${amount.toFixed(2)} USDT was credited to your deposit balance.`,
+      body: `${amount} ${asset} was credited to your deposit balance.`,
       kind: 'success',
       action_url: '/dashboard',
       action_lbl: 'Open dashboard'
@@ -24639,6 +24676,7 @@ async function apProviderRoutes(ctx) {
         default: 'trc20',
         trc20: { label: 'USDT TRC20 (Tron)', address: wallets.admin_usdt_trc20, token_contract: AP_TRC20_USDT_CONTRACT, primary: true },
         arb: { label: 'USDT Arbitrum One (ARB)', address: wallets.admin_usdt_arb, token_contract: AP_ARB_USDT_CONTRACT_DISPLAY, primary: false, backup: true },
+        btc: { label: 'Bitcoin (BTC · on-chain)', address: wallets.admin_btc_address, primary: false, backup: true },
         solana: { label: 'USDT Solana (SOL)', address: wallets.admin_usdt_solana, optional: true }
       }
     });
@@ -24652,20 +24690,23 @@ async function apProviderRoutes(ctx) {
     const providerName = String(b.provider || '').trim().slice(0, 80) || 'Other';
     const amount = Number(b.amount);
     const rawTx = String(b.txHash || b.tx_hash || '').trim();
-    if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent (USDT).', 400);
+    if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent.', 400);
     let net = String(b.network || '').trim().toUpperCase();
-    if (!net) net = /^0x/i.test(rawTx) ? 'ARB' : 'TRC20';
-    if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
+    if (!net) net = /^0x/i.test(rawTx) ? 'ARB' : (/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/i.test(rawTx) ? 'BTC' : 'TRC20');
+    if (['BTC', 'BITCOIN'].includes(net)) net = 'BTC';
+    else if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
     else if (net === 'TRON' || net === 'TRC20') net = 'TRC20';
-    else return bad('Network must be TRC20 (default) or Arbitrum One (backup).', 400);
+    else return bad('Network must be TRC20 (default), Arbitrum One or Bitcoin (backup).', 400);
     let txHash = rawTx.toLowerCase();
     if (net === 'TRC20') {
       txHash = txHash.replace(/^0x/, '');
       if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Invalid TRON transaction hash (64 hex characters).', 400);
+    } else if (net === 'BTC') {
+      if (!/^[0-9a-f]{64}$/.test(txHash)) return bad('Invalid Bitcoin transaction ID (64 hex characters).', 400);
     } else {
       if (!/^0x[0-9a-f]{64}$/.test(txHash)) return bad('Invalid Arbitrum transaction hash (0x + 64 hex).', 400);
     }
-    const methodLabel = net === 'TRC20' ? 'USDT TRC20 (Tron)' : 'USDT Arbitrum One (ARB)';
+    const methodLabel = net === 'TRC20' ? 'USDT TRC20 (Tron)' : (net === 'BTC' ? 'Bitcoin (BTC)' : 'USDT Arbitrum One (ARB)');
     const wallets = await apWalletSettings(env);
     let existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1').bind(txHash).first().catch(() => null);
     if (existing && Number(existing.user_id) > 0 && Number(existing.user_id) !== Number(user.id)) {
@@ -24679,15 +24720,15 @@ async function apProviderRoutes(ctx) {
       existing = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first();
     }
     if (existing) {
-      if (String(existing.status).toUpperCase() === 'COMPLETED') {
-        return json({ ok: true, status: 'COMPLETED', message: 'Deposit verified and credited.', deposit: existing });
+      if (['COMPLETED', 'APPROVED'].includes(String(existing.status).toUpperCase())) {
+        return json({ ok: true, status: 'APPROVED', message: 'Deposit verified and credited.', deposit: existing });
       }
       if (String(existing.status).toUpperCase() === 'REJECTED') {
         return json({ ok: false, status: 'REJECTED', message: existing.reason || 'This deposit was rejected.', deposit: existing });
       }
       const check = await apVerifyDepositByNetwork(env, net, txHash, Number(existing.amount), wallets);
       if (check.status === 'COMPLETED') {
-        await apCreditManualDeposit(env, existing, net === 'TRC20' ? 'tronscan' : 'arbiscan');
+        await apCreditManualDeposit(env, existing, net === 'TRC20' ? 'tronscan' : (net === 'BTC' ? 'blockstream' : 'arbiscan'));
         return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(existing.id).first() });
       }
       if (check.status === 'FAILED') {
@@ -24700,19 +24741,19 @@ async function apProviderRoutes(ctx) {
     const ins = await env.DB.prepare(
       `INSERT INTO manual_deposits (user_id, provider, method, network, amount, tx_hash, status, reason)
        VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?)`
-    ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : 'Checking Arbitrum…').run();
+    ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : (net === 'BTC' ? 'Checking Bitcoin…' : 'Checking Arbitrum…')).run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
     await notifyAdminsDeposit(env, {
       title: 'New manual USDT deposit to review',
-      body: `${user.full_name || user.email} submitted ${amount} USDT on ${net === 'TRC20' ? 'TRC20' : 'Arbitrum One'} via ${providerName}.`,
+      body: `${user.full_name || user.email} submitted ${amount} ${net === 'BTC' ? 'BTC' : 'USDT'} on ${net === 'TRC20' ? 'TRC20' : (net === 'BTC' ? 'Bitcoin' : 'Arbitrum One')} via ${providerName}.`,
       actionUrl: '/admin?tab=providers',
       actionLbl: 'Review deposit',
-      tgHtml: `<b>New manual USDT deposit to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'TRC20' ? 'TRC20' : 'Arbitrum One')}\nProvider: ${esc(providerName)}`
+      tgHtml: `<b>New manual deposit to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount: <b>${esc(String(amount))} ${net === 'BTC' ? 'BTC' : 'USDT'}</b>\nNetwork: ${esc(net === 'TRC20' ? 'TRC20' : (net === 'BTC' ? 'Bitcoin' : 'Arbitrum One'))}\nProvider: ${esc(providerName)}`
     }).catch(() => {});
     const check = await apVerifyDepositByNetwork(env, net, txHash, amount, wallets);
     if (check.status === 'COMPLETED') {
-      await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'arbiscan');
+      await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : (net === 'BTC' ? 'blockstream' : 'arbiscan'));
       const fresh = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
       return json({ ok: true, status: 'COMPLETED', message: check.reason || 'Deposit verified and credited.', deposit: fresh });
     }
@@ -24730,7 +24771,8 @@ async function apProviderRoutes(ctx) {
     const { user, error } = await requireUser(request, env);
     if (error) return error;
     await apEnsureManualSchema(env);
-    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase().replace(/^0x/, ['bsc','arb','arbitrum','evm','bep20'].includes((url.searchParams.get('network') || '').toLowerCase()) ? '0x' : '');
+    const netQ = (url.searchParams.get('network') || '').toLowerCase();
+    const txHash = String(url.searchParams.get('txHash') || url.searchParams.get('tx_hash') || '').trim().toLowerCase().replace(/^0x/, ['bsc','arb','arbitrum','evm','bep20','btc','bitcoin'].includes(netQ) ? '0x' : '');
     if (!txHash) return bad('txHash is required.', 400);
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE tx_hash = ? AND user_id = ? LIMIT 1').bind(txHash, user.id).first().catch(() => null);
     if (!dep) return json({ ok: true, status: 'PENDING', message: 'TX not found yet, wait 2 mins and tap Retry.' });
@@ -24782,10 +24824,17 @@ async function apProviderRoutes(ctx) {
     if (arb && !/^0x[0-9a-fA-F]{40}$/.test(arb)) return bad('Enter a valid Arbitrum One (USDT) backup wallet address (0x + 40 hex characters), or leave it empty.', 400);
     const sol = String(b.admin_usdt_solana !== undefined ? b.admin_usdt_solana : cur.admin_usdt_solana).trim();
     if (sol && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(sol)) return bad('Enter a valid Solana wallet address, or leave it empty.', 400);
+    const btcIn = b.admin_btc_address !== undefined ? b.admin_btc_address : (b.admin_btc !== undefined ? b.admin_btc : cur.admin_btc_address);
+    const btc = String(btcIn || '').trim();
+    if (btc && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(btc)) return bad('Enter a valid Bitcoin wallet address (bc1... or 1.../3...), or leave it empty.', 400);
     await setSetting2(env, 'admin_usdt_trc20', trc);
     if (arb) {
       await setSetting2(env, 'admin_usdt_arb', arb);
       await setSetting2(env, 'admin_usdt_evm', arb);
+    }
+    if (btc) {
+      await setSetting2(env, 'admin_btc_address', btc);
+      await setSetting2(env, 'admin_btc', btc);
     }
     await setSetting2(env, 'admin_usdt_solana', sol);
     return json({ ok: true, message: 'Wallet settings saved.', settings: await apWalletSettings(env) });
@@ -24870,23 +24919,24 @@ async function apProviderRoutes(ctx) {
     }
     if (action === 'approve') {
       if (!(Number(dep.user_id) > 0)) return bad('This auto-detected transfer is not linked to a user yet. Ask the investor to submit it from the Verify Deposit screen, or reject it.', 400);
-      if (String(dep.status).toUpperCase() === 'COMPLETED' && Number(dep.credited) === 1) {
-        return json({ ok: true, message: 'Deposit was already approved and credited.', status: 'COMPLETED' });
+      if (['COMPLETED', 'APPROVED'].includes(String(dep.status).toUpperCase()) && Number(dep.credited) === 1) {
+        return json({ ok: true, message: 'Deposit was already approved and credited.', status: 'APPROVED' });
       }
       const out = await apCreditManualDeposit(env, dep, auth.user.username || auth.user.email || 'admin');
-      return json({ ok: true, message: out.credited ? 'Deposit approved and credited.' : 'Deposit was already credited.', status: 'COMPLETED' });
+      return json({ ok: true, message: out.credited ? 'Deposit approved and credited.' : 'Deposit was already credited.', status: 'APPROVED' });
     }
     /* recheck */
-    if (String(dep.status).toUpperCase() === 'COMPLETED') {
-      return json({ ok: true, message: 'Deposit is already completed.', status: 'COMPLETED' });
+    if (['COMPLETED', 'APPROVED'].includes(String(dep.status).toUpperCase())) {
+      return json({ ok: true, message: 'Deposit is already approved.', status: 'APPROVED' });
     }
     const wallets = await apWalletSettings(env);
-    const net = ['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(String(dep.network || 'TRC20').toUpperCase()) ? 'ARB' : 'TRC20';
+    const netUp = String(dep.network || 'TRC20').toUpperCase();
+    const net = ['BTC', 'BITCOIN'].includes(netUp) ? 'BTC' : (['ARB', 'ARBITRUM', 'ARBONE', 'BSC', 'EVM', 'BEP20'].includes(netUp) ? 'ARB' : 'TRC20');
     const check = await apVerifyDepositByNetwork(env, net, dep.tx_hash, Number(dep.amount), wallets);
     if (check.status === 'COMPLETED') {
       if (Number(dep.user_id) > 0) {
-        await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'arbiscan');
-        return json({ ok: true, message: net === 'TRC20' ? 'Verified on Tronscan and credited.' : 'Verified on Arbitrum and credited.', status: 'COMPLETED', amount: check.amount });
+        await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : (net === 'BTC' ? 'blockstream' : 'arbiscan'));
+        return json({ ok: true, message: net === 'TRC20' ? 'Verified on Tronscan and credited.' : (net === 'BTC' ? 'Verified on Bitcoin and credited.' : 'Verified on Arbitrum and credited.'), status: 'APPROVED', amount: check.amount });
       }
       await env.DB.prepare("UPDATE manual_deposits SET status = 'PENDING', reason = ? WHERE id = ?")
         .bind(`Verified on-chain (${check.amount.toFixed(4)} USDT) — awaiting claim by investor`, id).run();
@@ -24910,7 +24960,8 @@ async function apProviderRoutes(ctx) {
     if (!/^data:image\/(png|jpe?g|webp);base64,/i.test(slip) || slip.length < 60) return bad('Upload a PNG, JPEG or WebP picture of the payment slip.', 400);
     if (slip.length > 1.2e6) return bad('That payment slip is too large — use an image under ~850KB.', 400);
     let net = String(b.network || 'TRC20').trim().toUpperCase();
-    if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
+    if (['BTC', 'BITCOIN'].includes(net)) net = 'BTC';
+    else if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
     else net = 'TRC20';
     const scan = await apScanSlipAmount(env, slip);
     if (!scan.ok || !(scan.amount > 0)) {
@@ -24921,7 +24972,8 @@ async function apProviderRoutes(ctx) {
       }, 422);
     }
     const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
-    const reason = `Auto-scanned ${amount} USDT — awaiting admin approval`;
+    const slipAssetLabel = net === 'BTC' ? 'BTC' : 'USDT';
+    const reason = `Auto-scanned ${amount} ${slipAssetLabel} — awaiting admin approval`;
     const ins = await env.DB.prepare(
       `INSERT INTO crypto_slip_deposits (user_id, network, amount, slip, scan_status, scan_raw, scan_confidence, status, reason)
        VALUES (?, ?, ?, ?, 'amount_detected', ?, ?, 'PENDING', ?)`
@@ -24929,10 +24981,10 @@ async function apProviderRoutes(ctx) {
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     await notifyAdminsDeposit(env, {
       title: 'New crypto deposit slip to review',
-      body: `${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} USDT on ${net === 'ARB' ? 'Arbitrum One' : 'TRC20'}.`,
+      body: `${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} ${net === 'BTC' ? 'BTC' : 'USDT'} on ${net === 'BTC' ? 'Bitcoin' : (net === 'ARB' ? 'Arbitrum One' : 'TRC20')}.`,
       actionUrl: '/admin?tab=deposits',
       actionLbl: 'Review deposit',
-      tgHtml: `<b>New crypto deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount detected: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'ARB' ? 'Arbitrum One' : 'TRC20')}\nStatus: waiting for admin approval`
+      tgHtml: `<b>New crypto deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount detected: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'BTC' ? 'Bitcoin' : (net === 'ARB' ? 'Arbitrum One' : 'TRC20'))}\nStatus: waiting for admin approval`
     }).catch(() => {});
     return json({
       ok: true,
@@ -25011,12 +25063,12 @@ async function apProviderRoutes(ctx) {
       }
       const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
       await env.DB.prepare("UPDATE crypto_slip_deposits SET amount = ?, scan_status = 'amount_detected', scan_raw = ?, scan_confidence = ?, reason = ? WHERE id = ?")
-        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} USDT — awaiting admin approval`, id).run();
+        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} ${['BTC','BITCOIN'].includes(String(dep.network || '').toUpperCase()) ? 'BTC' : 'USDT'} — awaiting admin approval`, id).run();
       return json({ ok: true, message: `Slip scanned: ${amount} USDT detected.`, amount, status: dep.status });
     }
     if (action === 'approve') {
-      if (String(dep.status).toUpperCase() === 'COMPLETED' && Number(dep.credited) === 1) {
-        return json({ ok: true, message: 'This crypto deposit was already approved and credited.', status: 'COMPLETED', amount: Number(dep.amount) || 0 });
+      if (['COMPLETED', 'APPROVED'].includes(String(dep.status).toUpperCase()) && Number(dep.credited) === 1) {
+        return json({ ok: true, message: 'This crypto deposit was already approved and credited.', status: 'APPROVED', amount: Number(dep.amount) || 0 });
       }
       if (String(dep.status).toUpperCase() === 'REJECTED') return bad('This crypto deposit slip was rejected. Reject cannot be approved.', 409);
       const scan = await apScanSlipAmount(env, dep.slip);
@@ -25034,13 +25086,13 @@ async function apProviderRoutes(ctx) {
       }
       const amount = Math.round(Number(scan.amount) * 1e6) / 1e6;
       await env.DB.prepare("UPDATE crypto_slip_deposits SET amount = ?, scan_status = 'amount_detected', scan_raw = ?, scan_confidence = ?, status = 'PENDING', reason = ? WHERE id = ?")
-        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} USDT — approving`, id).run();
+        .bind(amount, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, `Auto-scanned ${amount} ${['BTC','BITCOIN'].includes(String(dep.network || '').toUpperCase()) ? 'BTC' : 'USDT'} — approving`, id).run();
       const freshDep = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(id).first();
       const out = await apCreditSlipDeposit(env, freshDep || { ...dep, amount }, reviewer);
       return json({
         ok: true,
-        message: out.credited ? `Slip scanned at ${amount} USDT — approved and credited.` : 'This crypto deposit was already credited.',
-        status: 'COMPLETED',
+        message: out.credited ? `Slip scanned at ${amount} ${String(dep.network || '').toUpperCase() === 'BTC' ? 'BTC' : 'USDT'} — approved and credited.` : 'This crypto deposit was already credited.',
+        status: 'APPROVED',
         amount
       });
     }
@@ -25730,7 +25782,7 @@ async function api(request, env, url) {
         id: "auto-deposit",
         category: "Deposits",
         question: "How do deposits work?",
-        answer: "Open Deposit, choose crypto, gift card, bank transfer or loan funds, send the payment, then upload your payment slip. Your deposit shows as processing until our team approves it, and it is credited to your deposit balance automatically on approval. If it is declined you can try again or chat with support."
+        answer: "Open Fund account, choose your currency, payment method and provider \u2014 or tap I will send with crypto deposit. Copy the AssetPulse address for the network you are sending on, then upload a clear picture of your payment slip. AssetPulse scans the amount and notifies the admin team. Once approved, the deposit shows as Approved and the exact amount is credited to your deposit balance."
       },
       {
         id: "auto-withdraw",
@@ -30621,7 +30673,7 @@ var tgHookBooted = false;
    are the single source of truth for the addresses printed on the Buy Crypto
    page and verified by verify-tx. */
 const AP_ADMIN_TRON = 'TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs';
-const AP_ADMIN_BTC = 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f';
+const AP_ADMIN_BTC = 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt';
 const AP_USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 
 /* ============================================================================
@@ -30657,7 +30709,7 @@ const AP_PIX_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const AP_PIX_ASSETS = [
   {
     key: 'BTC', ticker: 'BTC', network: 'BTC', kind: 'btc', page: 'buy-btc',
-    envKey: 'ADMIN_BTC_WALLET', fallback: 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f',
+    envKey: 'ADMIN_BTC_WALLET', fallback: 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt',
     label: 'Bitcoin (BTC · on-chain)', unit: 'BTC',
   },
   {

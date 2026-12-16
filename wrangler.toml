@@ -30,12 +30,12 @@ migrations_dir = "cloudflare/migrations"
 # so the customer can copy them into Guardarian. USDT is TRC-20 (TRON); BTC is
 # on-chain Bitcoin and is verified against blockstream.info.
 ADMIN_TRON_WALLET = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs"
-ADMIN_BTC_WALLET = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
+ADMIN_BTC_WALLET = "bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt"
 # Multi-asset treasury addresses (PUBLIC deposit addresses, never private keys).
 # EVM family: Polygon USDT, BNB-chain USDT, Base USDC, Arbitrum USDC, Ethereum USDC.
 ADMIN_EVM_ADDRESS = "0xC52848f92e2a778E3099908F3e9c01c2106375E0"
 ADMIN_USDT_TRC20_ADDRESS = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs"
-ADMIN_BTC_ADDRESS = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
+ADMIN_BTC_ADDRESS = "bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt"
 # In-app on-ramp widgets. Empty = the provider's public hosted checkout is used
 # and the page falls back to the in-app manual-payout panel when framing is
 # refused. Set real values in the Cloudflare dashboard, never in git.

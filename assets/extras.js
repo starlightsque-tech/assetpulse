@@ -1913,14 +1913,14 @@ export const EXTRA_ADMIN_TABS = {
         ${mds.map((d) => `<tr>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')}</div></td>
           <td><b>${esc(d.provider || 'Other')}</b><div class="text-[10px] text-muted">${esc(dateShort(d.created_at))}</div></td>
-          <td class="text-[11px]">${esc(d.method || ((['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase())) ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))}</td>
-          <td class="numeric">${Number(d.amount || 0).toFixed(2)} USDT</td>
-          <td><a class="font-mono text-[10.5px]" href="${['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://arbiscan.io/tx/' + esc(String(d.tx_hash || '')) : 'https://tronscan.org/#/transaction/' + esc(String(d.tx_hash || '').replace(/^0x/i, ''))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
-          <td><span class="${String(d.status) === 'COMPLETED' ? 'badge-live' : String(d.status) === 'FAILED' || String(d.status) === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
+          <td class="text-[11px]">${esc(d.method || (['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)')))}</td>
+          <td class="numeric">${Number(d.amount || 0).toFixed(['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 6 : 2)} ${['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'BTC' : 'USDT'}</td>
+          <td><a class="font-mono text-[10.5px]" href="${['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://mempool.space/tx/' + esc(String(d.tx_hash || '')) : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://arbiscan.io/tx/' + esc(String(d.tx_hash || '')) : 'https://tronscan.org/#/transaction/' + esc(String(d.tx_hash || '').replace(/^0x/i, '')))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : String(d.status) === 'FAILED' || String(d.status) === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            <button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${esc(String(d.id))}">Verify on Arbiscan</button>
+            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${esc(String(d.id))}">Verify on Arbiscan</button>
             <button type="button" class="btn btn-green btn-sm" data-md-approve="${esc(String(d.id))}">Approve</button>
-            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${esc(String(d.id))}">Reject</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${esc(String(d.id))}">Reject</button>`}
           </div></td>
         </tr>`).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}
         </tbody></table></div>`;
@@ -1952,14 +1952,14 @@ export const EXTRA_ADMIN_TABS = {
         <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Network</th><th>Scanned Amount</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
         ${slips.map((d) => `<tr>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')} · ${esc(dateShort(d.created_at))}</div></td>
-          <td class="text-[11px]">${esc(String(d.network || 'TRC20').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)')}</td>
-          <td class="numeric">${Number(d.amount || 0) > 0 ? Number(d.amount).toFixed(2) + ' USDT' : '—'}<div class="text-[10px] text-muted">${esc(d.scan_status || '')}</div></td>
+          <td class="text-[11px]">${esc(['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (String(d.network || 'TRC20').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))}</td>
+          <td class="numeric">${Number(d.amount || 0) > 0 ? Number(d.amount).toFixed(['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 6 : 2) + (['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? ' BTC' : ' USDT') : '—'}<div class="text-[10px] text-muted">${esc(d.scan_status || '')}</div></td>
           <td><button type="button" class="btn btn-ghost btn-sm" data-cs-view="${esc(String(d.id))}">View slip</button></td>
-          <td><span class="${String(d.status) === 'COMPLETED' ? 'badge-live' : String(d.status) === 'REJECTED' || String(d.status) === 'NEEDS_RESLIP' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : String(d.status) === 'REJECTED' || String(d.status) === 'NEEDS_RESLIP' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            <button type="button" class="btn btn-ghost btn-sm" data-cs-rescan="${esc(String(d.id))}">Rescan</button>
+            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-cs-rescan="${esc(String(d.id))}">Rescan</button>
             <button type="button" class="btn btn-green btn-sm" data-cs-approve="${esc(String(d.id))}">Approve &amp; credit</button>
-            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-cs-reject="${esc(String(d.id))}">Reject</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-cs-reject="${esc(String(d.id))}">Reject</button>`}
           </div></td>
         </tr>`).join('') || '<tr><td colspan="6" class="py-4 text-center text-[12px] text-muted">No crypto deposit slips yet.</td></tr>'}
         </tbody></table></div>`;

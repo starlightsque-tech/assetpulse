@@ -4,14 +4,14 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=68';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=69';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=6';
-import { openInternalBrowserTab } from './internal-browser.js?v=7';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=8';
+import { openInternalBrowserTab } from './internal-browser.js?v=8';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -584,10 +584,12 @@ VIEWS.deposit = async () => {
   const providers = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS);
   const TRC20_FALLBACK = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
   const ARB_FALLBACK = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
+  const BTC_FALLBACK = 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt';
   const trc20Address = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.admin_wallet_address)) || TRC20_FALLBACK).trim();
   const arbAddress = String((providerResp && (providerResp.admin_usdt_arb || providerResp.admin_usdt_evm || providerResp.admin_usdt_bsc || providerResp.admin_evm_address)) || ARB_FALLBACK).trim();
+  const btcAddress = String((providerResp && (providerResp.admin_btc_address || providerResp.admin_btc || providerResp.admin_btc_wallet)) || BTC_FALLBACK).trim();
   const solanaAddress = String((providerResp && providerResp.admin_usdt_solana) || '').trim();
-  const walletFor = (network) => (network === 'solana' && solanaAddress) ? solanaAddress : ((network === 'arb' && arbAddress) ? arbAddress : trc20Address);
+  const walletFor = (network) => (network === 'solana' && solanaAddress) ? solanaAddress : ((network === 'btc' && btcAddress) ? btcAddress : ((network === 'arb' && arbAddress) ? arbAddress : trc20Address));
   let hist = null;
   try { hist = await api('/api/deposits'); } catch (_) {}
   const recent = (hist && hist.deposits || []).slice(0, 5);
@@ -614,6 +616,7 @@ VIEWS.deposit = async () => {
   const saveSelected = () => { try { if (state.selectedId) localStorage.setItem('ap_selected_provider', state.selectedId); else localStorage.removeItem('ap_selected_provider'); } catch (_) {} };
   const saveCurrency = () => { try { localStorage.setItem('ap_currency_' + (d.user.id || 'u'), state.currency); } catch (_) {} };
   const tr = (k, vars) => tDep(state.lang, k, vars || {});
+  const guide = (key, data) => { try { if (window.APSupport && window.APSupport.milestone) window.APSupport.milestone(key, data || {}); } catch (_) {} };
   const methodLabel = (m) => {
     if (m === 'all') return tr('allMethods');
     if (m === 'bank') return tr('bankTransfer');
@@ -674,7 +677,7 @@ VIEWS.deposit = async () => {
     stopPoll();
     let slipData = '';
     let slipName = '';
-    const netDefault = state.network === 'arb' ? 'arb' : (state.network === 'solana' && solanaAddress ? 'solana' : 'trc20');
+    const netDefault = state.network === 'arb' ? 'arb' : (state.network === 'btc' ? 'btc' : (state.network === 'solana' && solanaAddress ? 'solana' : 'trc20'));
     host.innerHTML = `<div class="ap-dep mx-auto max-w-[680px] space-y-3">
       <button type="button" class="ap-ib-btn" data-slip-back>← ${esc(tr('backToProviders'))}</button>
       <div class="ap-dep-card">
@@ -685,6 +688,7 @@ VIEWS.deposit = async () => {
           <select class="ap-dep-select" id="ap-slip-network" data-slip-network>
             <option value="trc20" ${netDefault === 'trc20' ? 'selected' : ''}>${esc(tr('networkTrc20'))}</option>
             <option value="arb" ${netDefault === 'arb' ? 'selected' : ''}>${esc(tr('networkArb'))}</option>
+            <option value="btc" ${netDefault === 'btc' ? 'selected' : ''}>${esc(tr('networkBtc'))}</option>
             ${solanaAddress ? `<option value="solana" ${netDefault === 'solana' ? 'selected' : ''}>${esc(tr('networkSolana'))}</option>` : ''}
           </select>
         </div>
@@ -725,6 +729,7 @@ VIEWS.deposit = async () => {
         previewEl.innerHTML = `<img class="ap-slip-preview" src="${slipData}" alt="Payment slip preview" />`;
         submitBtn.disabled = false;
         paintStatus('', '');
+        guide('deposit:slip', { network, file: slipName });
       } catch (_) { paintStatus('err', 'Could not read that image. Please choose another picture.'); }
     };
     submitBtn.onclick = async () => {
@@ -738,6 +743,7 @@ VIEWS.deposit = async () => {
         const r = await api('/api/crypto-slip-deposits', { method: 'POST', body: JSON.stringify({ network, slip: slipData }) });
         const dep = (r && r.deposit) || {};
         const amt = Number(dep.amount || (r && r.amount) || 0);
+        guide('deposit:submit', { network, amount: amt });
         paintStatus('ok', tr('cryptoSlipPending', { amount: amt.toFixed(2) }));
         submitBtn.textContent = tr('cryptoSlipSubmit');
         submitBtn.disabled = true;
@@ -749,7 +755,7 @@ VIEWS.deposit = async () => {
             try {
               const st = await api('/api/crypto-slip-deposits/' + encodeURIComponent(dep.id));
               const d = (st && st.deposit) || {};
-              if (d.status === 'COMPLETED') {
+              if (d.status === 'APPROVED' || d.status === 'COMPLETED') {
                 stopPoll();
                 paintStatus('ok', tr('cryptoSlipApproved', { amount: Number(d.amount || amt).toFixed(2) }));
               } else if (d.status === 'REJECTED' || d.status === 'NEEDS_RESLIP') {
@@ -806,20 +812,21 @@ VIEWS.deposit = async () => {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div>
             <h2 style="font-size:13.5px;font-weight:700">AssetPulse Secure Wallet — USDT deposit address</h2>
-            <div class="ap-dep-note">Default: USDT TRC20 (Tron). Arbitrum One is the backup${solanaAddress ? '; Solana is optional' : ''}.</div>
+            <div class="ap-dep-note">Default: USDT TRC20 (Tron). Arbitrum One and Bitcoin are backup addresses${solanaAddress ? '; Solana is optional' : ''}.</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="ap-ib-btn ${state.network === 'trc20' ? 'ap-dep-purple' : ''}" data-net="trc20" style="${state.network === 'trc20' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">TRC20 (default)</button>
             <button type="button" class="ap-ib-btn ${state.network === 'arb' ? 'ap-dep-purple' : ''}" data-net="arb" style="${state.network === 'arb' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">Arbitrum (backup)</button>
+            <button type="button" class="ap-ib-btn ${state.network === 'btc' ? 'ap-dep-purple' : ''}" data-net="btc" style="${state.network === 'btc' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">Bitcoin (backup)</button>
             ${solanaAddress ? `<button type="button" class="ap-ib-btn ${state.network === 'solana' ? 'ap-dep-purple' : ''}" data-net="solana" style="${state.network === 'solana' ? 'background:#5b21b6;color:#fff;border-color:#5b21b6' : ''}">Solana (optional)</button>` : ''}
           </div>
         </div>
         <div class="ap-ib-addr" data-net-addr style="margin-top:10px">${esc(walletFor(state.network))}</div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap">
-          <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">${state.network === 'solana' ? 'USDT · Solana (SOL) — optional' : (state.network === 'arb' ? 'USDT · Arbitrum One (ARB) — backup' : 'USDT · TRC20 (Tron) — default')}</span>
+          <span class="ap-chip" style="background:#ede9fe;color:#5b21b6;font-weight:700">${state.network === 'solana' ? 'USDT · Solana (SOL) — optional' : (state.network === 'btc' ? 'Bitcoin (BTC) — backup' : (state.network === 'arb' ? 'USDT · Arbitrum One (ARB) — backup' : 'USDT · TRC20 (Tron) — default'))}</span>
           <button type="button" class="ap-ib-btn" data-net-copy>Copy address</button>
         </div>
-        <div class="ap-dep-warn" style="margin-top:8px">${state.network === 'solana' ? 'Send ONLY USDT on Solana (SOL), or funds will be lost.' : (state.network === 'arb' ? 'Arbitrum One is a backup network — use TRC20 (Tron) by default. Send ONLY USDT on Arbitrum One (ARB), or funds will be lost.' : 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.')}</div>
+        <div class="ap-dep-warn" style="margin-top:8px">${state.network === 'solana' ? 'Send ONLY USDT on Solana (SOL), or funds will be lost.' : (state.network === 'btc' ? 'Bitcoin is a backup network — use TRC20 (Tron) by default. Send ONLY Bitcoin (BTC) on the Bitcoin network, or funds will be lost.' : (state.network === 'arb' ? 'Arbitrum One is a backup network — use TRC20 (Tron) by default. Send ONLY USDT on Arbitrum One (ARB), or funds will be lost.' : 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.'))}</div>
       </div>
       <div class="ap-dep-card">
         <div data-dd-host></div>
@@ -842,6 +849,7 @@ VIEWS.deposit = async () => {
         network: state.network,
         walletTrc20: trc20Address,
         walletArb: arbAddress,
+        walletBtc: btcAddress,
         walletSolana: solanaAddress,
         lang: state.lang,
         onClose: () => {},
@@ -852,7 +860,7 @@ VIEWS.deposit = async () => {
       if (!detailHost) return;
       detailHost.innerHTML = detailHtml(p);
       const btn = detailHost.querySelector('[data-continue]');
-      if (btn && p) btn.onclick = () => openProvider(p);
+      if (btn && p) btn.onclick = () => { guide('deposit:continue', { provider: p.name }); openProvider(p); };
     };
     const ddHost = host.querySelector('[data-dd-host]');
     createProviderDropdown(ddHost, {
@@ -867,6 +875,7 @@ VIEWS.deposit = async () => {
         state.selectedId = id;
         saveSelected();
         paintDetail(p);
+        guide('deposit:provider', { provider: p && p.name ? p.name : id });
       },
     });
     const curHost = host.querySelector('[data-currency-dd]');
@@ -880,19 +889,21 @@ VIEWS.deposit = async () => {
         state.method = 'all';
         state.lang = detectDepositLang(state.country, true);
         saveCurrency();
+        guide('deposit:currency', { currency: code, country: state.country });
         renderHome();
       },
     });
     const slipBtn = host.querySelector('[data-crypto-slip]');
-    if (slipBtn) slipBtn.onclick = () => renderSlipUpload();
-    host.querySelectorAll('[data-net]').forEach((b) => { b.onclick = () => { state.network = b.dataset.net === 'solana' && solanaAddress ? 'solana' : (b.dataset.net === 'arb' ? 'arb' : 'trc20'); renderHome(); }; });
+    if (slipBtn) slipBtn.onclick = () => { guide('deposit:proceed', { action: 'crypto-slip' }); renderSlipUpload(); };
+    host.querySelectorAll('[data-net]').forEach((b) => { b.onclick = () => { state.network = b.dataset.net === 'solana' && solanaAddress ? 'solana' : (b.dataset.net === 'btc' ? 'btc' : (b.dataset.net === 'arb' ? 'arb' : 'trc20')); renderHome(); }; });
     const netCopy = host.querySelector('[data-net-copy]');
     if (netCopy) netCopy.onclick = async () => {
       const ok = await copyToClipboard(walletFor(state.network));
       toast(ok ? 'Address copied.' : 'Copy failed.', ok ? 'ok' : 'err');
+      if (ok) guide('deposit:copy', { network: state.network, address: walletFor(state.network) });
     };
     const ms = host.querySelector('[data-method-select]');
-    if (ms) ms.onchange = () => { state.method = ms.value; renderHome(); };
+    if (ms) ms.onchange = () => { state.method = ms.value; guide('deposit:method', { method: ms.value }); renderHome(); };
     if (selected) {
       const btn = detailHost.querySelector('[data-continue]');
       if (btn) btn.onclick = () => openProvider(selected);
@@ -912,8 +923,9 @@ VIEWS.deposit = async () => {
         <div style="margin-top:12px">
           <label class="ap-dep-label" for="ap-v-network">${esc(tr('networkLabel'))}</label>
           <select class="ap-dep-select" id="ap-v-network" data-v-network>
-            <option value="trc20" ${state.network !== 'arb' ? 'selected' : ''}>${esc(tr('networkTrc20'))}</option>
+            <option value="trc20" ${state.network === 'trc20' || state.network === 'solana' ? 'selected' : ''}>${esc(tr('networkTrc20'))}</option>
             <option value="arb" ${state.network === 'arb' ? 'selected' : ''}>${esc(tr('networkArb'))}</option>
+            <option value="btc" ${state.network === 'btc' ? 'selected' : ''}>${esc(tr('networkBtc'))}</option>
           </select>
         </div>
         <div style="margin-top:12px">
@@ -922,7 +934,7 @@ VIEWS.deposit = async () => {
         </div>
         <div style="margin-top:12px">
           <label class="ap-dep-label" for="ap-v-tx">${esc(tr('txHash'))}</label>
-          <input class="ap-dep-select" id="ap-v-tx" data-v-tx placeholder="${state.network === 'arb' ? '0x...' : '64-character TRON TX hash'}" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
+          <input class="ap-dep-select" id="ap-v-tx" data-v-tx placeholder="${state.network === 'arb' ? '0x...' : (state.network === 'btc' ? '64-character Bitcoin TXID' : '64-character TRON TX hash')}" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
         </div>
         <button type="button" class="ap-dep-purple" style="margin-top:14px" data-v-submit>${esc(tr('submitVerification'))}</button>
         <div data-v-status style="margin-top:12px"></div>
@@ -944,7 +956,7 @@ VIEWS.deposit = async () => {
     if (usedProvider && usedProvider.id === 'other') dd.setValue('other');
     const netSel = host.querySelector('[data-v-network]');
     const txInput = host.querySelector('[data-v-tx]');
-    if (netSel && txInput) netSel.onchange = () => { txInput.placeholder = netSel.value === 'arb' ? '0x...' : '64-character TRON TX hash'; };
+    if (netSel && txInput) netSel.onchange = () => { txInput.placeholder = netSel.value === 'arb' ? '0x...' : (netSel.value === 'btc' ? '64-character Bitcoin TXID' : '64-character TRON TX hash'); };
 
     const statusBox = host.querySelector('[data-v-status]');
     const paintStatus = (kind, title, message, extraHtml = '') => {
@@ -977,7 +989,7 @@ VIEWS.deposit = async () => {
     const txLinkHtml = (txHash) => {
       if (!txHash) return '';
       const net = (host.querySelector('[data-v-network]') && host.querySelector('[data-v-network]').value) || 'trc20';
-      const url = net === 'arb' ? `https://arbiscan.io/tx/${encodeURIComponent(txHash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(txHash.replace(/^0x/i, ''))}`;
+      const url = net === 'btc' ? `https://mempool.space/tx/${encodeURIComponent(txHash)}` : (net === 'arb' ? `https://arbiscan.io/tx/${encodeURIComponent(txHash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(txHash.replace(/^0x/i, ''))}`);
       return `<div style="margin-top:6px"><a href="${url}" target="_blank" rel="noopener" style="text-decoration:underline;word-break:break-all">${esc(txHash)} ↗</a></div>`;
     };
 
@@ -988,10 +1000,12 @@ VIEWS.deposit = async () => {
       const amount = Number(amountEl.value);
       const txHash = String(txEl.value || '').trim();
       const netEl = host.querySelector('[data-v-network]');
-      const network = netEl && netEl.value === 'arb' ? 'arb' : 'trc20';
+      const network = netEl && netEl.value === 'btc' ? 'btc' : (netEl && netEl.value === 'arb' ? 'arb' : 'trc20');
       if (!(amount > 0)) return toast(tr('amountSent') + ' > 0', 'err');
       if (network === 'trc20') {
         if (!/^[0-9a-fA-F]{64}$/.test(txHash.replace(/^0x/i, ''))) return toast('Invalid TRON transaction hash (64 hex characters).', 'err');
+      } else if (network === 'btc') {
+        if (!/^[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Bitcoin transaction ID (64 hex characters).', 'err');
       } else if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Arbitrum transaction hash (0x + 64 hex).', 'err');
       const provObj = providers.find((p) => p.id === selectedId);
       const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : selectedId);
@@ -2462,7 +2476,7 @@ ADMIN_TABS.providers = async (panel) => {
   panel.innerHTML = `<div class="space-y-3">
     <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">Admin USDT Wallet Addresses</h2>
-      <p class="mt-1 text-[11px] text-muted">Admin USDT Wallet Address — TRC20 (T...) is the primary "AssetPulse Secure Wallet" shown in the deposit flow and verified via Tronscan. Arbitrum One (0x...) is the backup network (verified on Arbiscan). Solana is optional. Never send funds to any other address.</p>
+      <p class="mt-1 text-[11px] text-muted">Admin USDT Wallet Address — TRC20 (T...) is the primary "AssetPulse Secure Wallet" shown in the deposit flow and verified via Tronscan. Arbitrum One (0x...) and Bitcoin (bc1...) are the backup networks. Solana is optional. Never send funds to any other address.</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
         <div>
           <label class="field-label">Admin USDT Wallet Address — TRC20 (T...) — Primary (default)</label>
@@ -2471,6 +2485,10 @@ ADMIN_TABS.providers = async (panel) => {
         <div>
           <label class="field-label">Admin USDT Wallet Address — Arbitrum One (0x...) — Backup</label>
           <input class="field font-mono text-[11.5px]" data-w-arb value="${escAttr(settings.admin_usdt_arb || settings.admin_usdt_evm || settings.admin_usdt_bsc || '0xC52848f92e2a778E3099908F3e9c01c2106375E0')}" placeholder="0x..." />
+        </div>
+        <div>
+          <label class="field-label">Admin Bitcoin Wallet Address — BTC — Backup</label>
+          <input class="field font-mono text-[11.5px]" data-w-btc value="${escAttr(settings.admin_btc_address || settings.admin_btc || 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt')}" placeholder="bc1..." />
         </div>
         <div>
           <label class="field-label">Admin USDT Wallet Address — Solana (optional)</label>
@@ -2516,14 +2534,14 @@ ADMIN_TABS.providers = async (panel) => {
         <tbody>${deposits.map((d) => `<tr>
           <td><b>${esc(d.provider)}</b><div class="text-[10px] text-muted">${esc(dateShort(d.created_at))}</div></td>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')}</div></td>
-          <td class="text-[11px]">${esc(d.method || ((['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase())) ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))}</td>
-          <td class="numeric">${Number(d.amount || 0).toFixed(2)} USDT</td>
-          <td><a class="font-mono text-[10.5px]" href="${['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://arbiscan.io/tx/' + escAttr(d.tx_hash) : 'https://tronscan.org/#/transaction/' + escAttr(String(d.tx_hash || '').replace(/^0x/i, ''))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
-          <td><span class="${d.status === 'COMPLETED' ? 'badge-live' : d.status === 'FAILED' || d.status === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${d.credited ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
+          <td class="text-[11px]">${esc(d.method || (['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))) }</td>
+          <td class="numeric">${Number(d.amount || 0).toFixed(String(d.network || '').toUpperCase() === 'BTC' ? 6 : 2)} ${['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'BTC' : 'USDT'}</td>
+          <td><a class="font-mono text-[10.5px]" href="${['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://mempool.space/tx/' + escAttr(d.tx_hash) : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://arbiscan.io/tx/' + escAttr(d.tx_hash) : 'https://tronscan.org/#/transaction/' + escAttr(String(d.tx_hash || '').replace(/^0x/i, '')))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : d.status === 'FAILED' || d.status === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${d.credited ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            <button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${escAttr(d.id)}">Verify on Arbiscan</button>
+            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${escAttr(d.id)}">Verify on Arbiscan</button>
             <button type="button" class="btn btn-ghost btn-sm" data-md-approve="${escAttr(d.id)}">Approve</button>
-            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${escAttr(d.id)}">Reject</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${escAttr(d.id)}">Reject</button>`}
           </div></td>
         </tr>`).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}</tbody>
       </table></div>
@@ -2541,14 +2559,14 @@ ADMIN_TABS.providers = async (panel) => {
         <thead><tr><th>User</th><th>Network</th><th>Scanned Amount</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>${slipDeposits.map((d) => `<tr>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')} · ${esc(dateShort(d.created_at))}</div></td>
-          <td class="text-[11px]">${esc(String(d.network || 'TRC20').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)')}</td>
-          <td class="numeric">${Number(d.amount || 0) > 0 ? Number(d.amount).toFixed(2) + ' USDT' : '—'}<div class="text-[10px] text-muted">${esc(d.scan_status || '')}</div></td>
+          <td class="text-[11px]">${esc(['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (String(d.network || 'TRC20').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))}</td>
+          <td class="numeric">${Number(d.amount || 0) > 0 ? Number(d.amount).toFixed(String(d.network || '').toUpperCase() === 'BTC' ? 6 : 2) + (['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? ' BTC' : ' USDT') : '—'}<div class="text-[10px] text-muted">${esc(d.scan_status || '')}</div></td>
           <td><button type="button" class="btn btn-ghost btn-sm" data-slip-view="${escAttr(d.id)}">View slip</button></td>
-          <td><span class="${d.status === 'COMPLETED' ? 'badge-live' : d.status === 'REJECTED' || d.status === 'NEEDS_RESLIP' ? 'badge-warn' : 'badge-on'}">${esc(d.status)}</span>${d.credited ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : d.status === 'REJECTED' || d.status === 'NEEDS_RESLIP' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${d.credited ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            <button type="button" class="btn btn-ghost btn-sm" data-slip-rescan="${escAttr(d.id)}">Rescan</button>
+            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-slip-rescan="${escAttr(d.id)}">Rescan</button>
             <button type="button" class="btn btn-ghost btn-sm" data-slip-approve="${escAttr(d.id)}">Approve &amp; credit</button>
-            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-slip-reject="${escAttr(d.id)}">Reject</button>
+            <button type="button" class="btn btn-ghost btn-sm text-red-600" data-slip-reject="${escAttr(d.id)}">Reject</button>`}
           </div></td>
         </tr>`).join('') || '<tr><td colspan="6" class="py-4 text-center text-[12px] text-muted">No crypto deposit slips yet.</td></tr>'}</tbody>
       </table></div>
@@ -2566,6 +2584,7 @@ ADMIN_TABS.providers = async (panel) => {
         admin_usdt_arb: arbVal,
         admin_usdt_evm: arbVal,
         admin_usdt_bsc: arbVal,
+        admin_btc_address: panel.querySelector('[data-w-btc]').value.trim(),
         admin_usdt_solana: panel.querySelector('[data-w-sol]').value.trim(),
       }) });
       toast(r.message || 'Wallet settings saved.');
