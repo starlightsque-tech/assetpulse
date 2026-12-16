@@ -30806,7 +30806,6 @@ function u_bool(v) {
 __name(u_bool, "u_bool");
 var PAGES = {
   "/": "index.html",
-  "/signup": "login.html",
   "/pix-deposit": "pix-deposit.html",
   "/buy-crypto": "buy-crypto.html",
   "/admin/pix": "admin-pix.html",

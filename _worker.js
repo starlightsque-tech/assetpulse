@@ -1087,13 +1087,30 @@ export default {
         return new Response(page.body, { status: 200, headers: h });
       }
     }
-    /* The removed embedded-wallet console has no route any more. */
+    /* /signup is the CREATE ACCOUNT page, never the sign-in page.
+       Ask the asset layer for the clean path: requesting /signup.html makes
+       Pages answer 308 → /signup, and requesting /login.html made it answer
+       308 → /login, which is how every "Sign up" button used to land on the
+       sign-in form. The clean path resolves signup.html with 200 and keeps the
+       ?ref= referral code intact. */
     if (url.pathname === '/signup') {
-      const page = await env.ASSETS.fetch(new Request(new URL('/login.html', url.origin).toString(), request));
-      const h = new Headers(page.headers);
+      const page = await env.ASSETS.fetch(new Request(new URL('/signup', url.origin).toString(), {
+        method: 'GET',
+        headers: { accept: 'text/html' },
+      }));
+      if (page.status === 200) {
+        const h = new Headers(page.headers);
+        h.set('content-type', 'text/html; charset=utf-8');
+        h.set('cache-control', 'no-store');
+        return new Response(page.body, { status: 200, headers: h });
+      }
+      /* Fallback: serve the signup document directly. */
+      const direct = await env.ASSETS.fetch(new Request(new URL('/signup.html', url.origin).toString(), request));
+      const h = new Headers(direct.headers);
       h.set('content-type', 'text/html; charset=utf-8');
       h.set('cache-control', 'no-store');
-      return new Response(page.body, { status: page.status, headers: h });
+      h.delete('location');
+      return new Response(direct.body, { status: 200, headers: h });
     }
     /* /team/<slug> is a client-rendered profile, but Pages has no file with that
        extensionless name and would answer it as an octet-stream download. Serve

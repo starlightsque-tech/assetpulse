@@ -6,12 +6,12 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-0224` |
-| Published at | `2026-12-16 02:25 UTC` |
+| Version | `2026.12.16-1110` |
+| Published at | `2026-12-16 10:10 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `3ffc0eb8` → https://3ffc0eb8.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`) |
+| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `aee1eee5cef43b1c4fa03bb301d1fe1f3591199e` — Swapper-only `/buy-crypto` (embedded widget + Pix), tier-coloured fund page, fail-safe Telegram posts |
+| Build commit | `main` after the `/signup` fix (create-account page restored; `/signup` no longer 308s to `/login`) |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
@@ -21,6 +21,20 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-1110
+
+- **Fixed `/signup` → sign-in redirect.** `_worker.js` asked Pages for
+  `/login.html` and passed its `308 → /login` straight through, so every
+  "Sign up" / "Create account" button landed on the sign-in page. It now serves
+  the clean `/signup` asset (200, `no-store`) and keeps `?ref=` intact.
+- **Restored `signup.html`** as the create-account page (`data-page="signup"`):
+  full name, username, phone, email, country, password, email/Telegram
+  verification choice, terms checkbox, hidden `ref` field and a "Sign in" link
+  back to `/login`. It had been overwritten with a copy of `login.html`.
+- `/login` still renders the sign-in form; the two pages cross-link both ways.
+- Worker `PAGES` map no longer lists `/signup` twice.
+- Cache bump: `app.js` v68 across all HTML, `sw.js` build `2026.12.16-1110`.
 
 ## What changed in 2026.12.15-0313
 
