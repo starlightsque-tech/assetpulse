@@ -10,8 +10,8 @@ import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=10';
-import { openInternalBrowserTab } from './internal-browser.js?v=10';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openFundWebview, hasNativeEmbeddedWebView } from './deposit-ui.js?v=11';
+import { openInternalBrowserTab, buildProviderUrl } from './internal-browser.js?v=11';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -869,6 +869,8 @@ VIEWS.deposit = async () => {
 
   const renderHome = () => {
     stopPoll();
+    window.__apFundWebviewOpen = false;
+    try { document.documentElement.classList.remove('ap-ib-open'); } catch (_) {}
     const filtered = filterProviders(providers, { country: state.country, method: state.method });
     if (state.selectedId && !filtered.some((p) => p.id === state.selectedId)) {
       state.selectedId = '';
@@ -920,6 +922,20 @@ VIEWS.deposit = async () => {
         ${filtered.length === 0 ? `<div class="ap-dep-note" data-empty-filter style="margin-top:10px">${esc(tr('noProvider'))}</div>` : ''}
         <div data-detail-host style="margin-top:12px">${detailHtml(selected)}</div>
       </div>
+      <section id="fund-webview-panel" class="ap-webview-panel" hidden>
+        <header class="ap-webview-header">
+          <div>
+            <h4 id="fund-webview-title">Exchange</h4>
+            <div class="ap-address-bar">
+              <span>Your Deposit Address:</span>
+              <code id="fund-webview-address"></code>
+              <button type="button" id="copy-webview-address">Copy</button>
+            </div>
+          </div>
+          <button type="button" id="close-fund-webview" aria-label="Close">✕ Close</button>
+        </header>
+        <div id="fund-webview-body" class="ap-webview-body"></div>
+      </section>
       <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>
       <div class="ap-dep-disclaimer">${esc(tr('disclaimer'))}</div>
       ${recentHtml()}
@@ -929,17 +945,33 @@ VIEWS.deposit = async () => {
     const openProvider = (p) => {
       if (!p) return;
       saveSelected();
-      openInternalBrowserTab({
-        provider: p,
-        walletAddress: walletFor(state.network),
-        network: state.network,
-        walletTrc20: trc20Address,
-        walletArb: arbAddress,
-        walletBtc: btcAddress,
-        walletSolana: solanaAddress,
-        lang: state.lang,
-        onClose: () => {},
-        onSent: (used) => { state.selectedId = used && used.id ? used.id : state.selectedId; saveSelected(); renderVerify(used || p); },
+      const wallet = walletFor(state.network);
+      const onSent = (used) => { state.selectedId = used && used.id ? used.id : state.selectedId; saveSelected(); renderVerify(used || p); };
+      /* Android wrapper with the embedded-WebView bridge: native overlay docked
+         below the AssetPulse top bar. */
+      const bridge = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
+      if (bridge && typeof bridge.openEmbeddedWebView === 'function') {
+        openFundWebview({
+          provider: p, url: buildProviderUrl(p, wallet), address: wallet, network: state.network, lang: state.lang,
+          onClose: () => {}, onSent,
+        });
+        return;
+      }
+      /* Older wrapper builds only expose openInternalBrowser — keep them working. */
+      if (bridge && typeof bridge.openInternalBrowser === 'function') {
+        openInternalBrowserTab({
+          provider: p, walletAddress: wallet, network: state.network,
+          walletTrc20: trc20Address, walletArb: arbAddress, walletBtc: btcAddress, walletSolana: solanaAddress,
+          lang: state.lang, onClose: () => {}, onSent,
+        });
+        return;
+      }
+      /* Web / PWA: embedded WebView drawer inside the Fund Account tab, with the
+         deposit address pinned at the top. Iframe-blocking providers (Bybit,
+         Bitget, blocks_iframe) render the launch & transfer card in the body. */
+      openFundWebview({
+        provider: p, url: buildProviderUrl(p, wallet), address: wallet, network: state.network, lang: state.lang,
+        onClose: () => {}, onSent,
       });
     };
     const paintDetail = (p) => {

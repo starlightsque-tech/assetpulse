@@ -469,6 +469,105 @@ export function injectDepositStyles() {
   .ap-slip-status { border-radius:12px; padding:11px 12px; font-size:12px; line-height:1.55; margin-top:12px; border:1px solid #fde68a; background:#fffbeb; color:#92400e; }
   .ap-slip-status.ok { border-color:#a7f3d0; background:#ecfdf5; color:#065f46; }
   .ap-slip-status.err { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
+  /* Fund Account embedded WebView drawer */
+  .ap-webview-panel {
+    display: flex;
+    flex-direction: column;
+    height: 78vh;
+    border: 1px solid var(--border-color, #2a2f3a);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--surface-1, #11151c);
+    margin-top: 12px;
+    font-family: Inter, system-ui, sans-serif;
+  }
+  .ap-webview-panel[hidden] { display: none !important; }
+  .ap-webview-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--surface-2, #181e28);
+    border-bottom: 1px solid var(--border-color, #2a2f3a);
+    color: #e5e7eb;
+    flex-wrap: wrap;
+  }
+  .ap-webview-header h4 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 800;
+    color: #fff;
+    font-family: Poppins, Inter, sans-serif;
+  }
+  .ap-webview-header .ap-address-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 10.5px;
+    color: #9ca3af;
+  }
+  .ap-webview-header .ap-address-bar code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: #e5e7eb;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.14);
+    border-radius: 6px;
+    padding: 2px 6px;
+    word-break: break-all;
+  }
+  .ap-webview-header .ap-address-bar button,
+  #close-fund-webview {
+    border: 1px solid rgba(255,255,255,.18);
+    background: rgba(255,255,255,.08);
+    color: #fff;
+    border-radius: 8px;
+    padding: 5px 9px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ap-webview-header .ap-address-bar button:hover,
+  #close-fund-webview:hover { border-color: #a78bfa; color: #c4b5fd; }
+  .ap-webview-body {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+    background: #fff;
+    overflow: auto;
+  }
+  .ap-fund-iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+    background: #fff;
+  }
+  .ap-webview-launch {
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 22px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    color: #111418;
+  }
+  .ap-webview-launch h3 { margin: 0; font-size: 18px; font-weight: 800; }
+  .ap-webview-launch p { margin: 0; font-size: 12px; line-height: 1.55; color: #5f6b7a; }
+  .ap-webview-launch .ap-wv-card { border: 1px solid #e6e8ec; border-radius: 14px; padding: 14px; background: #faf8ff; }
+  .ap-webview-launch .ap-wv-card.addr { background: #fff; }
+  .ap-webview-launch .ap-wv-card.done { background: #f0fdf4; border-color: #c9ecd9; }
+  .ap-webview-launch .ap-wv-step { font-size: 11px; font-weight: 700; margin-bottom: 8px; color: #5b21b6; }
+  .ap-webview-launch .ap-wv-card.addr .ap-wv-step { color: #111418; }
+  .ap-webview-launch .ap-wv-card.done .ap-wv-step { color: #166534; }
+  .ap-webview-launch .ap-wv-addr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; background: #f8fafc; border: 1px solid #e6e8ec; border-radius: 10px; padding: 10px; color: #111418; }
+  .ap-webview-launch .ap-wv-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .ap-webview-launch .ap-wv-btn { flex: 1; border: 1px solid #c9b8f7; color: #5b21b6; background: #faf8ff; border-radius: 10px; padding: 9px 10px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+  .ap-webview-launch .ap-wv-btn:hover { border-color: #7c3aed; }
+  .ap-webview-launch .ap-wv-note { font-size: 11px; color: #b45309; margin-top: 8px; }
   html.ap-ib-open .apc-launcher, html.ap-ib-open .apc-panel, html.ap-ib-open #zsiq_float,
   html.ap-hide-floating-support .apc-launcher, html.ap-hide-floating-support .apc-panel, html.ap-hide-floating-support #zsiq_float { display:none!important; }
   `;
@@ -633,4 +732,149 @@ export async function copyToClipboard(text) {
     ta.remove();
     return ok;
   } catch (_) { return false; }
+}
+
+
+/* ==========================================================================
+   Fund Account embedded WebView drawer
+   --------------------------------------------------------------------------
+   Renders the panel inside the Fund Account tab so the deposit address stays
+   pinned at the top while the user interacts with the exchange below. When
+   the app runs inside the /android wrapper, the native overlay WebView
+   (window.AssetPulseAndroid.openEmbeddedWebView) is used instead.
+   ========================================================================== */
+export function hasNativeEmbeddedWebView() {
+  try {
+    const b = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
+    return !!(b && typeof b.openEmbeddedWebView === 'function');
+  } catch (_) { return false; }
+}
+
+export function openFundWebview(opts = {}) {
+  injectDepositStyles();
+  const provider = opts.provider || {};
+  const lang = opts.lang || 'en';
+  const t = (k, vars) => tDep(lang, k, vars || {});
+  const providerName = provider.name || provider.id || 'Exchange';
+  const address = String(opts.address || '').trim();
+  const network = opts.network || 'trc20';
+  const networkLabel = network === 'btc' ? t('networkBtc') : (network === 'arb' ? t('networkArb') : (network === 'solana' ? t('networkSolana') : t('networkTrc20')));
+  const launchUrl = String(provider.launch_url || provider.launchUrl || provider.website || provider.url || opts.url || '').trim();
+  const launchLabel = String(provider.launch_label || provider.launchLabel || '').trim() || t('openProviderWindow', { provider: providerName });
+  const blocks = (() => {
+    const raw = provider.blocks_iframe !== undefined ? provider.blocks_iframe : provider.blocksIframe;
+    if (raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on') return true;
+    const id = String(provider.id || '').toLowerCase();
+    return id === 'bybit' || id === 'bitget';
+  })();
+
+  const panel = document.getElementById('fund-webview-panel');
+  const body = document.getElementById('fund-webview-body');
+  const titleEl = document.getElementById('fund-webview-title');
+  const addrEl = document.getElementById('fund-webview-address');
+  const copyBtn = document.getElementById('copy-webview-address');
+  const closeBtn = document.getElementById('close-fund-webview');
+  if (!panel || !body) {
+    if (launchUrl) { try { window.open(launchUrl, '_blank', 'noopener,width=520,height=780'); } catch (_) {} }
+    return null;
+  }
+
+  const hidePanel = () => {
+    panel.hidden = true;
+    panel.style.display = 'none';
+    body.innerHTML = '';
+    try { document.documentElement.classList.remove('ap-ib-open'); } catch (_) {}
+    window.__apFundWebviewOpen = false;
+    try { document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: false } })); } catch (_) {}
+  };
+  const cleanup = () => { hidePanel(); if (typeof opts.onClose === 'function') opts.onClose('back'); };
+  const finish = () => { hidePanel(); if (typeof opts.onSent === 'function') opts.onSent(provider); };
+
+  if (titleEl) titleEl.textContent = providerName;
+  if (addrEl) addrEl.textContent = address || '—';
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      if (!address) return;
+      const ok = await copyToClipboard(address);
+      if (window.APToast) { try { window.APToast(ok ? t('copied') : t('copyFailed'), ok ? 'ok' : 'err'); } catch (_) {} }
+      copyBtn.textContent = ok ? '✓ ' + t('copied') : 'Copy';
+      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1800);
+    };
+  }
+  if (closeBtn) closeBtn.onclick = () => {
+    if (hasNativeEmbeddedWebView()) {
+      try { window.AssetPulseAndroid.closeEmbeddedWebView(); } catch (_) {}
+    }
+    cleanup();
+  };
+
+  panel.hidden = false;
+  panel.style.display = 'flex';
+  try { panel.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (_) {}
+  try { document.documentElement.classList.add('ap-ib-open'); } catch (_) {}
+  window.__apFundWebviewOpen = true;
+  try { document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: true } })); } catch (_) {}
+
+  /* Android wrapper: native overlay WebView docked below the AssetPulse top bar */
+  if (hasNativeEmbeddedWebView()) {
+    body.innerHTML = `<div class="ap-webview-launch"><h3>${escapeHtml(providerName)}</h3><p>${escapeHtml(t('launchCardBody'))}</p><div class="ap-wv-card addr"><div class="ap-wv-step">${escapeHtml(t('walletAddressLabel'))} · ${escapeHtml(networkLabel)}</div><div class="ap-wv-addr">${escapeHtml(address)}</div></div></div>`;
+    window.__apFundWebviewClosed = (result) => {
+      window.__apFundWebviewClosed = null;
+      if (result === 'sent') finish(); else cleanup();
+    };
+    try {
+      window.AssetPulseAndroid.openEmbeddedWebView(launchUrl || opts.url || '', providerName);
+    } catch (_) {}
+    return { panel, close: cleanup, finish };
+  }
+
+  if (blocks) {
+    body.innerHTML = `<div class="ap-webview-launch">
+      <div style="text-align:center">
+        <div style="display:inline-flex;align-items:center;justify-content:center;width:54px;height:54px;border-radius:16px;background:#f3e8ff;color:#5b21b6;font-size:22px;font-weight:800">${escapeHtml(providerName.slice(0, 2).toUpperCase())}</div>
+        <h3 style="margin-top:10px">${escapeHtml(t('launchCardTitle', { provider: providerName }))}</h3>
+        <p style="margin-top:4px">${escapeHtml(t('launchCardBody'))}</p>
+      </div>
+      <div class="ap-wv-card">
+        <div class="ap-wv-step">${escapeHtml(t('launchStepOne'))}</div>
+        <button type="button" class="ap-dep-purple" data-wv-launch>${escapeHtml(launchLabel)} ↗</button>
+        <div class="ap-wv-note" data-wv-note style="display:none"></div>
+      </div>
+      <div class="ap-wv-card addr">
+        <div class="ap-wv-step">${escapeHtml(t('launchStepTwo'))}</div>
+        <p style="margin-bottom:8px">${escapeHtml(t('copyAdminAddressFirst', { provider: providerName }))}</p>
+        <div style="font-size:10px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;color:#5f6b7a;margin-bottom:4px">${escapeHtml(t('walletAddressLabel'))} · ${escapeHtml(networkLabel)}</div>
+        <div class="ap-wv-addr" data-wv-addr>${escapeHtml(address)}</div>
+        <div class="ap-wv-row">
+          <button type="button" class="ap-wv-btn" data-wv-copy>${escapeHtml(t('copyAddress'))}</button>
+        </div>
+      </div>
+      <div class="ap-wv-card done">
+        <div class="ap-wv-step">${escapeHtml(t('launchStepThree'))}</div>
+        <button type="button" class="ap-dep-purple" data-wv-done style="background:#16a34a">${escapeHtml(t('doneUploadSlip'))}</button>
+      </div>
+      <div class="ap-dep-warn">${escapeHtml(t('adminWarning'))}</div>
+    </div>`;
+    const launchBtn = body.querySelector('[data-wv-launch]');
+    const note = body.querySelector('[data-wv-note]');
+    if (launchBtn) launchBtn.onclick = () => {
+      let win = null;
+      try { win = window.open(launchUrl, 'ap_companion_' + String(provider.id || 'provider'), 'width=520,height=780,menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes'); } catch (_) { win = null; }
+      if (win) { try { win.focus(); } catch (_) {} if (note) note.style.display = 'none'; }
+      else if (note) { note.textContent = t('companionBlocked'); note.style.display = 'block'; }
+    };
+    const copy = body.querySelector('[data-wv-copy]');
+    if (copy) copy.onclick = async () => {
+      const ok = await copyToClipboard(address);
+      if (window.APToast) { try { window.APToast(ok ? t('copied') : t('copyFailed'), ok ? 'ok' : 'err'); } catch (_) {} }
+      copy.textContent = ok ? '✓ ' + t('copied') : t('copyAddress');
+    };
+    const done = body.querySelector('[data-wv-done]');
+    if (done) done.onclick = finish;
+    return { panel, close: cleanup, finish };
+  }
+
+  const src = opts.url || launchUrl;
+  body.innerHTML = `<iframe class="ap-fund-iframe" src="${escapeHtml(src)}" title="${escapeHtml(providerName)} checkout" allow="payment; clipboard-write; camera; microphone" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-top-navigation-by-user-activation"></iframe>`;
+  return { panel, close: cleanup, finish };
 }

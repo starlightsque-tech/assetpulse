@@ -64,8 +64,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612038;
-    private static final String VERSION_NAME = "1.2.4";
+    private static final int VERSION_CODE = 202612039;
+    private static final String VERSION_NAME = "1.2.5";
 
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 
@@ -74,6 +74,8 @@ public class MainActivity extends Activity {
     private FrameLayout rootView;
     private FrameLayout internalOverlay;
     private WebView internalWeb;
+    private WebView embeddedWeb;
+    private String embeddedTitle = "";
     private String internalProviderName = "";
     private String internalAddress = "";
     private String internalNetwork = "";
@@ -104,6 +106,19 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         root.addView(splash, sp);
+
+        /* Embedded WebView drawer: docked below the AssetPulse top bar (64dp)
+           so the deposit address stays pinned above the exchange. Hidden until
+           the page calls AssetPulseAndroid.openEmbeddedWebView(url, title). */
+        embeddedWeb = new WebView(this);
+        embeddedWeb.setVisibility(View.GONE);
+        embeddedWeb.setBackgroundColor(Color.WHITE);
+        FrameLayout.LayoutParams ep = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        ep.topMargin = dp(64);
+        root.addView(embeddedWeb, ep);
+        configureEmbeddedWebView(embeddedWeb);
+
         setContentView(root);
 
         WebSettings s = web.getSettings();
@@ -204,6 +219,30 @@ public class MainActivity extends Activity {
 
     public class InternalBrowserBridge {
         @JavascriptInterface
+        public void openEmbeddedWebView(final String url, final String title) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    if (embeddedWeb == null) return;
+                    embeddedTitle = title == null ? "" : title;
+                    try { embeddedWeb.stopLoading(); } catch (Exception ignored) {}
+                    embeddedWeb.loadUrl(url == null || url.isEmpty() ? "about:blank" : url);
+                    embeddedWeb.setVisibility(View.VISIBLE);
+                    embeddedWeb.bringToFront();
+                    hideSplash();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void closeEmbeddedWebView() {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    closeEmbeddedWebViewNative("back");
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void openInternalBrowser(final String url, final String providerName, final String providerId,
                                         final String trc20Wallet, final String bscWallet,
                                         final String solanaWallet, final String network) {
@@ -213,6 +252,65 @@ public class MainActivity extends Activity {
                 }
             });
         }
+    }
+
+    private void configureEmbeddedWebView(final WebView ew) {
+        WebSettings es = ew.getSettings();
+        es.setJavaScriptEnabled(true);
+        es.setDomStorageEnabled(true);
+        es.setDatabaseEnabled(true);
+        es.setSupportMultipleWindows(true);
+        es.setJavaScriptCanOpenWindowsAutomatically(true);
+        es.setLoadWithOverviewMode(true);
+        es.setUseWideViewPort(true);
+        es.setSupportZoom(true);
+        es.setBuiltInZoomControls(true);
+        es.setDisplayZoomControls(false);
+        es.setMediaPlaybackRequiresUserGesture(false);
+        es.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        es.setUserAgentString(es.getUserAgentString() + " AssetpulseApp/" + VERSION_NAME + " (" + VERSION_CODE + ")");
+        if (Build.VERSION.SDK_INT >= 21) {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(ew, true);
+        }
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().flush();
+        /* Keep every navigation inside the embedded WebView instead of Chrome. */
+        ew.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                return handleEmbeddedUrl(req.getUrl());
+            }
+            @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleEmbeddedUrl(Uri.parse(url));
+            }
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+            }
+        });
+        ew.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb,
+                                             FileChooserParams params) {
+                return openFileChooser(cb);
+            }
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                handlePermissionRequest(request);
+            }
+        });
+    }
+
+    private boolean handleEmbeddedUrl(Uri u) {
+        if (u == null) return false;
+        String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+        if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about")) {
+            return false;
+        }
+        try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+        return true;
     }
 
     private void showInternalBrowser(String url, String providerName, String providerId,
@@ -453,6 +551,18 @@ public class MainActivity extends Activity {
                     public void onCancel(DialogInterface d) { }
                 })
                 .show();
+    }
+
+    private void closeEmbeddedWebViewNative(String result) {
+        if (embeddedWeb != null) {
+            try { embeddedWeb.stopLoading(); } catch (Exception ignored) {}
+            try { embeddedWeb.loadUrl("about:blank"); } catch (Exception ignored) {}
+            try { embeddedWeb.setVisibility(View.GONE); } catch (Exception ignored) {}
+        }
+        if (web != null) {
+            final String r = (result == null ? "back" : result).replace("'", "");
+            web.evaluateJavascript("window.__apFundWebviewClosed && window.__apFundWebviewClosed('" + r + "')", null);
+        }
     }
 
     private void closeInternalBrowser(String result) {
@@ -719,6 +829,11 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (embeddedWeb != null && embeddedWeb.getVisibility() == View.VISIBLE) {
+                if (embeddedWeb.canGoBack()) embeddedWeb.goBack();
+                else closeEmbeddedWebViewNative("back");
+                return true;
+            }
             if (internalOverlay != null) { confirmCloseInternal(); return true; }
             if (web != null && web.canGoBack()) {
                 web.goBack();
@@ -738,6 +853,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         try { if (downloadReceiver != null) unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
         if (internalWeb != null) { try { internalWeb.destroy(); } catch (Exception ignored) {} internalWeb = null; }
+        if (embeddedWeb != null) { try { embeddedWeb.destroy(); } catch (Exception ignored) {} embeddedWeb = null; }
         if (web != null) {
             web.setVisibility(View.GONE);
             web.destroy();
