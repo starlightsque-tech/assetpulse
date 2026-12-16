@@ -24000,6 +24000,7 @@ async function apEnsureManualSchema(env) {
      )`
   ).run();
   try { await env.DB.prepare("ALTER TABLE manual_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'").run(); } catch (_) {}
+  try { await env.DB.prepare("ALTER TABLE crypto_slip_deposits ADD COLUMN ocr_text TEXT").run(); } catch (_) {}
   await env.DB.prepare('CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)').run().catch(() => {});
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)').run().catch(() => {});
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'").run().catch(() => {});
@@ -24399,25 +24400,49 @@ function apSlipAmountFromText(text) {
   if (!raw.trim()) return null;
   const lines = raw.split('\n').map((x) => x.trim()).filter(Boolean);
   const cleanNum = (v) => Number(String(v || '').replace(/,/g, '').replace(/[^0-9.]/g, ''));
-  const badLine = /\b(fee|fees|gas|network fee|balance|available|limit|rate|price|total fee)\b/i;
-  const goodLine = /\b(amount|sent|send|paid|pay|transferred|transfer|deposit|deposited|received|value)\b/i;
+  const badLine = /\b(fee|fees|gas|network fee|balance|available|limit|rate|price|total fee|wallet balance)\b/i;
+  const strongLine = /\b(amount sent|sent amount|you sent|amount paid|paid amount|amount transferred|transferred amount|deposit amount|amount deposited|total amount|total paid|total sent|amount)\b/i;
+  const goodLine = /\b(amount|sent|send|paid|pay|transferred|transfer|deposit|deposited|received|value|total)\b/i;
   const found = [];
-  for (const line of lines) {
-    if (badLine.test(line) || !goodLine.test(line)) continue;
-    const m = line.match(/(\d[\d,]*(?:\.\d+)?)/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const prev = i > 0 ? lines[i - 1] : '';
+    if (badLine.test(line)) continue;
+    const contextual = strongLine.test(line) || (strongLine.test(prev) && !badLine.test(prev));
+    if (!goodLine.test(line) && !contextual) continue;
+    /* skip lines that are clearly dates, addresses, hashes, phone numbers */
+    if (/\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}:\d{2}|0x[0-9a-f]{8,}|[T1-9A-HJ-NP-Za-km-z]{34,}|bc1[a-z0-9]{20,})\b/i.test(line)) continue;
+    const m = line.match(/(?:^|[^0-9a-zA-Z])(\d[\d,]*(?:\.\d+)?)/);
     if (!m) continue;
     const n = cleanNum(m[1]);
-    if (Number.isFinite(n) && n > 0 && n <= 1e9) found.push({ n, line });
+    if (Number.isFinite(n) && n > 0 && n <= 1e9) {
+      let score = 1;
+      if (strongLine.test(line)) score += 3;
+      if (contextual) score += 2;
+      if (/(amount sent|you sent|amount paid|total amount|total paid|total sent|deposit amount)/i.test(line + ' ' + prev)) score += 2;
+      if (/(USDT|USDC|USD|Tether|\$|₮)/i.test(line)) score += 1;
+      if (/(received|value)/i.test(line)) score -= 1;
+      found.push({ n, line, score });
+    }
   }
   if (found.length) {
-    const preferred = found.find((x) => /(amount|sent|paid|transferred|deposit)/i.test(x.line)) || found[0];
-    return { amount: preferred.n, currency: 'USDT', confidence: 0.62, reason: 'OCR text amount' };
+    found.sort((a, b) => b.score - a.score);
+    return { amount: found[0].n, currency: 'USDT', confidence: Math.min(0.9, 0.62 + found[0].score * 0.04), reason: 'OCR text amount' };
   }
-  /* Only one explicit USDT/USDC/USD figure in the whole slip: accept it. */
-  const tokenMatches = [...raw.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|USD|Tether)\b/gi)]
-    .map((m) => cleanNum(m[1])).filter((n) => Number.isFinite(n) && n > 0 && n <= 1e9);
+  /* Explicit stablecoin/USD figure anywhere in the slip: accept when unique. */
+  const tokenMatches = [...raw.matchAll(/(?:USDT|USDC|USD|Tether|\$|₮)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|USD|Tether)\b/gi)]
+    .map((m) => cleanNum(m[1] || m[2])).filter((n) => Number.isFinite(n) && n > 0 && n <= 1e9);
   const uniq = [...new Set(tokenMatches)];
-  if (uniq.length === 1) return { amount: uniq[0], currency: 'USDT', confidence: 0.58, reason: 'Single USD-stable figure in OCR text' };
+  if (uniq.length === 1) return { amount: uniq[0], currency: 'USDT', confidence: 0.6, reason: 'Single USD-stable figure in OCR text' };
+  /* Fallback: a single number with a decimal on a line mentioning payment/deposit. */
+  const decMatches = [];
+  for (const line of lines) {
+    if (badLine.test(line) || !/(payment|receipt|slip|deposit|transfer|transaction)/i.test(line)) continue;
+    const m = line.match(/(\d[\d,]*\.\d{1,6})/);
+    if (m) decMatches.push(cleanNum(m[1]));
+  }
+  const uniqDec = [...new Set(decMatches.filter((n) => Number.isFinite(n) && n > 0 && n <= 1e9))];
+  if (uniqDec.length === 1) return { amount: uniqDec[0], currency: 'USDT', confidence: 0.55, reason: 'Single decimal figure in OCR text' };
   return null;
 }
 function apSlipParseVisionContent(content) {
@@ -24486,28 +24511,35 @@ async function apSlipVisionCall(baseUrl, apiKey, model, slipDataUrl) {
 }
 async function apSlipOcrSpace(env, slipDataUrl) {
   const key = String((env && (env.OCR_SPACE_API_KEY || env.OCRSPACE_API_KEY)) || 'helloworld').trim();
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 28000);
-  try {
-    const form = new URLSearchParams();
-    form.set('apikey', key);
-    form.set('base64Image', slipDataUrl);
-    form.set('language', 'eng');
-    form.set('isOverlayRequired', 'false');
-    form.set('OCREngine', '2');
-    form.set('scale', 'true');
-    const r = await fetch('https://api.ocr.space/parse/image', {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: form.toString(),
-      signal: ctrl.signal
-    });
-    clearTimeout(timer);
-    if (!r.ok) return null;
-    const j = await r.json().catch(() => null);
-    const text = ((j && j.ParsedResults) || []).map((x) => (x && x.ParsedText) || '').join('\n');
-    return text || null;
-  } catch (_) { clearTimeout(timer); return null; }
+  const tryEngine = async (engine) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 22000);
+    try {
+      const form = new URLSearchParams();
+      form.set('apikey', key);
+      form.set('base64Image', slipDataUrl);
+      form.set('language', 'eng');
+      form.set('isOverlayRequired', 'false');
+      form.set('OCREngine', String(engine));
+      form.set('scale', 'true');
+      form.set('detectOrientation', 'true');
+      const r = await fetch('https://api.ocr.space/parse/image', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: form.toString(),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!r.ok) return null;
+      const j = await r.json().catch(() => null);
+      const text = ((j && j.ParsedResults) || []).map((x) => (x && x.ParsedText) || '').join('\n');
+      return text || null;
+    } catch (_) { clearTimeout(timer); return null; }
+  };
+  const first = await tryEngine(2);
+  if (first && /\d/.test(first)) return first;
+  const second = await tryEngine(3);
+  return (second && second.length > (first || '').length) ? second : (first || second || null);
 }
 async function apScanSlipAmount(env, slipDataUrl) {
   const slip = String(slipDataUrl || '');
@@ -24963,7 +24995,14 @@ async function apProviderRoutes(ctx) {
     if (['BTC', 'BITCOIN'].includes(net)) net = 'BTC';
     else if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(net)) net = 'ARB';
     else net = 'TRC20';
-    const scan = await apScanSlipAmount(env, slip);
+    const clientOcr = String(b.ocr_text || '').slice(0, 6000);
+    let scan = await apScanSlipAmount(env, slip);
+    if ((!scan.ok || !(scan.amount > 0)) && clientOcr) {
+      const parsedClient = apSlipAmountFromText(clientOcr);
+      if (parsedClient && parsedClient.amount > 0) {
+        scan = { ok: true, amount: parsedClient.amount, currency: 'USDT', confidence: parsedClient.confidence || 0.65, reason: parsedClient.reason || 'Client OCR text amount', source: 'client-ocr' };
+      }
+    }
     if (!scan.ok || !(scan.amount > 0)) {
       return json({
         ok: false,
@@ -24975,9 +25014,9 @@ async function apProviderRoutes(ctx) {
     const slipAssetLabel = net === 'BTC' ? 'BTC' : 'USDT';
     const reason = `Auto-scanned ${amount} ${slipAssetLabel} — awaiting admin approval`;
     const ins = await env.DB.prepare(
-      `INSERT INTO crypto_slip_deposits (user_id, network, amount, slip, scan_status, scan_raw, scan_confidence, status, reason)
-       VALUES (?, ?, ?, ?, 'amount_detected', ?, ?, 'PENDING', ?)`
-    ).bind(user.id, net, amount, slip, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, reason).run();
+      `INSERT INTO crypto_slip_deposits (user_id, network, amount, slip, ocr_text, scan_status, scan_raw, scan_confidence, status, reason)
+       VALUES (?, ?, ?, ?, ?, 'amount_detected', ?, ?, 'PENDING', ?)`
+    ).bind(user.id, net, amount, slip, clientOcr || null, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, reason).run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     await notifyAdminsDeposit(env, {
       title: 'New crypto deposit slip to review',
@@ -25055,7 +25094,11 @@ async function apProviderRoutes(ctx) {
       return json({ ok: true, message: 'Crypto deposit slip rejected.', status: 'REJECTED' });
     }
     if (action === 'rescan') {
-      const scan = await apScanSlipAmount(env, dep.slip);
+      let scan = await apScanSlipAmount(env, dep.slip);
+      if ((!scan.ok || !(scan.amount > 0)) && dep.ocr_text) {
+        const parsedStored = apSlipAmountFromText(dep.ocr_text);
+        if (parsedStored && parsedStored.amount > 0) scan = { ok: true, amount: parsedStored.amount, currency: 'USDT', confidence: parsedStored.confidence || 0.65, reason: parsedStored.reason || 'Stored OCR text amount', source: 'stored-ocr' };
+      }
       if (!scan.ok || !(scan.amount > 0)) {
         await env.DB.prepare("UPDATE crypto_slip_deposits SET scan_status = 'amount_not_found', scan_raw = ?, reason = ? WHERE id = ?")
           .bind(JSON.stringify(scan).slice(0, 1000), 'Amount not clearly visible on the slip — upload a clearer picture.', id).run().catch(() => {});
@@ -25071,7 +25114,11 @@ async function apProviderRoutes(ctx) {
         return json({ ok: true, message: 'This crypto deposit was already approved and credited.', status: 'APPROVED', amount: Number(dep.amount) || 0 });
       }
       if (String(dep.status).toUpperCase() === 'REJECTED') return bad('This crypto deposit slip was rejected. Reject cannot be approved.', 409);
-      const scan = await apScanSlipAmount(env, dep.slip);
+      let scan = await apScanSlipAmount(env, dep.slip);
+      if ((!scan.ok || !(scan.amount > 0)) && dep.ocr_text) {
+        const parsedStored = apSlipAmountFromText(dep.ocr_text);
+        if (parsedStored && parsedStored.amount > 0) scan = { ok: true, amount: parsedStored.amount, currency: 'USDT', confidence: parsedStored.confidence || 0.65, reason: parsedStored.reason || 'Stored OCR text amount', source: 'stored-ocr' };
+      }
       if (!scan.ok || !(scan.amount > 0)) {
         await env.DB.prepare("UPDATE crypto_slip_deposits SET status = 'NEEDS_RESLIP', scan_status = 'amount_not_found', scan_raw = ?, reason = ? WHERE id = ?")
           .bind(JSON.stringify(scan).slice(0, 1000), 'Amount not clearly visible — investor asked to upload a clearer picture.', id).run().catch(() => {});

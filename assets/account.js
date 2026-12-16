@@ -564,6 +564,34 @@ function openChat() {
   location.href = '/chat';
 }
 
+/* Browser-side OCR fallback for payment slips. Tesseract.js is loaded from a
+   CDN only when the server scanner asks for a clearer picture, so the normal
+   path stays fast and the app can still read slips if the server OCR is down. */
+async function readSlipTextLocal(dataUrl) {
+  const load = () => new Promise((resolve, reject) => {
+    if (window.Tesseract && typeof window.Tesseract.recognize === 'function') return resolve(window.Tesseract);
+    const existing = document.querySelector('script[data-ap-tesseract]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.Tesseract));
+      existing.addEventListener('error', () => reject(new Error('ocr_load_failed')));
+      return;
+    }
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    sc.async = true;
+    sc.setAttribute('data-ap-tesseract', '1');
+    sc.onload = () => resolve(window.Tesseract);
+    sc.onerror = () => reject(new Error('ocr_load_failed'));
+    document.head.appendChild(sc);
+  });
+  const T = await load();
+  if (!T || typeof T.recognize !== 'function') throw new Error('ocr_unavailable');
+  const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('ocr_timeout')), 28000));
+  const work = T.recognize(dataUrl, 'eng', { logger: () => {} });
+  const out = await Promise.race([work, timeout]);
+  return String((out && out.data && out.data.text) || '').slice(0, 6000);
+}
+
 /* --------------------------------------------------------------- deposit */
 
 VIEWS.deposit = async () => {
@@ -732,6 +760,11 @@ VIEWS.deposit = async () => {
         guide('deposit:slip', { network, file: slipName });
       } catch (_) { paintStatus('err', 'Could not read that image. Please choose another picture.'); }
     };
+    const submitSlip = async (extra) => {
+      const netEl = host.querySelector('[data-slip-network]');
+      const network = netEl ? netEl.value : 'trc20';
+      return api('/api/crypto-slip-deposits', { method: 'POST', body: JSON.stringify({ network, slip: slipData, ...(extra || {}) }) });
+    };
     submitBtn.onclick = async () => {
       if (!slipData) return paintStatus('err', tr('cryptoSlipNeedClear'));
       const netEl = host.querySelector('[data-slip-network]');
@@ -740,7 +773,24 @@ VIEWS.deposit = async () => {
       submitBtn.textContent = tr('cryptoSlipScanning');
       paintStatus('', tr('cryptoSlipScanning'));
       try {
-        const r = await api('/api/crypto-slip-deposits', { method: 'POST', body: JSON.stringify({ network, slip: slipData }) });
+        let r = null;
+        try {
+          r = await submitSlip();
+        } catch (firstErr) {
+          const firstMsg = (firstErr && firstErr.message) || '';
+          if (!/amount|clearer|visible|read|scan|slip/i.test(firstMsg)) throw firstErr;
+          /* Server scanner could not read it: try OCR on this device, then send
+             the extracted text with the same picture for server-side parsing. */
+          paintStatus('', 'Reading the slip text on this device…');
+          try {
+            const localText = await readSlipTextLocal(slipData);
+            if (localText && localText.trim()) r = await submitSlip({ ocr_text: localText });
+            else throw firstErr;
+          } catch (localErr) {
+            if (localErr && localErr.status === 422) throw localErr;
+            throw firstErr;
+          }
+        }
         const dep = (r && r.deposit) || {};
         const amt = Number(dep.amount || (r && r.amount) || 0);
         const asset = ['BTC', 'BITCOIN'].includes(String(network || '').toUpperCase()) ? 'BTC' : 'USDT';
