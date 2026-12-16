@@ -24429,11 +24429,35 @@ function apSlipAmountFromText(text) {
     found.sort((a, b) => b.score - a.score);
     return { amount: found[0].n, currency: 'USDT', confidence: Math.min(0.9, 0.62 + found[0].score * 0.04), reason: 'OCR text amount' };
   }
-  /* Explicit stablecoin/USD figure anywhere in the slip: accept when unique. */
-  const tokenMatches = [...raw.matchAll(/(?:USDT|USDC|USD|Tether|\$|₮)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|USD|Tether)\b/gi)]
-    .map((m) => cleanNum(m[1] || m[2])).filter((n) => Number.isFinite(n) && n > 0 && n <= 1e9);
+  /* Explicit stablecoin figure anywhere in the slip: accept when unique.
+     Ignore fee/gas/balance lines so a fee's USD value is never picked. */
+  const tokenMatches = [];
+  for (const line of lines) {
+    if (badLine.test(line)) continue;
+    const re = /(?:USDT|USDC|Tether|USD)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|Tether|USD)\b/gi;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      const n = cleanNum(m[1] || m[2]);
+      if (Number.isFinite(n) && n > 0 && n <= 1e9) tokenMatches.push(n);
+    }
+  }
   const uniq = [...new Set(tokenMatches)];
-  if (uniq.length === 1) return { amount: uniq[0], currency: 'USDT', confidence: 0.6, reason: 'Single USD-stable figure in OCR text' };
+  if (uniq.length === 1) return { amount: uniq[0], currency: 'USDT', confidence: 0.62, reason: 'Single USD-stable figure in OCR text' };
+  if (uniq.length > 1) {
+    /* Prefer a USDT/USDC/Tether figure over a bare USD one. */
+    const stable = [];
+    for (const line of lines) {
+      if (badLine.test(line)) continue;
+      const re = /(?:USDT|USDC|Tether)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:USDT|USDC|Tether)\b/gi;
+      let m;
+      while ((m = re.exec(line)) !== null) {
+        const n = cleanNum(m[1] || m[2]);
+        if (Number.isFinite(n) && n > 0 && n <= 1e9) stable.push(n);
+      }
+    }
+    const uniqStable = [...new Set(stable)];
+    if (uniqStable.length === 1) return { amount: uniqStable[0], currency: 'USDT', confidence: 0.6, reason: 'Single stablecoin figure in OCR text' };
+  }
   /* Fallback: a single number with a decimal on a line mentioning payment/deposit. */
   const decMatches = [];
   for (const line of lines) {

@@ -757,8 +757,12 @@ VIEWS.deposit = async () => {
         previewEl.innerHTML = `<img class="ap-slip-preview" src="${slipData}" alt="Payment slip preview" />`;
         submitBtn.disabled = false;
         paintStatus('', '');
-        guide('deposit:slip', { network, file: slipName });
-      } catch (_) { paintStatus('err', 'Could not read that image. Please choose another picture.'); }
+        const netSelNow = host.querySelector('[data-slip-network]');
+        guide('deposit:slip', { network: netSelNow ? netSelNow.value : 'trc20', file: slipName });
+      } catch (err) {
+        console.error('slip image read failed', err);
+        paintStatus('err', 'Could not read that image. Please choose another picture.');
+      }
     };
     const submitSlip = async (extra) => {
       const netEl = host.querySelector('[data-slip-network]');
