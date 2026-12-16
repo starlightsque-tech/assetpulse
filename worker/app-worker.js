@@ -11226,7 +11226,7 @@ async function trackerIngest(request, env, settings) {
 
   /* ---- notify Telegram and admins on EVERY new visit (new or returning,
      signed in or guest). One alert per visit/session; never for bots. */
-  if (settings.alerts && isNewSession && !isBot && pageviews > 0) {
+  if (isNewSession && !isBot && pageviews > 0) {
     try {
       const whereParts = [city, region, country].filter(Boolean);
       const where = whereParts.join(", ");
@@ -11275,7 +11275,7 @@ async function trackerIngest(request, env, settings) {
 
   /* ---- user returned to the app after leaving (e.g. went to a crypto app
      to send a deposit and came back). Notify Telegram @Assetpulse_support. */
-  if (settings.alerts && isReturn && !isBot) {
+  if (isReturn && !isBot) {
     try {
       const whereParts = [city, region, country].filter(Boolean);
       const where = whereParts.join(", ");
@@ -11300,6 +11300,38 @@ async function trackerIngest(request, env, settings) {
     } catch (_) {}
   }
 
+  /* ---- movement alert: a signed-in or guest user navigates to a new page
+     during an existing session. Telegram gets it (throttled per session). */
+  if (!isBot && !isNewSession && !isReturn && (pageviews > 0 || lastPath) && lastPath) {
+    try {
+      let sendMove = true;
+      if (env.CACHE) {
+        const key = "trk:move:" + sid;
+        const cooled = await env.CACHE.get(key).catch(() => null);
+        if (cooled) sendMove = false;
+        else await env.CACHE.put(key, String(Date.now()), { expirationTtl: 20 }).catch(() => {});
+      }
+      if (sendMove) {
+        const whereParts = [city, region, country].filter(Boolean);
+        const where = whereParts.join(", ");
+        const registered = !!(knownUser && knownUser.label);
+        const who = registered ? knownUser.label : "New visitor";
+        const heading = registered ? "User movement on Assetpulse" : "Visitor movement on Assetpulse";
+        const tgHtml = `<b>${heading}</b>\n` +
+          `Name: <b>${esc3(who)}</b>${registered ? ' (registered user)' : ' (not registered)'}\n` +
+          `Location: ${trkFlag(country)} ${esc3(where || 'Unknown')}\n` +
+          `Device: ${esc3(meta.device || 'unknown')} · ${esc3(meta.browser || 'unknown')}${meta.os ? ' · ' + esc3(meta.os) : ''}\n` +
+          `Now on page: <code>${esc3(lastPath || '/')}</code>${lastTitle ? '\nTitle: ' + esc3(lastTitle) : ''}\n` +
+          `Movement just now · ${esc3(nowIso.replace('T', ' ').slice(0, 19))} UTC\n` +
+          `Session: <code>${esc3(sid)}</code>`;
+        await sendTgMessage(env, AP_SUPPORT_TG_CHAT_ID, {
+          text: tgHtml.slice(0, 3800),
+          keyboard: [[{ text: "Open live visitors", url: "https://assetpulse-app.pages.dev/admin/tracker?session=" + encodeURIComponent(sid) }]]
+        }).catch(() => ({ ok: false }));
+      }
+    } catch (_) {}
+  }
+
   if (Math.random() < 0.05) {
     const cleanup = trkCleanup(env, settings);
     try {
@@ -11321,6 +11353,8 @@ async function trackerPublicRoutes(ctx) {
       heartbeat: s.heartbeat,
       alerts: s.alerts,
       installed_at: s.installed_at,
+      telegram_ready: !!botToken(env).token,
+      telegram_support_chat: AP_SUPPORT_TG_CHAT_ID,
     });
   }
   if (path === "/api/track" && method === "POST") {
@@ -16601,7 +16635,7 @@ function botToken(env) {
   /* TELEGRAM_BOT is the binding this account actually has; the other names are
      kept so an older deployment keeps posting. Values stored as "bot<id>:<key>"
      or with stray quotes are normalised instead of failing the whole post. */
-  for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT", "TELEGRAM_TOKEN", "TELEGRAM_BOT_TOKEN_"]) {
+  for (const name of ["TELEGRAM_BOT_", "TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT", "TELEGRAM_TOKEN", "TELEGRAM_BOT_TOKEN_"]) {
     let v = String(env && env[name] || "").trim().replace(/^["']|["']$/g, "");
     v = v.replace(/^bot(?=\d)/i, "");
     if (v) return { token: v, from: name };
