@@ -109,7 +109,10 @@ export async function apFetch(path, opts = {}) {
   if (!isRead) headers['x-ap-idem'] = idemKey();
 
   const init = { ...opts, method, headers, credentials: 'same-origin', cache: 'no-store' };
-  const attempts = isRead ? 2 : 1;
+  /* Login/sign-up are safe to retry on a transient 503 and must not leave the
+     investor staring at "Request failed (503)" during a brief cold start. */
+  const retryableWrite = path === '/api/auth/login' || path === '/api/auth/signup';
+  const attempts = isRead ? 3 : (retryableWrite ? 3 : 1);
   let lastErr = null;
 
   for (let i = 0; i < attempts; i++) {
@@ -139,13 +142,13 @@ export async function apFetch(path, opts = {}) {
       err.status = res.status;
       err.payload = data;
       /* A quota/5xx answer is worth one read retry; a 4xx is final. */
-      if (!isRead || res.status < 500) throw err;
+      if ((!isRead && !retryableWrite) || res.status < 500) throw err;
       lastErr = err;
     } catch (err) {
       lastErr = err;
-      if (!isRead) break;
+      if (!isRead && !retryableWrite) break;
     }
-    if (i + 1 < attempts) await sleep(350);
+    if (i + 1 < attempts) await sleep(400 * (i + 1));
   }
 
   if (isRead && !identity && !opts.fresh) {
