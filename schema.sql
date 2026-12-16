@@ -108,7 +108,20 @@ CREATE TABLE IF NOT EXISTS users (
   full_name       TEXT,
   referred_by     INTEGER,
   first_deposit_at TEXT,
+  notify_channel  TEXT DEFAULT 'auto',
   created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Deposit / withdrawal approval notification delivery failures (best-effort log)
+CREATE TABLE IF NOT EXISTS notification_delivery_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER,
+  channel    TEXT,
+  template   TEXT,
+  title      TEXT,
+  status     TEXT,
+  error      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 -- --------------------------------------------------------- derived balances
