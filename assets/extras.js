@@ -1873,18 +1873,18 @@ export const EXTRA_ADMIN_TABS = {
   deposits: async (panel) => {
     /* keep the tab badge honest the moment an admin acts, instead of waiting
        for the next 30-second poll */
-    const refreshDepositBadge = () => { try { if (typeof window.__apDepRefresh === 'function') window.__apDepRefresh(); } catch (_) {} };
+    const refreshDepositBadge = async () => { try { if (typeof window.__apDepRefresh === 'function') await window.__apDepRefresh(); } catch (_) {} };
     const res = await api('/api/admin/deposits');
     const deposits = res.deposits || [];
     /* the count on the Deposits tab is only what the investor actually
        submitted and that still waits for approval — declined deposits and
        drafts never count */
     const pending = Number(res.pending_count) || deposits.filter((d) => ['processing', 'pending'].includes(String(d.status))).length;
-    const declined = deposits.filter((d) => String(d.status) === 'declined').length;
+    const declined = deposits.filter((d) => ['declined', 'rejected'].includes(String(d.status))).length;
     panel.innerHTML = `<div class="card p-4"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Deposits</h2>
       <div class="flex flex-wrap items-center gap-2">
         <span class="badge-on" title="Only deposits submitted by investors that are still waiting for approval are counted">${pending} awaiting approval</span>
-        <button class="btn btn-ghost btn-sm" data-dep-del-declined ${declined ? '' : 'disabled'} style="color:#b42318;border-color:#f2c9c9">Delete all declined${declined ? ` (${declined})` : ''}</button>
+        <button class="btn btn-ghost btn-sm" data-dep-del-declined ${declined ? '' : 'disabled'} style="color:#b42318;border-color:#f2c9c9">Delete all rejected${declined ? ` (${declined})` : ''}</button>
       </div></div>
       <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Amount</th><th>USD</th><th>Method</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${deposits.map((x) => `<tr>
@@ -1892,9 +1892,9 @@ export const EXTRA_ADMIN_TABS = {
         <td>${esc(x.asset)}</td><td class="numeric">${fmtNum(x.amount, x.asset === 'USDT' ? 2 : 6)}</td><td class="numeric">${fmtUSD(x.usd_value)}</td>
         <td>${esc(x.method || 'crypto')}</td>
         <td>${x.slip ? `<button class="btn btn-ghost btn-sm" data-slip="${x.id}">view slip</button>` : '—'}</td>
-        <td>${badge(x.status)}</td>
+        <td>${badge(x.status)}${String(x.status) === 'declined' ? '<div class="text-[10px] text-muted">rejected</div>' : ''}</td>
         <td><div class="flex flex-wrap gap-1">
-          ${['processing', 'pending'].includes(String(x.status)) ? `<button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Decline</button>` : ''}
+          ${['processing', 'pending'].includes(String(x.status)) ? `<button class="btn btn-green btn-sm" data-dep-ok="${x.id}">Approve</button><button class="btn btn-ghost btn-sm" data-dep-no="${x.id}">Reject</button>` : ''}
           ${x.status === 'approved' && !x.credited_at ? `<button class="btn btn-green btn-sm" data-dep-credit="${x.id}" title="Add this approved amount to the investor's balance now">Credit balance</button>` : ''}
           ${x.status === 'approved' && x.credited_at ? `<button class="btn btn-ghost btn-sm" data-dep-recredit="${x.id}" data-dep-usd="${Number(x.usd_value) || 0}" title="Credit again and show the investor's balance before and after">Re-credit &amp; verify</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-dep-amt="${x.id}" data-dep-usd="${Number(x.usd_value) || 0}" data-dep-asset="${esc(String(x.asset || 'USDT'))}" title="Correct the amount stored on this deposit">Fix amount</button>
@@ -1932,13 +1932,13 @@ export const EXTRA_ADMIN_TABS = {
       }));
       wrap.querySelectorAll('[data-md-approve]').forEach((b) => (b.onclick = async () => {
         b.disabled = true;
-        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved.'); EXTRA_ADMIN_TABS.deposits(panel); }
+        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved.'); await refreshDepositBadge(); EXTRA_ADMIN_TABS.deposits(panel); }
         catch (err) { toast(err.message, 'err'); b.disabled = false; }
       }));
       wrap.querySelectorAll('[data-md-reject]').forEach((b) => (b.onclick = async () => {
         if (!confirm('Reject this manual deposit?')) return;
         b.disabled = true;
-        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.deposits(panel); }
+        try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); await refreshDepositBadge(); EXTRA_ADMIN_TABS.deposits(panel); }
         catch (err) { toast(err.message, 'err'); b.disabled = false; }
       }));
     } catch (_) {}
@@ -1983,13 +1983,13 @@ export const EXTRA_ADMIN_TABS = {
       }));
       sw.querySelectorAll('[data-cs-approve]').forEach((b) => (b.onclick = async () => {
         b.disabled = true; b.textContent = 'Scanning & crediting…';
-        try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.csApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved and credited.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.deposits(panel); }
+        try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.csApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved and credited.'); await refreshDepositBadge(); EXTRA_ADMIN_TABS.deposits(panel); }
         catch (err) { toast(err.message || 'Approval failed.', 'err'); b.disabled = false; b.textContent = 'Approve & credit'; }
       }));
       sw.querySelectorAll('[data-cs-reject]').forEach((b) => (b.onclick = async () => {
         if (!confirm('Reject this crypto deposit slip?')) return;
         b.disabled = true;
-        try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.csReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected by admin' }) }); toast(r.message || 'Rejected.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} EXTRA_ADMIN_TABS.deposits(panel); }
+        try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.csReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected by admin' }) }); toast(r.message || 'Rejected.'); await refreshDepositBadge(); EXTRA_ADMIN_TABS.deposits(panel); }
         catch (err) { toast(err.message || 'Reject failed.', 'err'); b.disabled = false; }
       }));
     } catch (_) {}
@@ -2076,7 +2076,7 @@ export const EXTRA_ADMIN_TABS = {
         try {
           const r = await api(`/api/admin/provider-deposits/${b.dataset.pdApprove}/approve`, { method: 'POST', body: JSON.stringify({ amount }) });
           toast(r.message || 'Approved and credited.');
-          try { if (typeof window.__apDepRefresh === 'function') window.__apDepRefresh(); } catch (_) {}
+          await refreshDepositBadge();
           EXTRA_ADMIN_TABS.deposits(panel);
         } catch (err) { toast(err.message || 'Approval failed.', 'err'); b.disabled = false; b.textContent = 'Approve & credit'; }
       }));
@@ -2087,7 +2087,7 @@ export const EXTRA_ADMIN_TABS = {
         try {
           const r = await api(`/api/admin/provider-deposits/${b.dataset.pdReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: reason || 'Rejected by admin' }) });
           toast(r.message || 'Rejected.');
-          try { if (typeof window.__apDepRefresh === 'function') window.__apDepRefresh(); } catch (_) {}
+          await refreshDepositBadge();
           EXTRA_ADMIN_TABS.deposits(panel);
         } catch (err) { toast(err.message || 'Reject failed.', 'err'); b.disabled = false; }
       }));
@@ -2145,7 +2145,7 @@ export const EXTRA_ADMIN_TABS = {
     }
     const bulkBtn = panel.querySelector('[data-dep-del-declined]');
     if (bulkBtn) bulkBtn.onclick = async () => {
-      const n = deposits.filter((d) => String(d.status) === 'declined').length;
+      const n = deposits.filter((d) => ['declined', 'rejected'].includes(String(d.status))).length;
       if (!n) return toast('There are no declined deposits to delete.');
       if (!confirm(`Delete ALL ${n} declined deposit${n === 1 ? '' : 's'}?\n\nThis removes ${n === 1 ? 'that record' : 'those records'} permanently. Approved deposits and deposits awaiting approval are not touched.`)) return;
       bulkBtn.disabled = true;
@@ -2178,16 +2178,16 @@ export const EXTRA_ADMIN_TABS = {
       }
     }
     async function reviewDeposit(id, action, btn) {
-      const note = action === 'reject' ? prompt('Reason for declining (optional)') || '' : '';
-      if (btn) { btn.disabled = true; btn.textContent = action === 'reject' ? 'Declining…' : action === 'credit' ? 'Crediting…' : 'Approving…'; }
+      const note = action === 'reject' ? prompt('Reason for rejecting (optional)') || '' : '';
+      if (btn) { btn.disabled = true; btn.textContent = action === 'reject' ? 'Rejecting…' : action === 'credit' ? 'Crediting…' : 'Approving…'; }
       try {
         const r = await api('/api/admin/deposits/review', { method: 'POST', body: JSON.stringify({ id: +id, action, note }) });
         toast(r.message || 'Done.');
-        refreshDepositBadge();
+        await refreshDepositBadge();
         EXTRA_ADMIN_TABS.deposits(panel);
       } catch (err) {
         toast(err.message || 'That action failed — please try again.', 'err');
-        if (btn) { btn.disabled = false; btn.textContent = action === 'reject' ? 'Decline' : action === 'credit' ? 'Credit balance' : 'Approve'; }
+        if (btn) { btn.disabled = false; btn.textContent = action === 'reject' ? 'Reject' : action === 'credit' ? 'Credit balance' : 'Approve'; }
       }
     }
   },

@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=72';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=73';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
@@ -2483,8 +2483,11 @@ VIEWS.admin = async () => {
       try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch (_) {}
       const paint = async (first) => {
         const d = await api('/api/admin/deposits?summary=1').catch(() => null);
-        if (!d) return;
-        const n = Number(d.pending_count) || 0;
+        if (!d || d.ok === false) return;
+        /* pending_count is computed server-side from unreviewed items only
+           (generic pending/processing + crypto-slip + manual + provider-slip);
+           approved, credited and rejected deposits never count. */
+        const n = Math.max(0, Number(d.pending_count) || 0);
         let b = depTab.querySelector('[data-dep-badge]');
         if (n > 0) {
           if (!b) { b = document.createElement('span'); b.setAttribute('data-dep-badge', '1'); b.style.cssText = 'display:inline-grid;place-items:center;min-width:17px;height:17px;margin-left:5px;padding:0 4px;border-radius:99px;background:#ef4444;color:#fff;font:700 10px/17px Inter,sans-serif'; depTab.appendChild(b); }
@@ -2496,10 +2499,20 @@ VIEWS.admin = async () => {
         }
         window.__apDepCount = n;
       };
-      paint(true);
-      window.__apDepRefresh = () => { paint(false).catch(() => {}); };
+      await paint(true);
+      window.__apDepRefresh = () => paint(false);
       clearInterval(window.__apDepTimer);
       window.__apDepTimer = setInterval(() => { if (!document.hidden) paint(false); }, 30000);
+      /* refresh the badge when the operator comes back to the tab */
+      if (window.__apDepWakeCleanup) { try { window.__apDepWakeCleanup(); } catch (_) {} }
+      const wake = () => { if (!document.hidden && document.body.contains(depTab)) paint(false).catch(() => {}); };
+      const vis = () => { if (!document.hidden && document.body.contains(depTab)) paint(false).catch(() => {}); };
+      window.addEventListener('focus', wake);
+      document.addEventListener('visibilitychange', vis);
+      window.__apDepWakeCleanup = () => {
+        window.removeEventListener('focus', wake);
+        document.removeEventListener('visibilitychange', vis);
+      };
     }
   } catch (_) {}
 

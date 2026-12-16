@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-1032` |
-| Published at | `2026-12-16 10:34 UTC` |
+| Version | `2026.12.16-1200` |
+| Published at | `2026-12-16 11:00 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
@@ -21,6 +21,29 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-1200
+
+- **Admin Deposits badge counts only unreviewed requests.** New
+  `apAdminPendingDepositCounts()` in worker/app-worker.js counts pending items
+  across every source listed in the Deposits tab: generic `deposits`
+  (`pending`/`processing`, not credited), `crypto_slip_deposits`,
+  `manual_deposits` and `provider_slip_deposits` — all filtered to
+  `status = PENDING` and `credited = 0`. Approved, credited and
+  rejected/declined rows are excluded. Both `GET /api/admin/deposits?summary=1`
+  and the full list return this total plus a per-source breakdown.
+- **Approval / rejection now always lands the state.** Approving a generic
+  deposit accepts `pending` as well as `processing` and always writes
+  `status = 'approved'` (even when it was already credited); rejecting writes
+  `status = 'rejected'` (legacy `declined` rows are treated the same
+  everywhere, including the "Delete all rejected" action and daily limits).
+  Legacy rows that were credited but left pending are repaired to `approved`
+  when the count runs.
+- **Badge updates immediately**: every review action (generic, manual, crypto
+  slip, provider slip) awaits a badge refresh before re-rendering the list, and
+  the badge also refreshes on window focus / visibilitychange. The badge is
+  removed entirely when the count is 0 (never shows "0").
+- Cache bump: account.js v134, extras.js v73, sw.js build `2026.12.16-1200`.
 
 ## What changed in 2026.12.16-1145
 

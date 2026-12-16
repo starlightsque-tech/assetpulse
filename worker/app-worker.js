@@ -10788,13 +10788,13 @@ async function checkLimit(env, userId, tier, kind, amount) {
     if (kind === "deposit") {
       const r = await env.DB.prepare(
         `SELECT COALESCE(SUM(usd_value),0) AS s FROM deposits
-          WHERE user_id = ? AND status != 'declined' AND date(created_at) = date('now')`
+          WHERE user_id = ? AND status NOT IN ('declined','rejected') AND date(created_at) = date('now')`
       ).bind(userId).first();
       used = Number(r?.s) || 0;
     } else if (kind === "withdraw") {
       const r = await env.DB.prepare(
         `SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals
-          WHERE user_id = ? AND status != 'declined' AND date(created_at) = date('now')`
+          WHERE user_id = ? AND status NOT IN ('declined','rejected') AND date(created_at) = date('now')`
       ).bind(userId).first();
       used = Number(r?.s) || 0;
     } else {
@@ -11845,8 +11845,8 @@ async function featureRoutes(ctx) {
   if (path === "/api/limits" && method === "GET") {
     const lim = await tierLimits(env, user2.tier);
     const d = await env.DB.prepare(
-      `SELECT (SELECT COALESCE(SUM(usd_value),0) FROM deposits WHERE user_id=?1 AND date(created_at)=date('now') AND status!='declined') AS dep,
-              (SELECT COALESCE(SUM(amount),0) FROM withdrawals WHERE user_id=?1 AND date(created_at)=date('now') AND status!='declined') AS wd,
+      `SELECT (SELECT COALESCE(SUM(usd_value),0) FROM deposits WHERE user_id=?1 AND date(created_at)=date('now') AND status NOT IN ('declined','rejected')) AS dep,
+              (SELECT COALESCE(SUM(amount),0) FROM withdrawals WHERE user_id=?1 AND date(created_at)=date('now') AND status NOT IN ('declined','rejected')) AS wd,
               (SELECT COALESCE(SUM(ABS(amount)),0) FROM ledger WHERE user_id=?1 AND kind='transfer_out' AND date(created_at)=date('now')) AS tr`
     ).bind(user2.id).first();
     return json4({
@@ -12934,6 +12934,31 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
   return bad2("Unknown Emran AI action.", 404);
 }
 __name(emranAiRoutes, "emranAiRoutes");
+/* Pending-deposit counts for the admin Deposits tab badge. Only deposits that
+   are still waiting for an admin decision are counted: approved, credited and
+   rejected/declined rows are never included. Every source listed under the
+   Deposits tab contributes: generic deposits, crypto slip deposits, manual
+   (TX) deposits and provider payment-slip deposits. */
+async function apAdminPendingDepositCounts(env) {
+  await apEnsureManualSchema(env).catch(() => {});
+  /* Repair legacy rows that were credited but left in a pending status: they
+     are approved and must not keep the badge alive. */
+  await env.DB.prepare("UPDATE deposits SET status = 'approved' WHERE status IN ('processing','pending') AND credited_at IS NOT NULL").run().catch(() => {});
+  const one = async (sql) => {
+    try { const r = await env.DB.prepare(sql).first(); return Number(r && r.n) || 0; } catch (_) { return 0; }
+  };
+  const generic = await one("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending') AND credited_at IS NULL");
+  const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
+  const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
+  const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE UPPER(status) = 'PENDING' AND COALESCE(credited,0) = 0");
+  return {
+    total: generic + cryptoSlip + manual + providerSlip,
+    generic,
+    crypto_slip: cryptoSlip,
+    manual,
+    provider_slip: providerSlip
+  };
+}
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin, json: json4, bad: bad2, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -12958,15 +12983,18 @@ async function featureAdminRoutes(ctx) {
        The full list carries base64 payment slips (hundreds of KB), so a
        summary call returns the counts only and keeps the poll cheap. */
     if (ctx.url.searchParams.get("summary") === "1") {
-      const pend2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
-      let pendingCount2 = Number(pend2 && pend2.n) || 0;
-      await apEnsureManualSchema(env).catch(() => {});
-      const slipPend = await env.DB.prepare("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE status = 'PENDING' AND credited = 0").first().catch(() => null);
-      const manualPend = await env.DB.prepare("SELECT COUNT(*) AS n FROM manual_deposits WHERE status = 'PENDING'").first().catch(() => null);
-      const slipCount = Number(slipPend && slipPend.n) || 0;
-      const manualCount = Number(manualPend && manualPend.n) || 0;
-      pendingCount2 += slipCount + manualCount;
-      return json4({ ok: true, pending_count: pendingCount2, awaiting_review: pendingCount2, crypto_slip_pending: slipCount, manual_pending: manualCount, summary: true });
+      const counts = await apAdminPendingDepositCounts(env);
+      return json4({
+        ok: true,
+        pending_count: counts.total,
+        awaiting_review: counts.total,
+        crypto_slip_pending: counts.crypto_slip,
+        manual_pending: counts.manual,
+        provider_slip_pending: counts.provider_slip,
+        generic_pending: counts.generic,
+        breakdown: counts,
+        summary: true
+      });
     }
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
@@ -12975,9 +13003,18 @@ async function featureAdminRoutes(ctx) {
         ${status ? "WHERE d.status = ?" : ""}
         ORDER BY d.id DESC LIMIT 200`
     ).bind(...status ? [status] : []).all();
-    const pend = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
-    const pendingCount = Number(pend && pend.n) || 0;
-    return json4({ ok: true, deposits: results || [], pending_count: pendingCount, awaiting_review: pendingCount });
+    const counts = await apAdminPendingDepositCounts(env);
+    return json4({
+      ok: true,
+      deposits: results || [],
+      pending_count: counts.total,
+      awaiting_review: counts.total,
+      generic_pending: counts.generic,
+      crypto_slip_pending: counts.crypto_slip,
+      manual_pending: counts.manual,
+      provider_slip_pending: counts.provider_slip,
+      breakdown: counts
+    });
   }
   if (path === "/api/admin/deposits/review" && method === "POST") {
     const id = +body.id;
@@ -12988,13 +13025,16 @@ async function featureAdminRoutes(ctx) {
     });
     const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
     if (!dep) return bad2("Deposit not found.", 404);
-    if (action !== "credit" && dep.status !== "processing" && dep.status !== "approved") {
+    if (action === "reject" && ["approved", "completed", "declined", "rejected"].includes(dep.status)) {
+      return bad2(`This deposit is already ${dep.status}.`, 409);
+    }
+    if (action !== "credit" && action !== "reject" && !["processing", "pending", "approved"].includes(dep.status)) {
       return bad2(`This deposit is already ${dep.status}.`, 409);
     }
     const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(dep.user_id).first();
     if (action === "reject") {
       await env.DB.prepare(
-        `UPDATE deposits SET status = 'declined', review_note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?`
+        `UPDATE deposits SET status = 'rejected', review_note = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?`
       ).bind(note, admin.username || admin.email, id).run();
       await notify2(env, dep.user_id, {
         title: "Deposit declined",
@@ -13077,6 +13117,12 @@ async function featureAdminRoutes(ctx) {
     } else if (!dep.credited_at) {
       await env.DB.prepare("UPDATE deposits SET credited_at = datetime('now'), status = 'approved' WHERE id = ? AND credited_at IS NULL").bind(id).run().catch(() => {
       });
+    }
+    /* Approving always lands the row in the approved state — even when it was
+       already credited earlier or the balance already covered it. */
+    if (action === "approve") {
+      await env.DB.prepare("UPDATE deposits SET status = 'approved', reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE id = ?")
+        .bind(admin.username || admin.email, id).run().catch(() => {});
     }
     let credited = false;
     let creditBalance = null;
@@ -13253,7 +13299,7 @@ async function featureAdminRoutes(ctx) {
     });
     let count = 0;
     try {
-      const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'declined'").first();
+      const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('declined','rejected')").first();
       count = Number(c && c.n) || 0;
     } catch (_) {
       count = 0;
@@ -13264,12 +13310,12 @@ async function featureAdminRoutes(ctx) {
     if (!count) return json4({ ok: true, deleted: 0, message: "There are no declined deposits to delete." });
     let deleted = 0;
     try {
-      const out = await env.DB.prepare("DELETE FROM deposits WHERE status = 'declined'").run();
+      const out = await env.DB.prepare("DELETE FROM deposits WHERE status IN ('declined','rejected')").run();
       deleted = Number(out && out.meta && out.meta.changes) || count;
     } catch (err) {
       return bad2(`Declined deposits could not be deleted (${String(err && err.message || err).slice(0, 140)}).`, 500);
     }
-    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status = 'declined'").first().catch(() => null);
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('declined','rejected')").first().catch(() => null);
     const remaining = Number(left && left.n) || 0;
     return json4({
       ok: true,
