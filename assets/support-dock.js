@@ -303,6 +303,7 @@
       '.apc-launcher{position:fixed;right:14px;bottom:14px;z-index:2147483400;display:flex;align-items:center;gap:8px;border:0;cursor:pointer;',
       'background:var(--apc-dark);color:#fff;border-radius:999px;padding:11px 16px;box-shadow:0 10px 30px rgba(15,23,42,.28);font:600 13px/1 Inter,system-ui,sans-serif}',
       '.apc-launcher:active{transform:scale(.98)}',
+      'html.ap-ib-open .apc-launcher,html.ap-ib-open .apc-panel,html.ap-hide-floating-support .apc-launcher,html.ap-hide-floating-support .apc-panel{display:none!important}',
       '.apc-launcher .apc-dot{width:8px;height:8px;border-radius:99px;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.2)}',
       '.apc-launcher .apc-count{min-width:18px;height:18px;border-radius:99px;background:#ef4444;color:#fff;font:700 10px/18px Inter,sans-serif;text-align:center;padding:0 4px}',
       '.apc-panel{position:fixed;right:14px;bottom:14px;width:min(392px,calc(100vw - 20px));height:min(620px,calc(100dvh - 28px));z-index:2147483401;display:flex;flex-direction:column;',
@@ -1278,6 +1279,8 @@
     state.open = open;
     store.set(MAX_OPEN, open ? '1' : '0');
     el.panel.hidden = !open;
+    if (floatingSupportSuppressed()) open = false;
+    el.panel.hidden = !open;
     syncLauncher();
     if (open) {
       if (!state.messages.length) paint();
@@ -1296,10 +1299,26 @@
      launcherAllowed is that decision; state.open still overrides it. It starts
      false so the Support pill never flashes before the decision is known. */
   var launcherAllowed = false;
+  function floatingSupportSuppressed() {
+    try {
+      var p = location.pathname.replace(/\/+$/, '');
+      if (p === '/deposit' || p === '/buy-crypto' || p === '/deposit.html' || p === '/buy-crypto.html') return true;
+      if (window.__apInternalBrowserOpen === true) return true;
+      if (document.documentElement.classList.contains('ap-ib-open') || document.documentElement.classList.contains('ap-hide-floating-support')) return true;
+    } catch (e) {}
+    return false;
+  }
   function syncLauncher() {
     if (!el.launcher) return;
-    el.launcher.style.display = (launcherAllowed && !state.open) ? 'flex' : 'none';
+    var suppressed = floatingSupportSuppressed();
+    el.launcher.style.display = (launcherAllowed && !state.open && !suppressed) ? 'flex' : 'none';
+    if (el.panel) el.panel.style.display = (state.open && !suppressed) ? 'flex' : 'none';
   }
+  try {
+    document.addEventListener('ap:internal-browser', function () { syncLauncher(); });
+    window.addEventListener('popstate', function () { syncLauncher(); });
+    window.addEventListener('hashchange', function () { syncLauncher(); });
+  } catch (e) {}
 
   /* The install banner now stops at the middle of the screen, so it no longer
      shares any space with the Support launcher at the bottom-right. Nothing has

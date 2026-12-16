@@ -52,6 +52,12 @@ export function openInternalBrowserTab(opts = {}) {
   const prev = document.getElementById('ap-ib-overlay');
   if (prev) prev.remove();
 
+  /* Hide every floating support control while the in-app checkout is open so
+     the Support pill / Zoho launcher can never overlap the checkout buttons. */
+  window.__apInternalBrowserOpen = true;
+  try { document.documentElement.classList.add('ap-ib-open'); } catch (_) {}
+  try { document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: true } })); } catch (_) {}
+
   const root = document.createElement('div');
   root.id = 'ap-ib-overlay';
   root.className = 'ap-ib-overlay';
@@ -269,6 +275,9 @@ export function openInternalBrowserTab(opts = {}) {
     if (loadTimer) clearTimeout(loadTimer);
     closeSheet();
     try { root.remove(); } catch (_) {}
+    window.__apInternalBrowserOpen = false;
+    try { document.documentElement.classList.remove('ap-ib-open'); } catch (_) {}
+    try { document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: false } })); } catch (_) {}
   };
   const close = () => {
     cleanup();

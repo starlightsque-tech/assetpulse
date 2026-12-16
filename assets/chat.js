@@ -139,10 +139,23 @@
     } catch (e) {}
   }
 
+  function floatingSupportSuppressed() {
+    try {
+      var p = location.pathname.replace(/\/+$/, '');
+      if (p === '/deposit' || p === '/buy-crypto' || p === '/deposit.html' || p === '/buy-crypto.html') return true;
+      if (window.__apInternalBrowserOpen === true) return true;
+      if (document.documentElement.classList.contains('ap-ib-open')) return true;
+    } catch (e) {}
+    return false;
+  }
+
   function applyZoho() {
     var S = zohoApi();
     var html = document.documentElement;
-    var show = state.mode === 'zoho';
+    var suppressed = floatingSupportSuppressed();
+    if (suppressed) html.classList.add('ap-hide-floating-support');
+    else html.classList.remove('ap-hide-floating-support');
+    var show = state.mode === 'zoho' && !suppressed;
     if (!S) {
       /* no API yet: keep the launcher out of the way until the switch is known */
       html.classList.add(show ? 'ap-siq-hold' : 'ap-siq-off');
@@ -274,6 +287,9 @@
   /* the admin panel calls this after flipping either switch, so the corner
      changes the moment the switch is saved */
   window.APSupportRefresh = refresh;
+  document.addEventListener('ap:internal-browser', function () { applyZoho(); emit(); });
+  window.addEventListener('popstate', function () { applyZoho(); });
+  window.addEventListener('hashchange', function () { applyZoho(); });
 
   /* Zoho mounts a moment after the page load; keep applying the decision until
      its API is available. */
@@ -313,7 +329,7 @@
     st.id = 'ap-siq-style';
     st.textContent =
       '#zsiq_float{right:18px!important;left:auto!important}' +
-      'html.ap-siq-hold #zsiq_float,html.ap-siq-off #zsiq_float{display:none!important}';
+      'html.ap-siq-hold #zsiq_float,html.ap-siq-off #zsiq_float,html.ap-ib-open #zsiq_float,html.ap-hide-floating-support #zsiq_float{display:none!important}';
     (document.head || document.documentElement).appendChild(st);
   }
 })();

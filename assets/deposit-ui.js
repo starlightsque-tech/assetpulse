@@ -420,6 +420,8 @@ export function injectDepositStyles() {
   .ap-slip-status { border-radius:12px; padding:11px 12px; font-size:12px; line-height:1.55; margin-top:12px; border:1px solid #fde68a; background:#fffbeb; color:#92400e; }
   .ap-slip-status.ok { border-color:#a7f3d0; background:#ecfdf5; color:#065f46; }
   .ap-slip-status.err { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
+  html.ap-ib-open .apc-launcher, html.ap-ib-open .apc-panel, html.ap-ib-open #zsiq_float,
+  html.ap-hide-floating-support .apc-launcher, html.ap-hide-floating-support .apc-panel, html.ap-hide-floating-support #zsiq_float { display:none!important; }
   `;
   document.head.appendChild(st);
 }
