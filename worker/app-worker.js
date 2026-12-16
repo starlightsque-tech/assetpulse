@@ -12851,8 +12851,14 @@ async function featureAdminRoutes(ctx) {
        summary call returns the counts only and keeps the poll cheap. */
     if (ctx.url.searchParams.get("summary") === "1") {
       const pend2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE status IN ('processing','pending')").first().catch(() => null);
-      const pendingCount2 = Number(pend2 && pend2.n) || 0;
-      return json4({ ok: true, pending_count: pendingCount2, awaiting_review: pendingCount2, summary: true });
+      let pendingCount2 = Number(pend2 && pend2.n) || 0;
+      await apEnsureManualSchema(env).catch(() => {});
+      const slipPend = await env.DB.prepare("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE status = 'PENDING' AND credited = 0").first().catch(() => null);
+      const manualPend = await env.DB.prepare("SELECT COUNT(*) AS n FROM manual_deposits WHERE status = 'PENDING'").first().catch(() => null);
+      const slipCount = Number(slipPend && slipPend.n) || 0;
+      const manualCount = Number(manualPend && manualPend.n) || 0;
+      pendingCount2 += slipCount + manualCount;
+      return json4({ ok: true, pending_count: pendingCount2, awaiting_review: pendingCount2, crypto_slip_pending: slipCount, manual_pending: manualCount, summary: true });
     }
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
@@ -24570,6 +24576,55 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   const fresh = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
   return { credited: true, already: false, deposit: fresh || dep };
 }
+/* Notify every admin inside the panel and on their linked Telegram account
+   whenever an investor submits a deposit for review. Returns how many
+   Telegram chats received it. */
+async function notifyAdminsDeposit(env, opts = {}) {
+  const title = String(opts.title || 'New deposit to review').slice(0, 120);
+  const body = String(opts.body || 'An investor submitted a deposit waiting for review.').slice(0, 500);
+  const actionUrl = String(opts.actionUrl || '/admin?tab=deposits').slice(0, 200);
+  const actionLbl = String(opts.actionLbl || 'Review deposit').slice(0, 60);
+  const tgHtml = String(opts.tgHtml || `<b>${esc(title)}</b>\n${esc(body)}`).slice(0, 3800);
+  /* 1) In-app admin notifications (the bell + admin notice list) */
+  try {
+    await env.DB.prepare(
+      `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
+       SELECT id, ?, ?, 'warning', ?, ? FROM users WHERE role = 'admin'`
+    ).bind(title, body, actionUrl, actionLbl).run();
+  } catch (_) {}
+  /* 2) Telegram: every admin account linked to the bot, plus the configured
+     private numeric admin chat when one is set (never a public @channel). */
+  let sent = 0;
+  try {
+    const chats = new Set();
+    const { results: ops } = await env.DB.prepare(
+      "SELECT telegram_chat_id FROM users WHERE role = 'admin' AND telegram_chat_id IS NOT NULL AND telegram_chat_id != '' ORDER BY id"
+    ).all().catch(() => ({ results: [] }));
+    for (const op of ops || []) {
+      const id = String(op.telegram_chat_id || '').trim();
+      if (id) chats.add(id);
+    }
+    try {
+      const cfg = await tgConfig(env);
+      const cfgChat = String(cfg && cfg.chat_id || '').trim();
+      if (/^-?\d+$/.test(cfgChat)) chats.add(cfgChat);
+    } catch (_) {}
+    if (chats.size) {
+      let site = 'https://assetpulse-app.pages.dev';
+      try { const cfg = await tgConfig(env); site = String(cfg && cfg.site || site).replace(/\/+$/, ''); } catch (_) {}
+      const url = site + actionUrl;
+      for (const chatId of chats) {
+        const r = await sendTgMessage(env, chatId, {
+          text: tgHtml,
+          keyboard: [[{ text: 'Open deposits', url }]]
+        }).catch(() => ({ ok: false }));
+        if (r && r.ok) sent += 1;
+      }
+    }
+  } catch (_) {}
+  return sent;
+}
+
 async function apProviderRoutes(ctx) {
   const { request, env, url, path, method, body, json, bad } = ctx;
 
@@ -24648,6 +24703,13 @@ async function apProviderRoutes(ctx) {
     ).bind(user.id, providerName, methodLabel, net, amount, txHash, net === 'TRC20' ? 'Checking Tronscan…' : 'Checking Arbitrum…').run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
     const dep = await env.DB.prepare('SELECT * FROM manual_deposits WHERE id = ?').bind(id).first();
+    await notifyAdminsDeposit(env, {
+      title: 'New manual USDT deposit to review',
+      body: `${user.full_name || user.email} submitted ${amount} USDT on ${net === 'TRC20' ? 'TRC20' : 'Arbitrum One'} via ${providerName}.`,
+      actionUrl: '/admin?tab=providers',
+      actionLbl: 'Review deposit',
+      tgHtml: `<b>New manual USDT deposit to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'TRC20' ? 'TRC20' : 'Arbitrum One')}\nProvider: ${esc(providerName)}`
+    }).catch(() => {});
     const check = await apVerifyDepositByNetwork(env, net, txHash, amount, wallets);
     if (check.status === 'COMPLETED') {
       await apCreditManualDeposit(env, dep, net === 'TRC20' ? 'tronscan' : 'arbiscan');
@@ -24865,12 +24927,13 @@ async function apProviderRoutes(ctx) {
        VALUES (?, ?, ?, ?, 'amount_detected', ?, ?, 'PENDING', ?)`
     ).bind(user.id, net, amount, slip, JSON.stringify(scan).slice(0, 1000), Number(scan.confidence) || 0, reason).run();
     const id = ins && ins.meta ? ins.meta.last_row_id : null;
-    try {
-      await env.DB.prepare(
-        `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
-         SELECT id, 'New crypto deposit slip to review', ?, 'warning', '/admin?tab=providers', 'Review deposit' FROM users WHERE role = 'admin'`
-      ).bind(`${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} USDT on ${net === 'ARB' ? 'Arbitrum One' : 'TRC20'}.`).run();
-    } catch (_) {}
+    await notifyAdminsDeposit(env, {
+      title: 'New crypto deposit slip to review',
+      body: `${user.full_name || user.email} uploaded a crypto deposit slip. Detected ${amount} USDT on ${net === 'ARB' ? 'Arbitrum One' : 'TRC20'}.`,
+      actionUrl: '/admin?tab=deposits',
+      actionLbl: 'Review deposit',
+      tgHtml: `<b>New crypto deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nAmount detected: <b>${esc(String(amount))} USDT</b>\nNetwork: ${esc(net === 'ARB' ? 'Arbitrum One' : 'TRC20')}\nStatus: waiting for admin approval`
+    }).catch(() => {});
     return json({
       ok: true,
       status: 'PENDING',
@@ -26575,12 +26638,15 @@ async function api(request, env, url) {
         `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
          VALUES (?, 'Deposit submitted', ?, 'info', '/deposit', 'View deposit status')`
       ).bind(user2.id, `Your $${usd3.toFixed(2)} ${methodLabel} deposit is processing. Our team will review it shortly.`),
-      env.DB.prepare(
-        `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
-         SELECT id, 'New deposit to review', ?, 'warning', '/admin?tab=deposits', 'Review deposit' FROM users WHERE role = 'admin'`
-      ).bind(`${user2.full_name || user2.email} submitted a $${usd3.toFixed(2)} ${methodLabel} deposit.`),
       env.DB.prepare(`UPDATE deposit_drafts SET status = 'completed' WHERE user_id = ? AND status = 'draft'`).bind(user2.id)
     ]);
+    await notifyAdminsDeposit(env, {
+      title: 'New deposit to review',
+      body: `${user2.full_name || user2.email} submitted a $${usd3.toFixed(2)} ${methodLabel} deposit.`,
+      actionUrl: '/admin?tab=deposits',
+      actionLbl: 'Review deposit',
+      tgHtml: `<b>New deposit to review</b>\nInvestor: ${esc(user2.full_name || user2.email || '#' + user2.id)}\nAmount: <b>$${usd3.toFixed(2)}</b>\nMethod: ${esc(methodLabel)}\nAsset: ${esc(a)} · ${esc(String(units))}\nStatus: processing`
+    }).catch(() => {});
     return json3({ ok: true, message: `Deposit submitted \u2014 $${usd3.toFixed(2)} is now processing.`, status: "processing", usd: usd3 });
   }
   if (path === "/api/convert" && method === "POST") {

@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=67';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=68';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
@@ -2664,7 +2664,7 @@ ADMIN_TABS.providers = async (panel) => {
   panel.querySelectorAll('[data-md-reject]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Reject this manual deposit?')) return;
     b.disabled = true;
-    try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); ADMIN_TABS.providers(panel); }
+    try { const r = await api(`/api/admin/manual-deposits/${b.dataset.mdReject}/reject`, { method: 'POST', body: '{}' }); toast(r.message || 'Rejected.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} ADMIN_TABS.providers(panel); }
     catch (err) { toast(err.message, 'err'); b.disabled = false; }
   }));
   panel.querySelectorAll('[data-slip-view]').forEach((b) => (b.onclick = async () => {
@@ -2681,18 +2681,18 @@ ADMIN_TABS.providers = async (panel) => {
   }));
   panel.querySelectorAll('[data-slip-rescan]').forEach((b) => (b.onclick = async () => {
     b.disabled = true; b.textContent = 'Scanning…';
-    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipRescan}/rescan`, { method: 'POST', body: '{}' }); toast(r.message || 'Slip scanned.'); ADMIN_TABS.providers(panel); }
+    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipRescan}/rescan`, { method: 'POST', body: '{}' }); toast(r.message || 'Slip scanned.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} ADMIN_TABS.providers(panel); }
     catch (err) { toast(err.message || 'Scan failed.', 'err'); b.disabled = false; b.textContent = 'Rescan'; }
   }));
   panel.querySelectorAll('[data-slip-approve]').forEach((b) => (b.onclick = async () => {
     b.disabled = true; b.textContent = 'Scanning & crediting…';
-    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved and credited.'); ADMIN_TABS.providers(panel); }
+    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipApprove}/approve`, { method: 'POST', body: '{}' }); toast(r.message || 'Approved and credited.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} ADMIN_TABS.providers(panel); }
     catch (err) { toast(err.message || 'Approval failed.', 'err'); b.disabled = false; b.textContent = 'Approve & credit'; }
   }));
   panel.querySelectorAll('[data-slip-reject]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Reject this crypto deposit slip?')) return;
     b.disabled = true;
-    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected by admin' }) }); toast(r.message || 'Rejected.'); ADMIN_TABS.providers(panel); }
+    try { const r = await api(`/api/admin/crypto-slip-deposits/${b.dataset.slipReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: 'Rejected by admin' }) }); toast(r.message || 'Rejected.'); try { if (window.__apDepRefresh) window.__apDepRefresh(); } catch (_) {} ADMIN_TABS.providers(panel); }
     catch (err) { toast(err.message || 'Reject failed.', 'err'); b.disabled = false; }
   }));
 };
