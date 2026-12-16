@@ -22512,9 +22512,25 @@ var MAX_INDEX_USERS = 5e3;
 var INDEX_MEMO_MS = 3e4;
 var mem = { index: null, indexAt: 0 };
 var kv = /* @__PURE__ */ __name((env) => env && env.CACHE || null, "kv");
-var limitError = /* @__PURE__ */ __name((e) => /exceeded d1'?s free tier|daily row (read|write) limit|d1_error:.*limit|too many (rows|requests)/i.test(
+var limitError = /* @__PURE__ */ __name((e) => /exceeded d1'?s free tier|daily row (read|write) limit|d1_error:.*limit|too many (rows|requests)|usage limit for account exceeded|usage renews at|limit exceeded for the day/i.test(
   String(e && e.message || e)
 ), "limitError");
+var dbUnavailableError = /* @__PURE__ */ __name((e) => limitError(e) || /connection terminated|websocket|ECONN|socket|pg_timeout|timeout expired|connect timeout/i.test(String(e && e.message || e)), "dbUnavailableError");
+var usageRetryAfter = /* @__PURE__ */ __name((e) => {
+  const m = String(e && e.message || e).match(/usage renews at (\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}) UTC/i);
+  if (m) {
+    const at = Date.parse(`${m[1]}T${m[2]}Z`);
+    if (Number.isFinite(at)) return Math.max(1, Math.min(3600, Math.ceil((at - Date.now()) / 1000)));
+  }
+  return 300;
+}, "usageRetryAfter");
+var unavailableResponse = /* @__PURE__ */ __name((err) => {
+  const retry = usageRetryAfter(err);
+  const msg = /sign-in|login/i.test(String(err && err.__apPath || "")) ? "Sign-in is momentarily unavailable \u2014 please try again in a few seconds." : "Service is momentarily unavailable \u2014 please try again in a few seconds.";
+  const res = json3({ ok: false, error: msg, detail: String(err && err.message || err), retry_after: retry }, 503);
+  try { res.headers.set("retry-after", String(retry)); } catch (_) {}
+  return res;
+}, "unavailableResponse");
 var emptyIndex = /* @__PURE__ */ __name(() => ({ at: 0, count: 0, users: {}, byEmail: {}, byName: {} }), "emptyIndex");
 async function readIndex(env, { fresh = false } = {}) {
   const store = kv(env);
@@ -23020,6 +23036,10 @@ var PgDb = class {
         console.log("[pgsql error]", String(e.message).slice(0, 160), sql.replace(/\s+/g, " ").slice(0, 110));
         lastErr = e;
         const msg2 = String(e.message || e);
+        /* Hyperdrive's daily quota is not a broken connection: retrying only
+           turns the clear "usage renews at ..." cause into a generic socket
+           error. Keep the real message so the caller returns 503 + Retry-After. */
+        if (/usage limit for account exceeded|usage renews at|limit exceeded for the day/i.test(msg2)) break;
         const connectionIssue = /websocket|connect|ECONN|socket|terminated|timeout|closed|ready|pg_timeout/i.test(msg2);
         if (connectionIssue) await resetPool();
         else break;
@@ -33706,6 +33726,7 @@ var worker = {
           if (stale) {
             return new Response(stale, { status: 200, headers: { "content-type": "application/json; charset=utf-8", "x-ap-failover": "stale" } });
           }
+          if (dbUnavailableError(err)) return unavailableResponse(err);
           return json3({ ok: false, error: "Internal error", detail: String(err && err.message || err) }, 500);
         }
       }
@@ -33735,6 +33756,7 @@ var worker = {
             });
           }
         }
+        if (dbUnavailableError(err)) return unavailableResponse(err);
         return json3({ ok: false, error: "Internal error", detail: String(err && err.message || err) }, 500);
       }
     }
