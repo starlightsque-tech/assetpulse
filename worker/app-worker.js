@@ -11119,12 +11119,15 @@ async function trackerIngest(request, env, settings) {
   const tz = trkStr(cf.timezone || (payload && payload.tz) || "", 60) || null;
   const nowIso = new Date().toISOString();
 
-  const existing = await env.DB.prepare("SELECT id, first_seen, is_admin FROM tracker_sessions WHERE id = ?").bind(sid).first().catch(() => null);
+  const existing = await env.DB.prepare("SELECT id, first_seen, is_admin, user_id, user_label FROM tracker_sessions WHERE id = ?").bind(sid).first().catch(() => null);
   const isNewSession = !existing;
 
+  /* Resolve the signed-in user on every request, not just the first pageview,
+     so someone who signs in mid-session gets their name shown on the tracker. */
   let admin = null;
   let signedUser = null;
-  if (isNewSession) {
+  if (existing && Number(existing.is_admin)) admin = { id: null, label: "admin" };
+  if (!admin) {
     admin = await trkIsAdminCookie(request, env);
     if (!admin) {
       signedUser = await currentUser(request, env).catch(() => null);
@@ -11190,9 +11193,11 @@ async function trackerIngest(request, env, settings) {
     await env.DB.prepare(
       `UPDATE tracker_sessions SET last_seen = ?, pageviews = pageviews + ?, event_count = event_count + ?,
               last_path = COALESCE(?, last_path), last_title = COALESCE(?, last_title),
-              duration_ms = CASE WHEN duration_ms > ? THEN duration_ms ELSE ? END
+              duration_ms = CASE WHEN duration_ms > ? THEN duration_ms ELSE ? END,
+              user_id = COALESCE(?, user_id), user_label = COALESCE(?, user_label)
         WHERE id = ?`
-    ).bind(nowIso, pageviews, rows.length, lastPath, lastTitle, duration, duration, sid).run();
+    ).bind(nowIso, pageviews, rows.length, lastPath, lastTitle, duration, duration,
+      knownUser && knownUser.id ? knownUser.id : null, knownUser ? knownUser.label : null, sid).run();
   } else {
     await env.DB.prepare(
       `INSERT INTO tracker_sessions
@@ -11515,9 +11520,11 @@ async function trackerAdminRoutes(ctx) {
         "SELECT substr(ts,1,13) AS hour, COUNT(DISTINCT session_id) AS n FROM tracker_events WHERE ts >= ? GROUP BY hour ORDER BY hour"
       ).bind(since).all().catch(() => ({ results: [] })),
       env.DB.prepare(
-        `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, country, city,
-                device, browser, pageviews, duration_ms, is_admin, is_bot, user_id, user_label
-           FROM tracker_sessions WHERE first_seen >= ? ORDER BY first_seen DESC LIMIT 20`
+        `SELECT s.id, s.visitor_id, s.first_seen, s.last_seen, s.entry_path, s.last_path, s.last_title, s.country, s.city,
+                s.device, s.browser, s.pageviews, s.duration_ms, s.is_admin, s.is_bot, s.user_id,
+                COALESCE(s.user_label, u.full_name, u.username, u.email) AS user_label
+           FROM tracker_sessions s LEFT JOIN users u ON u.id = s.user_id
+          WHERE s.first_seen >= ? ORDER BY s.first_seen DESC LIMIT 20`
       ).bind(iso(now - 86400000)).all().catch(() => ({ results: [] })),
     ]);
     const buckets = [];
@@ -11565,13 +11572,14 @@ async function trackerAdminRoutes(ctx) {
     const aud = trkAudience(url.searchParams.get("audience"));
     const since = iso(now - win * 1000);
     const { results } = await env.DB.prepare(
-      `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title, referrer,
-              country, region, city, device, browser, os, pageviews, event_count, duration_ms,
-              is_admin, is_bot, language, user_id, user_label
-         FROM tracker_sessions
-        WHERE (last_seen >= ? OR (? > 0 AND id IN (SELECT session_id FROM tracker_events WHERE id > ?)))
-        ${trkAudienceSql(aud)}
-        ORDER BY last_seen DESC LIMIT 80`
+      `SELECT s.id, s.visitor_id, s.first_seen, s.last_seen, s.entry_path, s.last_path, s.last_title, s.referrer,
+              s.country, s.region, s.city, s.device, s.browser, s.os, s.pageviews, s.event_count, s.duration_ms,
+              s.is_admin, s.is_bot, s.language, s.user_id,
+              COALESCE(s.user_label, u.full_name, u.username, u.email) AS user_label
+         FROM tracker_sessions s LEFT JOIN users u ON u.id = s.user_id
+        WHERE (s.last_seen >= ? OR (? > 0 AND s.id IN (SELECT session_id FROM tracker_events WHERE id > ?)))
+        ${trkAudienceSql(aud).replace(/\bis_admin\b/g, 's.is_admin').replace(/\bis_bot\b/g, 's.is_bot')}
+        ORDER BY s.last_seen DESC LIMIT 80`
     ).bind(since, after, after).all().catch(() => ({ results: [] }));
     const sessions = results || [];
     const ids = sessions.map((s) => s.id);
@@ -11609,8 +11617,10 @@ async function trackerAdminRoutes(ctx) {
     const where = cond.length ? `WHERE ${cond.join(" AND ")}` : "";
     const { results } = await env.DB.prepare(
       `SELECT e.id, e.session_id, e.ts, e.kind, e.path, e.title, e.label, e.value,
-              s.country, s.city, s.device, s.browser, s.is_admin, s.is_bot, s.visitor_id
+              s.country, s.city, s.device, s.browser, s.is_admin, s.is_bot, s.visitor_id,
+              COALESCE(s.user_label, u.full_name, u.username, u.email) AS user_label, s.user_id
          FROM tracker_events e LEFT JOIN tracker_sessions s ON s.id = e.session_id
+         LEFT JOIN users u ON u.id = s.user_id
         ${where}
         ORDER BY e.id DESC LIMIT ?`
     ).bind(...(after > 0 ? [after, limit] : [limit])).all().catch(() => ({ results: [] }));
@@ -11653,9 +11663,12 @@ async function trackerAdminRoutes(ctx) {
     const where = "WHERE " + conds.join(" AND ");
     const tot = await env.DB.prepare(`SELECT COUNT(*) AS n FROM tracker_sessions ${where}`).bind(...binds).first().catch(() => null);
     const { results } = await env.DB.prepare(
-      `SELECT id, visitor_id, first_seen, last_seen, entry_path, last_path, last_title,
-              country, city, device, browser, os, pageviews, event_count, duration_ms, is_admin, is_bot, user_id, user_label
-         FROM tracker_sessions ${where} ORDER BY last_seen DESC LIMIT ? OFFSET ?`
+      `SELECT s.id, s.visitor_id, s.first_seen, s.last_seen, s.entry_path, s.last_path, s.last_title,
+              s.country, s.city, s.device, s.browser, s.os, s.pageviews, s.event_count, s.duration_ms,
+              s.is_admin, s.is_bot, s.user_id,
+              COALESCE(s.user_label, u.full_name, u.username, u.email) AS user_label
+         FROM tracker_sessions s LEFT JOIN users u ON u.id = s.user_id
+        ${where} ORDER BY s.last_seen DESC LIMIT ? OFFSET ?`
     ).bind(...binds, limit, offset).all().catch(() => ({ results: [] }));
     const rows = results || [];
     const ids = rows.map((r) => r.id);
