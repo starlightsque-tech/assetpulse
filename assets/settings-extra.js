@@ -150,6 +150,41 @@
     };
   }
 
+
+  function addNotifyCard(container) {
+    var host = card(
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">' +
+        '<div><h2 class="display" style="font-size:13.5px;font-weight:700">Deposit &amp; withdrawal alerts</h2>' +
+        '<div style="font-size:10.5px;color:#6b7280" data-ap-nc-status>Choose how approval and rejection alerts reach you.</div></div>' +
+        '<select class="field" style="max-width:190px;font-size:12px" data-ap-nc-select>' +
+          '<option value="auto">Auto (Telegram, else email)</option>' +
+          '<option value="telegram">Telegram first</option>' +
+          '<option value="email">Email</option>' +
+        '</select></div>' +
+      '<div style="margin-top:8px;display:flex;gap:8px;align-items:center">' +
+        '<button class="btn btn-dark btn-sm" data-ap-nc-save>Save preference</button>' +
+        '<span style="font-size:10.5px;color:#6b7280" data-ap-se-note></span></div>'
+    );
+    container.appendChild(host);
+    var sel = host.querySelector('[data-ap-nc-select]');
+    var status = host.querySelector('[data-ap-nc-status]');
+    var save = host.querySelector('[data-ap-nc-save]');
+    api('/api/me').then(function (r) {
+      var u = (r && r.user) || {};
+      sel.value = u.notifyChannel || 'auto';
+      status.textContent = u.telegramLinked
+        ? 'Telegram is linked to this account. Alerts go to Telegram first unless you pick Email.'
+        : 'No Telegram chat is linked yet, so alerts are sent to your email address.';
+    }).catch(function () {});
+    save.onclick = function () {
+      save.disabled = true;
+      api('/api/me/notify-channel', { method: 'POST', body: JSON.stringify({ channel: sel.value }) })
+        .then(function (r) { note(r.message || 'Preference saved.'); })
+        .catch(function (e) { note(e.message || 'Could not save preference.', true); })
+        .then(function () { save.disabled = false; });
+    };
+  }
+
   var tries = 0;
   var timer = setInterval(function () {
     tries += 1;
@@ -158,6 +193,7 @@
     if (host && (document.body.dataset.view === 'settings' || /Settings/i.test((document.querySelector('h1') || {}).textContent || ''))) {
       if (!host.querySelector('[data-ap-settings-extra]')) {
         addPasskeyCard(host);
+        addNotifyCard(host);
         addInstallCard(host);
       }
       clearInterval(timer);
