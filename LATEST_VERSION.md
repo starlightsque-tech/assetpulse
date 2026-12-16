@@ -6,8 +6,8 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-1020` |
-| Published at | `2026-12-16 10:21 UTC` |
+| Version | `2026.12.16-1145` |
+| Published at | `2026-12-16 10:45 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
@@ -21,6 +21,35 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-1145
+
+- **Provider-deposit verification is now slip-based, not TX-hash-based.** The
+  "Did you send your crypto?" card (assets/account.js `renderVerify`) no longer
+  asks for a transaction hash or calls `/api/verify-manual-deposit` /
+  `/api/deposit-status` / TronScan. It has a payment-slip upload accepting
+  images and PDF (client-side type/size check, 10 MB cap, image thumbnail or
+  PDF chip preview), provider, network and amount (prefilled 100), and posts to
+  `POST /api/provider-deposits`. Confirmation says the deposit is pending admin
+  approval.
+- **New Worker routes** (worker/app-worker.js, proxied no-store by _worker.js):
+  `POST /api/provider-deposits`, `GET /api/provider-deposits/mine`,
+  `GET /api/provider-deposits/:id`, `GET /api/admin/provider-deposits`,
+  `GET /api/admin/provider-deposits/:id/slip`,
+  `POST /api/admin/provider-deposits/:id/approve` (idempotent, credits via the
+  ledger `PROVIDER_SLIP_DEPOSIT` entry + `creditAssetUnits`, reviewer, user
+  notification, optional amount override) and
+  `POST /api/admin/provider-deposits/:id/reject` (reason, no credit). Large
+  slips (> ~1.2 MB base64) are stored in KV (`pslip:<uuid>`), smaller ones in
+  the row. Table `provider_slip_deposits` + migration
+  `cloudflare/migrations/2026-12-16-provider-slip-deposits.sql`.
+- **Admin UI**: Admin → Deposits gets a "Provider deposits — payment slip
+  review" card with user, provider, network, amount, slip thumbnail (click to
+  enlarge; PDF opens in a viewer), submitted time, status and Approve & credit
+  / Reject buttons. No on-chain check is done in this flow; the existing
+  deposit review, manual-TX and crypto-slip sections are unchanged.
+- Cache bump: account.js v133, deposit-ui.js v9, extras.js v72,
+  internal-browser.js v9, sw.js build `2026.12.16-1145`.
 
 ## What changed in 2026.12.16-1130
 

@@ -4,14 +4,14 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=71';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=72';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=8';
-import { openInternalBrowserTab } from './internal-browser.js?v=8';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard } from './deposit-ui.js?v=9';
+import { openInternalBrowserTab } from './internal-browser.js?v=9';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -955,7 +955,12 @@ VIEWS.deposit = async () => {
     stopPoll();
     let selectedId = usedProvider && usedProvider.id ? usedProvider.id : '';
     if (selectedId === 'other') selectedId = 'other';
-    let lastTx = '';
+    let slipData = '';
+    let slipType = '';
+    let slipName = '';
+    const MAX_SLIP_BYTES = 10 * 1024 * 1024;
+    const initialAmount = Number(state.amount) > 0 ? Number(state.amount) : 100;
+
     host.innerHTML = `<div class="ap-dep mx-auto max-w-[680px] space-y-3">
       <button type="button" class="ap-ib-btn" data-verify-back>${esc(tr('backToDeposit'))}</button>
       <div class="ap-dep-card">
@@ -971,13 +976,17 @@ VIEWS.deposit = async () => {
         </div>
         <div style="margin-top:12px">
           <label class="ap-dep-label" for="ap-v-amount">${esc(tr('amountSent'))}</label>
-          <input class="ap-dep-select" id="ap-v-amount" data-v-amount type="number" min="0" step="0.01" placeholder="100.00" />
+          <input class="ap-dep-select" id="ap-v-amount" data-v-amount type="number" min="0" step="0.01" value="${esc(String(initialAmount))}" placeholder="100.00" />
         </div>
-        <div style="margin-top:12px">
-          <label class="ap-dep-label" for="ap-v-tx">${esc(tr('txHash'))}</label>
-          <input class="ap-dep-select" id="ap-v-tx" data-v-tx placeholder="${state.network === 'arb' ? '0x...' : (state.network === 'btc' ? '64-character Bitcoin TXID' : '64-character TRON TX hash')}" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
+        <div class="ap-slip-box">
+          <label class="ap-dep-label">${esc(tr('paymentSlipLabel'))}</label>
+          <input type="file" accept="image/*,application/pdf" data-v-slip-file style="display:none" />
+          <button type="button" class="ap-ib-btn" data-v-slip-choose>${esc(tr('paymentSlipChoose'))}</button>
+          <span class="ap-dep-note" data-v-slip-name style="margin-left:8px"></span>
+          <div data-v-slip-preview></div>
+          <div class="ap-dep-note" style="margin-top:8px">${esc(tr('paymentSlipHint'))}</div>
         </div>
-        <button type="button" class="ap-dep-purple" style="margin-top:14px" data-v-submit>${esc(tr('submitVerification'))}</button>
+        <button type="button" class="ap-dep-purple" style="margin-top:14px" data-v-submit disabled>${esc(tr('submitVerification'))}</button>
         <div data-v-status style="margin-top:12px"></div>
       </div>
       <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>
@@ -995,11 +1004,13 @@ VIEWS.deposit = async () => {
       onChange: (id) => { selectedId = id; },
     });
     if (usedProvider && usedProvider.id === 'other') dd.setValue('other');
-    const netSel = host.querySelector('[data-v-network]');
-    const txInput = host.querySelector('[data-v-tx]');
-    if (netSel && txInput) netSel.onchange = () => { txInput.placeholder = netSel.value === 'arb' ? '0x...' : (netSel.value === 'btc' ? '64-character Bitcoin TXID' : '64-character TRON TX hash'); };
 
+    const fileEl = host.querySelector('[data-v-slip-file]');
+    const nameEl = host.querySelector('[data-v-slip-name]');
+    const previewEl = host.querySelector('[data-v-slip-preview]');
+    const submitBtn = host.querySelector('[data-v-submit]');
     const statusBox = host.querySelector('[data-v-status]');
+
     const paintStatus = (kind, title, message, extraHtml = '') => {
       const colors = kind === 'ok' ? ['#ecfdf5', '#a7f3d0', '#065f46'] : kind === 'err' ? ['#fef2f2', '#fecaca', '#991b1b'] : ['#fffbeb', '#fde68a', '#92400e'];
       statusBox.innerHTML = `<div style="border:1px solid ${colors[1]};background:${colors[0]};color:${colors[2]};border-radius:12px;padding:12px;font-size:12px;line-height:1.55">
@@ -1008,80 +1019,100 @@ VIEWS.deposit = async () => {
         ${extraHtml || ''}
       </div>`;
     };
+    paintStatus('', '', '');
 
-    const pollStatus = (txHash) => {
-      stopPoll();
-      pollTimer = setInterval(async () => {
-        try {
-          const net = (host.querySelector('[data-v-network]') && host.querySelector('[data-v-network]').value) || 'trc20';
-          const r = await api(`/api/deposit-status?txHash=${encodeURIComponent(txHash)}&network=${encodeURIComponent(net)}`);
-          if (r && r.status === 'COMPLETED') {
-            stopPoll();
-            paintStatus('ok', tr('verifiedTitle'), r.message || tr('verifiedTitle'), txLinkHtml(txHash));
-          } else if (r && (r.status === 'FAILED' || r.status === 'REJECTED')) {
-            stopPoll();
-            paintStatus('err', tr('failedTitle'), r.message || tr('failedTitle'), txLinkHtml(txHash));
-          } else if (r && r.message) {
-            paintStatus('pending', tr('pendingTitle'), r.message, txLinkHtml(txHash));
-          }
-        } catch (_) {}
-      }, 10000);
-    };
-    const txLinkHtml = (txHash) => {
-      if (!txHash) return '';
-      const net = (host.querySelector('[data-v-network]') && host.querySelector('[data-v-network]').value) || 'trc20';
-      const url = net === 'btc' ? `https://mempool.space/tx/${encodeURIComponent(txHash)}` : (net === 'arb' ? `https://arbiscan.io/tx/${encodeURIComponent(txHash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(txHash.replace(/^0x/i, ''))}`);
-      return `<div style="margin-top:6px"><a href="${url}" target="_blank" rel="noopener" style="text-decoration:underline;word-break:break-all">${esc(txHash)} ↗</a></div>`;
+    host.querySelector('[data-v-slip-choose]').onclick = () => fileEl.click();
+    fileEl.onchange = async () => {
+      const f = fileEl.files && fileEl.files[0];
+      if (!f) return;
+      slipData = ''; slipType = ''; slipName = '';
+      previewEl.innerHTML = '';
+      nameEl.textContent = '';
+      submitBtn.disabled = true;
+      const isImage = /^image\/(png|jpe?g|webp|gif)$/i.test(f.type || '');
+      const isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+      if (!isImage && !isPdf) { paintStatus('err', tr('failedTitle'), tr('paymentSlipBadType')); return; }
+      if (f.size > MAX_SLIP_BYTES) { paintStatus('err', tr('failedTitle'), tr('paymentSlipTooLarge')); return; }
+      try {
+        if (isPdf) {
+          slipData = await new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(String(fr.result || ''));
+            fr.onerror = () => reject(new Error('read failed'));
+            fr.readAsDataURL(f);
+          });
+          if (!/^data:application\/pdf;base64,/i.test(slipData)) throw new Error('bad pdf');
+          slipType = 'application/pdf';
+          slipName = f.name || 'payment-slip.pdf';
+          previewEl.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-top:10px;border:1px solid #e6e8ec;border-radius:12px;padding:10px 12px;background:#fff"><span style="font-size:20px">📄</span><div style="min-width:0;flex:1"><b style="font-size:12px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(slipName)}</b><span style="font-size:10.5px;color:#6b7280">PDF · ${(f.size / 1024).toFixed(0)} KB</span></div></div>`;
+        } else {
+          slipData = await readImage(f, 1400, 0.82);
+          slipType = (slipData.match(/^data:([^;]+);base64,/i) || [])[1] || 'image/jpeg';
+          slipName = f.name || 'payment-slip.jpg';
+          previewEl.innerHTML = `<img class="ap-slip-preview" src="${slipData}" alt="Payment slip preview" />`;
+        }
+        nameEl.textContent = slipName;
+        submitBtn.disabled = false;
+        paintStatus('', '', '');
+        guide('deposit:slip', { provider: selectedId || 'other', file: slipName, kind: isPdf ? 'pdf' : 'image' });
+      } catch (err) {
+        console.error('payment slip read failed', err);
+        slipData = ''; slipType = ''; slipName = '';
+        previewEl.innerHTML = ''; nameEl.textContent = '';
+        paintStatus('err', tr('failedTitle'), tr('paymentSlipReadError'));
+      }
     };
 
     const submit = async () => {
       const amountEl = host.querySelector('[data-v-amount]');
-      const txEl = host.querySelector('[data-v-tx]');
-      const btn = host.querySelector('[data-v-submit]');
-      const amount = Number(amountEl.value);
-      const txHash = String(txEl.value || '').trim();
       const netEl = host.querySelector('[data-v-network]');
+      const amount = Number(amountEl.value);
       const network = netEl && netEl.value === 'btc' ? 'btc' : (netEl && netEl.value === 'arb' ? 'arb' : 'trc20');
       if (!(amount > 0)) return toast(tr('amountSent') + ' > 0', 'err');
-      if (network === 'trc20') {
-        if (!/^[0-9a-fA-F]{64}$/.test(txHash.replace(/^0x/i, ''))) return toast('Invalid TRON transaction hash (64 hex characters).', 'err');
-      } else if (network === 'btc') {
-        if (!/^[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Bitcoin transaction ID (64 hex characters).', 'err');
-      } else if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Arbitrum transaction hash (0x + 64 hex).', 'err');
+      if (!slipData) return paintStatus('err', tr('failedTitle'), tr('paymentSlipRequired'));
       const provObj = providers.find((p) => p.id === selectedId);
-      const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : selectedId);
-      lastTx = txHash;
-      btn.disabled = true; btn.textContent = '...';
-      paintStatus('pending', tr('pendingTitle'), tr('pendingMsg'), txLinkHtml(txHash));
+      const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : (selectedId || 'Other'));
+      const asset = network === 'btc' ? 'BTC' : 'USDT';
+      submitBtn.disabled = true;
+      const label = submitBtn.textContent;
+      submitBtn.textContent = tr('paymentSlipSubmitting');
+      paintStatus('pending', tr('pendingTitle'), tr('paymentSlipSubmitting'));
       try {
-        const r = await api('/api/verify-manual-deposit', { method: 'POST', body: JSON.stringify({ provider: providerName, amount, txHash, network }) });
-        if (r && r.status === 'COMPLETED') {
-          stopPoll();
-          paintStatus('ok', tr('verifiedTitle'), r.message || 'Deposit verified and credited.', txLinkHtml(txHash));
-        } else if (r && r.status === 'FAILED') {
-          stopPoll();
-          paintStatus('err', tr('failedTitle'), r.message || 'Verification failed.', txLinkHtml(txHash));
-        } else {
-          const msg = r && r.message ? r.message : tr('pendingMsg');
-          paintStatus('pending', tr('pendingTitle'), msg, txLinkHtml(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
-          const retry = statusBox.querySelector('[data-v-retry]');
-          if (retry) retry.onclick = () => submit();
-          pollStatus(txHash);
-        }
+        const r = await api('/api/provider-deposits', {
+          method: 'POST',
+          body: JSON.stringify({
+            provider: providerName,
+            provider_id: selectedId || '',
+            network,
+            asset,
+            amount,
+            fiat_amount: state.amount || null,
+            fiat_currency: state.currency || null,
+            slip: slipData,
+            slip_name: slipName,
+            slip_type: slipType,
+          }),
+        });
+        const dep = (r && r.deposit) || {};
+        guide('deposit:submit', { network, amount, slip: slipName });
+        paintStatus('ok', tr('paymentSlipSubmittedTitle'), tr('paymentSlipSubmitted', { amount: Number(dep.amount || amount).toFixed(2), provider: providerName }),
+          `<div style="margin-top:8px;font-size:11px">${esc(tr('paymentSlipPending'))}</div>
+           <div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-v-done>${esc(tr('backToDeposit'))}</button></div>`);
+        const done = statusBox.querySelector('[data-v-done]');
+        if (done) done.onclick = () => renderHome();
+        fileEl.disabled = true;
+        host.querySelector('[data-v-slip-choose]').disabled = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = tr('paymentSlipSubmittedBtn');
+        try { await api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount, asset, network, provider: providerName, slip: true }) }); } catch (_) {}
       } catch (err) {
-        const msg = (err && err.message) || 'Verification request failed.';
-        if (/sign in|401|403/i.test(msg)) paintStatus('err', tr('failedTitle'), msg, txLinkHtml(txHash));
-        else {
-          paintStatus('pending', tr('pendingTitle'), msg || tr('pendingMsg'), txLinkHtml(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
-          const retry = statusBox.querySelector('[data-v-retry]');
-          if (retry) retry.onclick = () => submit();
-          pollStatus(txHash);
-        }
-      } finally {
-        btn.disabled = false; btn.textContent = tr('submitVerification');
+        const msg = (err && err.message) || 'Upload failed. Please try again.';
+        paintStatus('err', tr('failedTitle'), msg);
+        submitBtn.textContent = label;
+        submitBtn.disabled = !slipData;
       }
     };
-    host.querySelector('[data-v-submit]').onclick = submit;
+    submitBtn.onclick = submit;
     host.querySelector('[data-verify-back]').onclick = () => { stopPoll(); renderHome(); };
   };
 

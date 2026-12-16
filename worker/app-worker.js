@@ -24143,6 +24143,39 @@ async function apEnsureManualSchema(env) {
   ).run();
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_crypto_slip_user ON crypto_slip_deposits (user_id, id DESC)').run().catch(() => {});
   await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_slip_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT'").run().catch(() => {});
+  /* Provider deposit slips: after paying through a provider the investor uploads
+     the payment slip (image or PDF) instead of a transaction hash. There is no
+     on-chain check in this flow — the deposit waits in a pending queue until an
+     admin approves (credits the balance) or rejects it. */
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS provider_slip_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER NOT NULL,
+       provider TEXT NOT NULL DEFAULT '',
+       provider_id TEXT NOT NULL DEFAULT '',
+       network TEXT NOT NULL DEFAULT 'TRC20',
+       asset TEXT NOT NULL DEFAULT 'USDT',
+       amount REAL NOT NULL DEFAULT 0,
+       fiat_amount REAL,
+       fiat_currency TEXT,
+       slip TEXT NOT NULL DEFAULT '',
+       slip_name TEXT,
+       slip_type TEXT,
+       slip_key TEXT,
+       status TEXT NOT NULL DEFAULT 'PENDING',
+       reason TEXT,
+       credited INTEGER NOT NULL DEFAULT 0,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       reviewed_by TEXT,
+       reviewed_at TEXT
+     )`
+  ).run();
+  try { await env.DB.prepare('ALTER TABLE provider_slip_deposits ADD COLUMN fiat_amount REAL').run(); } catch (_) {}
+  try { await env.DB.prepare('ALTER TABLE provider_slip_deposits ADD COLUMN fiat_currency TEXT').run(); } catch (_) {}
+  try { await env.DB.prepare('ALTER TABLE provider_slip_deposits ADD COLUMN slip_key TEXT').run(); } catch (_) {}
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_provider_slip_user ON provider_slip_deposits (user_id, id DESC)').run().catch(() => {});
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_provider_slip_status ON provider_slip_deposits (status, id DESC)').run().catch(() => {});
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_provider_slip_once ON ledger (reference_id) WHERE entry_type = 'PROVIDER_SLIP_DEPOSIT'").run().catch(() => {});
   apManualSchemaReady = true;
 }
 async function apArbRpc(env, method, params) {
@@ -24787,6 +24820,59 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   const fresh = await env.DB.prepare('SELECT * FROM crypto_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
   return { credited: true, already: false, deposit: fresh || dep };
 }
+async function apCreditProviderSlipDeposit(env, dep, reviewer, opts = {}) {
+  await apEnsureManualSchema(env);
+  const override = Number(opts.amount);
+  const amount = Math.round((Number.isFinite(override) && override > 0 ? override : (Number(dep.amount) || 0)) * 1e6) / 1e6;
+  if (!(amount > 0)) return { credited: false, already: false, error: 'Enter the amount that was sent before approving.' };
+  const asset = ['BTC', 'BITCOIN'].includes(String(dep.asset || dep.network || '').toUpperCase()) ? 'BTC' : 'USDT';
+  let usdValue = amount;
+  if (asset === 'BTC') {
+    const px = await prices(env).catch(() => ({}));
+    usdValue = Math.round(amount * (Number(px && px.BTC) || 0) * 100) / 100;
+    if (!(usdValue > 0)) usdValue = amount;
+  }
+  /* Idempotent claim: only the first admin action flips credited 0 -> 1. */
+  const claim = await env.DB.prepare(
+    `UPDATE provider_slip_deposits SET status = 'APPROVED', credited = 1, amount = ?,
+       reviewed_by = COALESCE(reviewed_by, ?), reviewed_at = datetime('now')
+     WHERE id = ? AND credited = 0`
+  ).bind(amount, reviewer || 'admin', dep.id).run();
+  const changed = Number(claim && claim.meta && claim.meta.changes) || 0;
+  if (!changed) {
+    const fresh = await env.DB.prepare('SELECT * FROM provider_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+    return { credited: false, already: true, deposit: fresh || dep };
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+       VALUES (?, 'deposit', 'PROVIDER_SLIP_DEPOSIT', ?, ?, ?, 'PROVIDER_SLIP_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, usdValue, asset, `Provider deposit slip #${dep.id} via ${dep.provider || 'provider'} (${amount} ${asset})`, dep.id, `PSLIP-${dep.id}`, reviewer || 'admin').run();
+  } catch (e) {
+    const hit = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'PROVIDER_SLIP_DEPOSIT' AND reference_id = ? LIMIT 1").bind(dep.id).first().catch(() => null);
+    if (!hit) {
+      await env.DB.prepare("UPDATE provider_slip_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+      throw e;
+    }
+  }
+  await creditAssetUnits(env, dep.user_id, asset, amount).catch(async (e) => {
+    await env.DB.prepare("UPDATE provider_slip_deposits SET credited = 0, status = 'PENDING' WHERE id = ?").bind(dep.id).run().catch(() => {});
+    throw e;
+  });
+  await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {});
+  try {
+    await notify(env, dep.user_id, {
+      title: 'Provider deposit approved and credited',
+      body: `${amount} ${asset} was credited to your deposit balance.`,
+      kind: 'success',
+      action_url: '/dashboard',
+      action_lbl: 'Open dashboard'
+    });
+  } catch (_) {}
+  const fresh = await env.DB.prepare('SELECT * FROM provider_slip_deposits WHERE id = ?').bind(dep.id).first().catch(() => null);
+  return { credited: true, already: false, deposit: fresh || dep };
+}
+
 /* Notify every admin inside the panel and on their linked Telegram account
    whenever an investor submits a deposit for review. Returns how many
    Telegram chats received it. */
@@ -24856,6 +24942,166 @@ async function apProviderRoutes(ctx) {
         btc: { label: 'Bitcoin (BTC · on-chain)', address: wallets.admin_btc_address, primary: false, backup: true },
         solana: { label: 'USDT Solana (SOL)', address: wallets.admin_usdt_solana, optional: true }
       }
+    });
+  }
+
+  /* ---- Provider deposit slips (image / PDF) ------------------------------
+     The investor pays through a provider and uploads the payment slip instead
+     of a transaction hash. Nothing is checked on-chain here: the deposit lands
+     in a PENDING queue and an admin approves (credits the balance) or rejects
+     it from Admin -> Deposits -> Provider deposits. */
+  const PSLIP_MAX_CHARS = 14e6;          /* ~10 MB file as base64 */
+  const PSLIP_INLINE_CHARS = 1.2e6;      /* bigger slips go to KV, not the row */
+  const pslipNet = (raw) => {
+    const n = String(raw || '').trim().toUpperCase();
+    if (['BTC', 'BITCOIN'].includes(n)) return { network: 'BTC', asset: 'BTC' };
+    if (['ARB', 'ARBITRUM', 'ARBONE', 'EVM', 'BEP20', 'BSC'].includes(n)) return { network: 'ARB', asset: 'USDT' };
+    if (['SOL', 'SOLANA'].includes(n)) return { network: 'SOL', asset: 'USDT' };
+    return { network: 'TRC20', asset: 'USDT' };
+  };
+  const pslipDataUrl = /^data:(image\/(?:png|jpe?g|webp|gif)|application\/pdf);base64,/i;
+
+  if (path === '/api/provider-deposits' && method === 'POST') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const b = await body();
+    const slip = String(b.slip || '');
+    if (!pslipDataUrl.test(slip) || slip.length < 60) return bad('Upload a payment slip image (PNG, JPG, WebP) or a PDF.', 400);
+    if (slip.length > PSLIP_MAX_CHARS) return bad('That payment slip is too large — keep it under 10 MB.', 400);
+    const amount = Number(b.amount);
+    if (!(amount > 0) || !Number.isFinite(amount)) return bad('Enter the amount you sent.', 400);
+    const providerName = String(b.provider || '').trim().slice(0, 80) || 'Other';
+    const providerId = String(b.provider_id || '').trim().toLowerCase().slice(0, 40);
+    const net = pslipNet(b.network);
+    const asset = ['BTC', 'BITCOIN'].includes(String(b.asset || '').trim().toUpperCase()) ? 'BTC' : net.asset;
+    const mime = (slip.match(/^data:([^;]+);base64,/i) || [])[1] || 'image/jpeg';
+    const slipName = String(b.slip_name || (mime === 'application/pdf' ? 'payment-slip.pdf' : 'payment-slip.jpg')).slice(0, 160);
+    const fiatAmount = Number(b.fiat_amount) > 0 ? Math.round(Number(b.fiat_amount) * 100) / 100 : null;
+    const fiatCurrency = b.fiat_currency ? String(b.fiat_currency).trim().toUpperCase().slice(0, 8) : null;
+
+    /* Small slips stay in the row (same pattern as crypto_slip_deposits); a big
+       PDF/image goes to KV so the database row stays light. */
+    let slipInline = slip;
+    let slipKey = null;
+    if (slip.length > PSLIP_INLINE_CHARS && env.CACHE && typeof env.CACHE.put === 'function') {
+      slipKey = 'pslip:' + crypto.randomUUID();
+      try {
+        await env.CACHE.put(slipKey, slip, { expirationTtl: 90 * 24 * 3600 });
+        slipInline = '';
+      } catch (_) { slipKey = null; slipInline = slip; }
+    }
+    const ins = await env.DB.prepare(
+      `INSERT INTO provider_slip_deposits (user_id, provider, provider_id, network, asset, amount, fiat_amount, fiat_currency, slip, slip_name, slip_type, slip_key, status, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+    ).bind(user.id, providerName, providerId, net.network, asset, Math.round(amount * 1e6) / 1e6, fiatAmount, fiatCurrency, slipInline, slipName, mime, slipKey, 'Payment slip received — waiting for admin approval').run();
+    const id = ins && ins.meta ? ins.meta.last_row_id : null;
+    await notifyAdminsDeposit(env, {
+      title: 'New provider deposit slip to review',
+      body: `${user.full_name || user.email} paid via ${providerName} and uploaded a payment slip for ${amount} ${asset} (${net.network === 'BTC' ? 'Bitcoin' : (net.network === 'ARB' ? 'Arbitrum One' : 'TRC20')}).`,
+      actionUrl: '/admin?tab=deposits',
+      actionLbl: 'Review provider deposit',
+      tgHtml: `<b>New provider deposit slip to review</b>\nInvestor: ${esc(user.full_name || user.email || '#' + user.id)}\nProvider: ${esc(providerName)}\nAmount: <b>${esc(String(amount))} ${esc(asset)}</b>\nNetwork: ${esc(net.network === 'BTC' ? 'Bitcoin' : (net.network === 'ARB' ? 'Arbitrum One' : 'TRC20'))}\nStatus: waiting for admin approval`
+    }).catch(() => {});
+    return json({
+      ok: true,
+      status: 'PENDING',
+      message: 'Payment slip received. Your deposit is pending admin approval.',
+      deposit: { id, provider: providerName, provider_id: providerId, network: net.network, asset, amount: Math.round(amount * 1e6) / 1e6, status: 'PENDING', slip_name: slipName }
+    });
+  }
+  if (path === '/api/provider-deposits/mine' && method === 'GET') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT id, provider, provider_id, network, asset, amount, fiat_amount, fiat_currency, slip_name, slip_type, status, reason, credited, created_at, reviewed_at
+         FROM provider_slip_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50`
+    ).bind(user.id).all().catch(() => ({ results: [] }));
+    return json({ ok: true, deposits: results || [] });
+  }
+  const pslipUserMatch = path.match(/^\/api\/provider-deposits\/(\d+)$/);
+  if (pslipUserMatch && method === 'GET') {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureManualSchema(env);
+    const dep = await env.DB.prepare(
+      `SELECT id, provider, provider_id, network, asset, amount, fiat_amount, fiat_currency, slip_name, slip_type, status, reason, credited, created_at, reviewed_at
+         FROM provider_slip_deposits WHERE id = ? AND user_id = ? LIMIT 1`
+    ).bind(Number(pslipUserMatch[1]), user.id).first().catch(() => null);
+    if (!dep) return bad('Provider deposit not found.', 404);
+    return json({ ok: true, deposit: dep });
+  }
+  if (path === '/api/admin/provider-deposits' && method === 'GET') {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const statusQ = String(url.searchParams.get('status') || '').trim().toUpperCase();
+    const where = statusQ ? "WHERE UPPER(d.status) = ?" : '';
+    const stmt = env.DB.prepare(
+      `SELECT d.id, d.user_id, d.provider, d.provider_id, d.network, d.asset, d.amount, d.fiat_amount, d.fiat_currency,
+              d.slip_name, d.slip_type, d.status, d.reason, d.credited, d.created_at, d.reviewed_by, d.reviewed_at,
+              CASE WHEN d.slip IS NOT NULL AND d.slip <> '' THEN 1 ELSE 0 END AS has_slip_inline,
+              CASE WHEN d.slip_key IS NOT NULL AND d.slip_key <> '' THEN 1 ELSE 0 END AS has_slip_kv,
+              u.full_name AS user_name, u.username, u.email AS user_email
+         FROM provider_slip_deposits d LEFT JOIN users u ON u.id = d.user_id
+         ${where}
+        ORDER BY d.id DESC LIMIT 200`
+    );
+    const { results } = await (statusQ ? stmt.bind(statusQ) : stmt).all().catch(() => ({ results: [] }));
+    const rows = (results || []).map((r) => Object.assign({}, r, { has_slip: !!(Number(r.has_slip_inline) || Number(r.has_slip_kv)) }));
+    return json({ ok: true, deposits: rows });
+  }
+  const pslipAdminMatch = path.match(/^\/api\/admin\/provider-deposits\/(\d+)\/(slip|approve|reject)$/);
+  if (pslipAdminMatch && (method === 'GET' || method === 'POST')) {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureManualSchema(env);
+    const id = Number(pslipAdminMatch[1]);
+    const action = pslipAdminMatch[2];
+    const dep = await env.DB.prepare('SELECT * FROM provider_slip_deposits WHERE id = ?').bind(id).first().catch(() => null);
+    if (!dep) return bad('Provider deposit not found.', 404);
+    const reviewer = auth.user.username || auth.user.email || 'admin';
+    if (action === 'slip') {
+      let slip = String(dep.slip || '');
+      if (!slip && dep.slip_key) {
+        try { slip = String(await env.CACHE.get(dep.slip_key) || ''); } catch (_) { slip = ''; }
+      }
+      if (!slip) return bad('No payment slip is stored for this deposit.', 404);
+      return json({ ok: true, slip, slip_type: dep.slip_type || (slip.startsWith('data:application/pdf') ? 'application/pdf' : 'image/jpeg'), slip_name: dep.slip_name || 'payment-slip' });
+    }
+    if (action === 'reject') {
+      if (Number(dep.credited) === 1) return bad('This deposit is already approved and credited; it cannot be rejected.', 409);
+      const reason = String((await body()).reason || 'Rejected by admin').slice(0, 300);
+      await env.DB.prepare("UPDATE provider_slip_deposits SET status = 'REJECTED', reason = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ? AND credited = 0")
+        .bind(reason, reviewer, id).run();
+      try {
+        await notify(env, dep.user_id, {
+          title: 'Provider deposit declined',
+          body: `Your provider deposit slip was declined. ${reason}`,
+          kind: 'error', action_url: '/deposit', action_lbl: 'Submit a new deposit'
+        });
+      } catch (_) {}
+      return json({ ok: true, message: 'Provider deposit rejected.', status: 'REJECTED' });
+    }
+    /* approve: manual admin decision on the slip — no on-chain check */
+    if (['APPROVED', 'COMPLETED'].includes(String(dep.status).toUpperCase()) && Number(dep.credited) === 1) {
+      return json({ ok: true, message: 'This provider deposit was already approved and credited.', status: 'APPROVED', amount: Number(dep.amount) || 0 });
+    }
+    if (String(dep.status).toUpperCase() === 'REJECTED' && Number(dep.credited) !== 1) {
+      return bad('This provider deposit was rejected. Reject cannot be approved.', 409);
+    }
+    const b = await body();
+    const override = Number(b.amount);
+    const out = await apCreditProviderSlipDeposit(env, dep, reviewer, { amount: Number.isFinite(override) && override > 0 ? override : undefined });
+    if (out.error) return bad(out.error, 400);
+    const amt = Number((out.deposit && out.deposit.amount) || dep.amount) || 0;
+    return json({
+      ok: true,
+      message: out.credited ? `Provider deposit approved — ${amt} ${['BTC', 'BITCOIN'].includes(String(dep.asset || dep.network || '').toUpperCase()) ? 'BTC' : 'USDT'} credited.` : 'This provider deposit was already credited.',
+      status: 'APPROVED',
+      amount: amt,
+      credited: out.credited
     });
   }
 

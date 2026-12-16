@@ -79,6 +79,9 @@ jobs:
           node cloudflare/migrations/run-migration.mjs \
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-15-provider-choice.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-16-provider-slip-deposits.sql
 
       - name: Build site archive + manifest for the admin download button
         if: env.CF_TOKEN != ''

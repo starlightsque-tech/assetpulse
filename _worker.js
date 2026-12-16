@@ -1062,6 +1062,22 @@ export default {
     if (avatarList && request.method === 'GET') {
       return withUserAvatars(await proxy(request, url, env), env, avatarList[0], avatarList[1]);
     }
+    /* Provider deposit slips: the investor uploads a payment slip (image/PDF)
+       instead of a tx hash and an admin approves/rejects it manually. These
+       routes live on the app Worker; the edge forwards them explicitly and
+       never caches the response (slips, statuses and credits must be fresh). */
+    if (url.pathname === '/api/provider-deposits'
+      || url.pathname.startsWith('/api/provider-deposits/')
+      || url.pathname === '/api/admin/provider-deposits'
+      || url.pathname.startsWith('/api/admin/provider-deposits/')) {
+      const res = await proxy(request, url, env);
+      const headers = new Headers(res.headers);
+      headers.set('cache-control', 'no-store');
+      headers.delete('content-length');
+      headers.delete('content-encoding');
+      headers.set('x-ap-via', 'pages-provider-deposits');
+      return new Response(res.body, { status: res.status, headers });
+    }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     /* tawk.to was removed in favour of the Zoho SalesIQ widget. Keep the old
        bootstrap path from silently returning the SPA shell as JavaScript. */

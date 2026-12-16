@@ -1993,6 +1993,105 @@ export const EXTRA_ADMIN_TABS = {
         catch (err) { toast(err.message || 'Reject failed.', 'err'); b.disabled = false; }
       }));
     } catch (_) {}
+    /* Provider deposits paid via a provider and submitted with a payment slip
+       (image/PDF). No on-chain check: the admin reviews the slip and approves
+       (credits the balance) or rejects it here. */
+    try {
+      const pdRes = await api('/api/admin/provider-deposits');
+      const pds = (pdRes && pdRes.deposits) || [];
+      const pendingPd = pds.filter((d) => !['APPROVED', 'COMPLETED', 'REJECTED'].includes(String(d.status || '').toUpperCase()));
+      const pw = document.createElement('div');
+      pw.className = 'card p-4 mt-3';
+      pw.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Provider deposits — payment slip review</h2><span class="badge-on">${pendingPd.length} pending / ${pds.length} total</span></div>
+        <p class="mt-1 text-[11px] text-muted">Submitted after paying via a provider with a payment slip instead of a transaction hash. Approving credits the investor's balance; rejecting sends them the reason. No on-chain check is performed in this flow.</p>
+        <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Provider</th><th>Network</th><th>Amount</th><th>Slip</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+        ${pds.map((d) => {
+          const asset = String(d.asset || (['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'BTC' : 'USDT')).toUpperCase() === 'BTC' ? 'BTC' : 'USDT';
+          const netLabel = ['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'Bitcoin (BTC)' : (String(d.network || '').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)');
+          const done = ['APPROVED', 'COMPLETED'].includes(String(d.status || '').toUpperCase());
+          const rejected = String(d.status || '').toUpperCase() === 'REJECTED';
+          return `<tr>
+            <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')} · #${esc(String(d.id))}</div></td>
+            <td><b>${esc(d.provider || 'Other')}</b></td>
+            <td class="text-[11px]">${esc(netLabel)}</td>
+            <td class="numeric">${Number(d.amount || 0).toFixed(asset === 'BTC' ? 6 : 2)} ${esc(asset)}${d.fiat_amount ? `<div class="text-[10px] text-muted">${esc(String(d.fiat_amount))} ${esc(String(d.fiat_currency || ''))}</div>` : ''}</td>
+            <td>${d.has_slip ? `<button type="button" class="btn btn-ghost btn-sm" data-pd-slip="${esc(String(d.id))}">${String(d.slip_type || '').includes('pdf') ? '📄 View PDF' : 'View slip'}</button><div class="mt-1" data-pd-thumb="${esc(String(d.id))}"></div>` : '<span class="text-[10px] text-muted">no slip</span>'}</td>
+            <td class="text-[11px]">${esc(dateShort(d.created_at))}</td>
+            <td><span class="${done ? 'badge-live' : rejected ? 'badge-warn' : 'badge-on'}">${esc(done ? 'APPROVED' : (rejected ? 'REJECTED' : (d.status || 'PENDING')))}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}${d.reviewed_by ? `<div class="text-[10px] text-muted">by ${esc(d.reviewed_by)}</div>` : ''}</td>
+            <td><div class="flex flex-wrap gap-1">
+              ${done ? '<span class="badge-live">Approved ✓</span>' : (rejected ? '<span class="text-[10px] text-muted">Rejected</span>' : `<button type="button" class="btn btn-green btn-sm" data-pd-approve="${esc(String(d.id))}" data-pd-amount="${esc(String(d.amount || 0))}" data-pd-asset="${esc(asset)}">Approve &amp; credit</button>
+              <button type="button" class="btn btn-ghost btn-sm text-red-600" data-pd-reject="${esc(String(d.id))}">Reject</button>`)}
+            </div></td>
+          </tr>`;
+        }).join('') || '<tr><td colspan="8" class="py-4 text-center text-[12px] text-muted">No provider deposit slips yet.</td></tr>'}
+        </tbody></table></div>`;
+      panel.appendChild(pw);
+
+      const openSlipModal = (id, slip, type, name) => {
+        const isPdf = String(type || '').includes('pdf') || String(slip || '').startsWith('data:application/pdf');
+        const box = document.createElement('div');
+        box.style.cssText = 'position:fixed;inset:0;z-index:2147483400;background:rgba(15,23,42,.72);display:grid;place-items:center;padding:16px';
+        box.innerHTML = `<div style="background:#fff;border-radius:14px;padding:12px;max-width:min(720px,100%);max-height:90vh;overflow:auto"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px"><b style="font-size:13px">Provider deposit slip #${esc(String(id))}${name ? ' · ' + esc(name) : ''}</b><button type="button" style="border:0;background:#eef0f4;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer" data-pd-x>Close</button></div>${isPdf ? `<iframe src="${slip}" title="Payment slip PDF" style="width:100%;height:min(72vh,640px);border:1px solid #e6e8ec;border-radius:10px"></iframe>` : `<img src="${slip}" alt="Payment slip" style="width:100%;border-radius:10px;border:1px solid #e6e8ec" />`}</div>`;
+        document.body.appendChild(box);
+        box.addEventListener('click', (e) => { if (e.target === box || e.target.hasAttribute('data-pd-x')) box.remove(); });
+      };
+      const loadSlip = async (id) => {
+        const r = await api(`/api/admin/provider-deposits/${id}/slip`);
+        if (!r || !r.slip) throw new Error('No payment slip is stored for this deposit.');
+        return r;
+      };
+      pw.querySelectorAll('[data-pd-slip]').forEach((b) => (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const r = await loadSlip(b.dataset.pdSlip);
+          openSlipModal(b.dataset.pdSlip, r.slip, r.slip_type, r.slip_name);
+        } catch (err) { toast(err.message || 'Could not load slip.', 'err'); } finally { b.disabled = false; }
+      }));
+      /* Thumbnails for pending rows, loaded one at a time so a long queue does not
+         fire dozens of parallel requests. Clicking a thumbnail enlarges it. */
+      (async () => {
+        for (const d of pendingPd.slice(0, 12)) {
+          if (!d.has_slip) continue;
+          const host = pw.querySelector(`[data-pd-thumb="${d.id}"]`);
+          if (!host || !document.body.contains(host)) continue;
+          try {
+            const r = await loadSlip(d.id);
+            if (!document.body.contains(host)) continue;
+            const isPdf = String(r.slip_type || '').includes('pdf');
+            host.innerHTML = isPdf
+              ? `<button type="button" style="border:1px solid #e6e8ec;background:#fff;border-radius:8px;padding:4px 8px;font-size:10.5px;cursor:pointer" data-pd-enlarge="${esc(String(d.id))}">📄 PDF</button>`
+              : `<img src="${r.slip}" alt="Slip thumbnail" data-pd-enlarge="${esc(String(d.id))}" style="height:64px;max-width:96px;object-fit:cover;border-radius:8px;border:1px solid #e6e8ec;cursor:zoom-in;display:block" />`;
+            const el = host.querySelector('[data-pd-enlarge]');
+            if (el) el.onclick = () => openSlipModal(d.id, r.slip, r.slip_type, r.slip_name);
+          } catch (_) {}
+        }
+      })();
+      pw.querySelectorAll('[data-pd-approve]').forEach((b) => (b.onclick = async () => {
+        const suggested = b.dataset.pdAmount || '';
+        const typed = prompt(`Approve this provider deposit and credit the investor?\n\nAmount (${b.dataset.pdAsset || 'USDT'}):`, suggested);
+        if (typed === null) return;
+        const amount = Number(String(typed).replace(',', '.'));
+        if (!(amount > 0)) return toast('Enter a valid amount to credit.', 'err');
+        b.disabled = true; b.textContent = 'Crediting…';
+        try {
+          const r = await api(`/api/admin/provider-deposits/${b.dataset.pdApprove}/approve`, { method: 'POST', body: JSON.stringify({ amount }) });
+          toast(r.message || 'Approved and credited.');
+          try { if (typeof window.__apDepRefresh === 'function') window.__apDepRefresh(); } catch (_) {}
+          EXTRA_ADMIN_TABS.deposits(panel);
+        } catch (err) { toast(err.message || 'Approval failed.', 'err'); b.disabled = false; b.textContent = 'Approve & credit'; }
+      }));
+      pw.querySelectorAll('[data-pd-reject]').forEach((b) => (b.onclick = async () => {
+        const reason = prompt('Reason for rejecting this provider deposit (shown to the investor):', 'Payment slip could not be confirmed');
+        if (reason === null) return;
+        b.disabled = true;
+        try {
+          const r = await api(`/api/admin/provider-deposits/${b.dataset.pdReject}/reject`, { method: 'POST', body: JSON.stringify({ reason: reason || 'Rejected by admin' }) });
+          toast(r.message || 'Rejected.');
+          try { if (typeof window.__apDepRefresh === 'function') window.__apDepRefresh(); } catch (_) {}
+          EXTRA_ADMIN_TABS.deposits(panel);
+        } catch (err) { toast(err.message || 'Reject failed.', 'err'); b.disabled = false; }
+      }));
+    } catch (_) {}
     panel.querySelectorAll('[data-slip]').forEach((b) => (b.onclick = () => {
       const row = deposits.find((d) => String(d.id) === String(b.dataset.slip));
       if (!row || !row.slip) return;
