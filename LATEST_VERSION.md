@@ -6,12 +6,12 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.16-1012` |
+| Version | `2026.12.16-1130` |
 | Published at | `2026-12-16 10:13 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
 | Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-1110` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `main` after the `/signup` fix (create-account page restored; `/signup` no longer 308s to `/login`) |
+| Build commit | `main` after the admin Site version auto-refresh + `/version.json` no-store fix |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
@@ -21,6 +21,28 @@
 | Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.16-1130
+
+- **Admin → Site version card auto-updates** (`assets/extras.js`): polls
+  `/version.json?t=<ms>` with `cache: 'no-store'` every 30 s, and immediately on
+  window focus / `visibilitychange` / `online`. Fields (version, published date,
+  commit short hash, repo URL, account id, project, build files, download link)
+  are patched in place only when they changed — no page reload, no re-render.
+  Fetch failures keep the last good values and show a quiet "last checked" hint;
+  the manual Refresh button still works. The timer stops when the card is
+  detached (tab switch).
+- **`/version.json` served by the edge with no-store** (`_worker.js`): read from
+  the asset layer with a cache-busting key, merged with the running deployment's
+  `CF_PAGES_COMMIT_SHA` when present, returned with
+  `cache-control: no-store, no-cache, must-revalidate, max-age=0`, `pragma`,
+  `expires: 0` and CDN no-store headers — never stale-cached.
+- **"Download site version" actually works**: new `tools/build-site-archive.mjs`
+  builds `download/assetpulse-site-latest.zip` (store/deflate ZIP, no deps) and
+  `download/manifest.json` (version, commit, file count, sha256) before each
+  deploy; wired into `.github/workflows/publish.yml` and `tools/publish.sh`.
+  Generated files are git-ignored and ride along with the Pages upload.
+- Cache bump: `extras.js` v71, `account.js` v132, `sw.js` build `2026.12.16-1130`.
 
 ## What changed in 2026.12.16-1110
 

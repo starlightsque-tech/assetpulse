@@ -1093,6 +1093,46 @@ export default {
        308 → /login, which is how every "Sign up" button used to land on the
        sign-in form. The clean path resolves signup.html with 200 and keeps the
        ?ref= referral code intact. */
+    /* ---- /version.json: always fresh, never edge-cached -------------------
+       The file is stamped by the publish workflow before each deploy, but a
+       Pages deployment can still be in flight or a stale CDN copy can outlive
+       a push. Serve it straight from the asset layer with a cache-busting key,
+       merge the running deployment's own commit (CF_PAGES_COMMIT_SHA, when the
+       runtime exposes it) and return no-store headers so neither the browser
+       nor the edge ever answers with an old build. */
+    if (url.pathname === '/version.json' && (request.method === 'GET' || request.method === 'HEAD')) {
+      let data = null;
+      try {
+        const asset = await env.ASSETS.fetch(new Request(new URL('/version.json?t=' + Date.now(), url.origin).toString(), {
+          method: 'GET',
+          headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+        }));
+        if (asset && asset.ok) data = await asset.json().catch(() => null);
+      } catch (_) { data = null; }
+      const liveSha = String((env && (env.CF_PAGES_COMMIT_SHA || env.CF_PAGES_COMMIT_SHA_FULL)) || '').trim();
+      const out = Object.assign({
+        version: 'unknown',
+        published_at: new Date().toISOString(),
+        git_commit: liveSha || 'unknown',
+        repo_url: 'https://github.com/starlightsque-tech/assetpulse',
+        cloudflare_account_id: 'e9df2ba58c4555fd121c9175630770ad',
+        pages_project: 'assetpulse-app',
+      }, data || {});
+      if (liveSha && (!data || !data.git_commit || data.git_commit === 'PENDING' || data.git_commit === 'unknown')) {
+        out.git_commit = liveSha;
+      }
+      out.served_from = 'pages-edge';
+      out.served_at = new Date().toISOString();
+      const headers = {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store, no-cache, must-revalidate, max-age=0',
+        'pragma': 'no-cache',
+        'expires': '0',
+        'cdn-cache-control': 'no-store',
+        'cloudflare-cdn-cache-control': 'no-store',
+      };
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify(out, null, 2) + '\n', { status: 200, headers });
+    }
     if (url.pathname === '/signup') {
       const page = await env.ASSETS.fetch(new Request(new URL('/signup', url.origin).toString(), {
         method: 'GET',

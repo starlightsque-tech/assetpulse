@@ -6,9 +6,9 @@
  * build of the app.
  */
 /* Bumped whenever the app shell changes so every installed PWA picks up the new
-   build on its next launch (2026.12.16-1110: /signup renders the create-account page; wallet provider removed, Fund account card,
+   build on its next launch (2026.12.16-1130: admin site-version auto-refresh, /version.json no-store; /signup renders the create-account page; wallet provider removed, Fund account card,
    /buy-crypto in-app provider popups). */
-const SW_BUILD = '2026.12.16-1012';
+const SW_BUILD = '2026.12.16-1130';
 self.addEventListener('install', () => {
   self.skipWaiting();
   /* Drop any cache a previous build may have created. */

@@ -12,6 +12,7 @@ cd "$(dirname "$0")/.."
 : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID}"
 
 node tools/stamp-version.mjs
+node tools/build-site-archive.mjs
 npx --yes wrangler@3 pages deploy . --project-name "${PAGES_PROJECT:-assetpulse-app}" --branch main --commit-dirty=true
 
 echo

@@ -2726,42 +2726,144 @@ export const EXTRA_ADMIN_TABS = {
   },
 
   site: async (panel) => {
-    const d = await api('/api/admin/site-version');
-    const vj = await fetch('/version.json?_=' + Date.now(), { cache: 'no-store' }).then((r) => r.json()).catch(() => null);
-    const v = vj || {};
-    const when = v.published_at || d.publishedAt;
-    panel.innerHTML = `<div class="card p-4">
-      <h2 class="display text-[13.5px] font-bold">Site version &amp; release</h2>
-      <p class="mt-1 text-[11px] text-muted">This panel updates automatically from <code>/version.json</code>, which every published build rewrites with its commit and deployment details.</p>
+    const d = await api('/api/admin/site-version').catch(() => ({}));
+    const fetchVersion = () => fetch('/version.json?t=' + Date.now(), {
+      cache: 'no-store',
+      headers: { 'cache-control': 'no-cache', pragma: 'no-cache' },
+    }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+
+    const vj = await fetchVersion();
+    let last = { v: vj || {}, d: d || {}, checkedAt: Date.now(), ok: !!vj };
+
+    const repoHref = (v) => String(v.repo_url || '').replace(/\.git$/, '');
+    const commitHref = (v) => (v.git_commit ? `${repoHref(v)}/commit/${v.git_commit}` : '');
+    const whenText = (v, d) => {
+      const w = v.published_at || d.publishedAt;
+      return w ? dateShort(w) : '—';
+    };
+
+    panel.innerHTML = `<div class="card p-4" data-site-card>
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <h2 class="display text-[13.5px] font-bold">Site version &amp; release</h2>
+          <p class="mt-1 text-[11px] text-muted">This panel updates automatically from <code>/version.json</code>, which every published build rewrites with its commit and deployment details.</p>
+        </div>
+        <span class="hidden shrink-0 rounded-full border border-line px-2 py-0.5 text-[9.5px] font-semibold text-green" data-site-live>● Live</span>
+      </div>
       <div class="mt-3 grid gap-2 sm:grid-cols-2">
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Latest published version</div><div class="display text-[16px] font-bold">${esc(v.version || d.version || '—')}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Published on</div><div class="text-[12px] font-semibold">${when ? dateShort(when) : '—'}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">GitHub repository</div><div class="text-[11.5px] font-semibold break-all">${v.repo_url ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc(v.repo_url)}">${esc(v.repo_url)}</a>` : '—'}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Commit pushed</div><div class="text-[11.5px] font-semibold break-all">${v.git_commit ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc((v.repo_url || '').replace(/\.git$/, ''))}/commit/${esc(v.git_commit)}">${esc(String(v.git_commit).slice(0, 12))}</a>` : '—'}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare account ID</div><div class="text-[11.5px] font-semibold break-all">${esc(v.cloudflare_account_id || '—')}</div></div>
-        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare Pages project</div><div class="text-[11.5px] font-semibold">${esc(v.pages_project || 'assetpulse-app')}</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Latest published version</div><div class="display text-[16px] font-bold" data-f="version">—</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Published on</div><div class="text-[12px] font-semibold" data-f="published">—</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">GitHub repository</div><div class="text-[11.5px] font-semibold break-all" data-f="repo">—</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Commit pushed</div><div class="text-[11.5px] font-semibold break-all" data-f="commit">—</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare account ID</div><div class="text-[11.5px] font-semibold break-all" data-f="account">—</div></div>
+        <div class="rounded-lg bg-page p-3"><div class="label-xs">Cloudflare Pages project</div><div class="text-[11.5px] font-semibold" data-f="project">—</div></div>
       </div>
       <div class="mt-3 flex flex-wrap gap-2">
-        <a class="btn btn-dark btn-sm" href="${esc(d.manifest?.download || '/download/assetpulse-site-latest.zip')}" download>Download site version</a>
+        <a class="btn btn-dark btn-sm" data-site-download href="${esc((d && d.manifest && d.manifest.download) || '/download/assetpulse-site-latest.zip')}" download>Download site version</a>
         <button class="btn btn-ghost btn-sm" type="button" data-site-refresh>Refresh</button>
       </div>
-      <p class="mt-2 text-[10px] text-muted">Archive contains the full published public site. Build files: ${d.manifest?.fileCount || '—'}.</p>
+      <p class="mt-2 text-[10px] text-muted">Archive contains the published site — pages, scripts, styles and data (large video media excluded). Build files: <span data-f="buildfiles">—</span>.</p>
+      <p class="mt-1 text-[10px] text-muted" data-site-checked>Checking for updates…</p>
     </div>`;
-    const rb = panel.querySelector('[data-site-refresh]');
-    if (rb) rb.onclick = () => EXTRA_ADMIN_TABS.site(panel);
-    /* keep the panel in step with the newest published build: poll the static
-       version.json and re-render as soon as its version changes */
-    clearInterval(window.__apSiteVerTimer);
-    const seenVersion = v.version || d.version || '';
-    window.__apSiteVerTimer = setInterval(async () => {
-      if (document.hidden) return;
-      if (!document.body.contains(panel)) { clearInterval(window.__apSiteVerTimer); return; }
-      const fresh = await fetch('/version.json?_=' + Date.now(), { cache: 'no-store' }).then((x) => x.json()).catch(() => null);
-      if (fresh && (fresh.version || '') !== seenVersion) {
-        clearInterval(window.__apSiteVerTimer);
-        EXTRA_ADMIN_TABS.site(panel);
+
+    const card = panel.querySelector('[data-site-card]');
+    const field = (name) => card.querySelector(`[data-f="${name}"]`);
+    const checkedEl = card.querySelector('[data-site-checked]');
+    const livePill = card.querySelector('[data-site-live]');
+
+    /* Paint only when something actually changed, so polling never disturbs a
+       button the operator is pressing or text they are selecting. */
+    const paint = (v, dd, ok) => {
+      const set = (name, html) => {
+        const el = field(name);
+        if (!el) return;
+        if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+      };
+      const setText = (name, text) => {
+        const el = field(name);
+        if (!el) return;
+        if (el.textContent !== text) el.textContent = text;
+      };
+      setText('version', v.version || dd.version || '—');
+      setText('published', whenText(v, dd));
+      set('repo', v.repo_url
+        ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc(v.repo_url)}">${esc(v.repo_url)}</a>`
+        : '—');
+      set('commit', v.git_commit
+        ? `<a class="text-blue" target="_blank" rel="noopener" href="${esc(commitHref(v))}">${esc(String(v.git_commit).slice(0, 12))}</a>`
+        : '—');
+      setText('account', v.cloudflare_account_id || '—');
+      setText('project', v.pages_project || 'assetpulse-app');
+      setText('buildfiles', String((dd.manifest && dd.manifest.fileCount) || '—'));
+      const dl = card.querySelector('[data-site-download]');
+      if (dl) {
+        const href = (dd.manifest && dd.manifest.download) || '/download/assetpulse-site-latest.zip';
+        if (dl.getAttribute('href') !== href) dl.setAttribute('href', href);
       }
-    }, 60000);
+      const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      if (checkedEl) {
+        const msg = ok
+          ? `Checked ${t} · auto-updates every 30s`
+          : `Could not reach /version.json at ${t} — showing the last known version, retrying automatically.`;
+        if (checkedEl.textContent !== msg) checkedEl.textContent = msg;
+        checkedEl.className = ok ? 'mt-1 text-[10px] text-muted' : 'mt-1 text-[10px] text-amber-600';
+      }
+      if (livePill) livePill.classList.toggle('hidden', !ok);
+    };
+
+    paint(last.v, last.d, last.ok);
+
+    /* Silent refresh: fetch /version.json, repaint in place. Returns true when
+       something changed. On failure the last good values stay on screen. */
+    const refresh = async (fromUser) => {
+      const fresh = await fetchVersion();
+      if (!card.isConnected) return false;
+      if (!fresh) {
+        last.ok = false;
+        last.checkedAt = Date.now();
+        paint(last.v, last.d, false);
+        if (fromUser) toast('Could not reach /version.json — showing the last known version.', 'err');
+        return false;
+      }
+      const keyOf = (v) => JSON.stringify([v.version, v.published_at, v.git_commit, v.repo_url, v.cloudflare_account_id, v.pages_project]);
+      const changed = keyOf(fresh) !== keyOf(last.v);
+      last.v = fresh;
+      last.ok = true;
+      last.checkedAt = Date.now();
+      paint(last.v, last.d, true);
+      return changed;
+    };
+
+    const rb = card.querySelector('[data-site-refresh]');
+    if (rb) rb.onclick = async () => {
+      rb.disabled = true;
+      const changed = await refresh(true);
+      rb.disabled = false;
+      if (changed) toast('Version details updated.');
+    };
+
+    /* Auto-update: poll every 30s, plus an immediate check when the tab comes
+       back into view, regains focus, or the network returns. No page reload. */
+    if (window.__apSiteVerCleanup) { try { window.__apSiteVerCleanup(); } catch (_) {} }
+    const timer = setInterval(() => {
+      if (!card.isConnected) { cleanup(); return; }
+      if (document.hidden) return;
+      refresh(false);
+    }, 30000);
+    const onWake = () => { if (card.isConnected && !document.hidden) refresh(false); };
+    const onVisible = () => { if (!document.hidden && card.isConnected) refresh(false); };
+    const onOnline = () => { if (card.isConnected) refresh(false); };
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    function cleanup() {
+      clearInterval(timer);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+      if (window.__apSiteVerCleanup === cleanup) window.__apSiteVerCleanup = null;
+    }
+    window.__apSiteVerCleanup = cleanup;
   },
 
   certificate: async (panel) => {

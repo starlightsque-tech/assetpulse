@@ -80,6 +80,13 @@ jobs:
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-15-provider-choice.sql
 
+      - name: Build site archive + manifest for the admin download button
+        if: env.CF_TOKEN != ''
+        run: |
+          node tools/build-site-archive.mjs
+          ls -la download/assetpulse-site-latest.zip download/manifest.json
+          cat download/manifest.json
+
       - name: Deploy to Cloudflare Pages
         if: env.CF_TOKEN != ''
         env:
