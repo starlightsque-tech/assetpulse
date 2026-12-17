@@ -7,14 +7,22 @@ page, fix and deploy of the web app shows up in the app immediately.
 | Field | Value |
 |---|---|
 | Package | `com.assetpulse.app` |
-| Version | 1.2.2 (versionCode `202612036`) |
+| Version | 1.2.6 (versionCode `202612040`) |
 | Min / target SDK | 23 / 34 |
-| Permissions | `INTERNET`, `REQUEST_INSTALL_PACKAGES` |
+| Permissions | `INTERNET`, `CAMERA`, `RECORD_AUDIO`, `REQUEST_INSTALL_PACKAGES` |
 | Served at | `/download/assetpulse-latest.apk` |
 | Update manifest | `/download/assetpulse-version.json` |
 | Signing key | `android/keys/assetpulse-release.keystore` (alias `assetpulse`, store & key password `assetpulse2026`) |
 
 ## Behaviour
+
+- **Bybit and Bitget stay in-app.** The `AssetPulseAndroid` bridge exposes
+  `openEmbeddedWebView(url, title)` / `closeEmbeddedWebView()`. The embedded
+  WebView is docked below the AssetPulse header (64dp), has JavaScript, DOM
+  storage, database, multiple windows and third-party cookies enabled, keeps
+  every http/https navigation inside itself, and handles `window.open` /
+  `target=_blank` in the same WebView. Older APKs that only expose
+  `openInternalBrowser` are also handled by the web app's legacy bridge path.
 
 - Loads the live site; the session cookie survives restarts (DOM storage + cookies on).
 - File uploads work (`<input type=file>` → system file picker), so payment slips

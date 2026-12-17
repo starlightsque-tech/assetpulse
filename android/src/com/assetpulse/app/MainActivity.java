@@ -64,8 +64,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612039;
-    private static final String VERSION_NAME = "1.2.5";
+    private static final int VERSION_CODE = 202612040;
+    private static final String VERSION_NAME = "1.2.6";
 
     private static final long CHECK_EVERY_MS = 6L * 60 * 60 * 1000;
 
@@ -266,6 +266,40 @@ public class MainActivity extends Activity {
             }
         });
         ew.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                /* target=_blank / window.open inside the exchange (Bybit, Bitget)
+                   must stay inside this same embedded WebView, never a custom tab. */
+                try {
+                    WebView.HitTestResult hit = view.getHitTestResult();
+                    String data = hit != null ? hit.getExtra() : null;
+                    if (data != null && (data.startsWith("http://") || data.startsWith("https://"))) {
+                        view.loadUrl(data);
+                        return true;
+                    }
+                    final WebView parent = view;
+                    final WebView temp = new WebView(MainActivity.this);
+                    temp.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            if (req != null && req.getUrl() != null) parent.loadUrl(req.getUrl().toString());
+                            return true;
+                        }
+                        @Override
+                        @SuppressWarnings("deprecation")
+                        public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                            if (url != null) parent.loadUrl(url);
+                            return true;
+                        }
+                    });
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(temp);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
+            }
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb,
                                              FileChooserParams params) {
@@ -606,6 +640,13 @@ public class MainActivity extends Activity {
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
             for (String h : INTERNAL_HOSTS) {
                 if (host.equals(h) || host.endsWith("." + h)) return false;
+            }
+            /* Bybit / Bitget and other embedded providers stay inside the
+               AssetPulse embedded drawer WebView, never an external browser. */
+            if (host.equals("bybit.com") || host.endsWith(".bybit.com")
+                    || host.equals("bitget.com") || host.endsWith(".bitget.com")) {
+                openEmbeddedWebViewNative(uri.toString(), host);
+                return true;
             }
             /* Keep provider / external web pages inside AssetPulse's native
                internal WebView — never hand them to Chrome. */

@@ -22,6 +22,20 @@
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
+## Android 1.2.6 / WebView drawer fix (2026.12.17)
+
+- **Bybit and Bitget open inside the AssetPulse Android app** instead of an
+  external browser. The web app (`assets/deposit-ui.js` v13) now calls the
+  native bridge for every provider before the `blocks_iframe` fallback, and
+  falls back to the legacy `AssetPulseAndroid.openInternalBrowser` bridge on
+  older installed APKs. The fallback card's launch anchor is also intercepted
+  when a native bridge exists.
+- **Android 1.2.6 (`202612040`)** rebuilt and signed: embedded WebView handles
+  `onCreateWindow` (`target=_blank` / `window.open`) in the same view, and the
+  main WebView routes Bybit/Bitget hosts to the embedded drawer. Published at
+  `/download/assetpulse-latest.apk` with updated `/download/assetpulse-version.json`.
+- Cache bump: `account.js` v139, `deposit-ui.js` v13, `internal-browser.js` v13.
+
 ## What changed in 2026.12.16-2341
 
 - **Fund Account WebView drawer API and behavior** (`assets/deposit-ui.js`,

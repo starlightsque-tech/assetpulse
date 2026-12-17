@@ -951,6 +951,45 @@ export function closeProviderInTab() {
   }
 }
 
+function nativeProviderBridge() {
+  try {
+    const b = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
+    if (!b) return null;
+    if (typeof b.openEmbeddedWebView === 'function') return { bridge: b, mode: 'embedded' };
+    if (typeof b.openInternalBrowser === 'function') return { bridge: b, mode: 'internal' };
+  } catch (_) {}
+  return null;
+}
+
+function openLegacyNativeBrowser(bridge, p, targetUrl, providerName, ctx, t) {
+  const trc20 = String(ctx.walletTrc20 || (ctx.network !== 'arb' && ctx.network !== 'btc' && ctx.network !== 'solana' ? ctx.address : '') || '').trim();
+  const arb = String(ctx.walletArb || (ctx.network === 'arb' || ctx.network === 'evm' ? ctx.address : '') || '').trim();
+  const btc = String(ctx.walletBtc || (ctx.network === 'btc' ? ctx.address : '') || '').trim();
+  const sol = String(ctx.walletSolana || (ctx.network === 'solana' ? ctx.address : '') || '').trim();
+  const network = ctx.network === 'btc' ? 'btc' : (ctx.network === 'arb' ? 'arb' : (ctx.network === 'solana' && sol ? 'solana' : 'trc20'));
+  window.__apInternalBrowserClosed = (result) => {
+    window.__apInternalBrowserClosed = null;
+    hideFundWebviewPanel(false);
+    const prev = activeDrawerContext;
+    const used = activeDrawerProvider || p;
+    activeDrawerContext = null;
+    activeDrawerProvider = null;
+    if (result === 'sent') {
+      if (prev && typeof prev.onSent === 'function') { try { prev.onSent(used); } catch (_) {} }
+    } else if (prev && typeof prev.onClose === 'function') {
+      try { prev.onClose(result || 'back'); } catch (_) {}
+    }
+  };
+  try {
+    const out = bridge.openInternalBrowser(targetUrl, providerName, String(p.id || ''), trc20, arb, sol, network);
+    if (out && typeof out.catch === 'function') out.catch(() => {});
+    return true;
+  } catch (_) {
+    window.__apInternalBrowserClosed = null;
+    return false;
+  }
+}
+
 export function openProviderInTab(provider, depositContext = {}) {
   injectDepositStyles();
   const p = provider || {};
@@ -1016,32 +1055,37 @@ export function openProviderInTab(provider, depositContext = {}) {
     }
   };
 
-  /* Android wrapper: native overlay WebView docked below the AssetPulse top bar. */
-  const nativeBridge = window.AssetPulseAndroid && typeof window.AssetPulseAndroid.openEmbeddedWebView === 'function'
-    ? window.AssetPulseAndroid
-    : null;
-  if (nativeBridge) {
+  /* Android wrapper: native embedded WebView docked below the AssetPulse top bar.
+     Works for every provider, including Bybit/Bitget that set blocks_iframe.
+     Older installed APKs only expose openInternalBrowser — use it instead of
+     falling back to an external browser tab. */
+  const native = nativeProviderBridge();
+  if (native) {
     body.innerHTML = `<div class="ap-webview-loading" role="status" aria-live="polite">
       <div class="ap-webview-spinner" aria-hidden="true"></div>
       <strong>${escapeHtml(providerName)}</strong>
       <p>Opening secure checkout…</p>
     </div>`;
-    window.__apFundWebviewClosed = (result) => {
-      window.__apFundWebviewClosed = null;
-      if (result === 'sent') finish();
-      else {
-        hideFundWebviewPanel(false);
-        const prev = activeDrawerContext;
-        activeDrawerContext = null;
-        activeDrawerProvider = null;
-        if (prev && typeof prev.onClose === 'function') { try { prev.onClose(result || 'back'); } catch (_) {} }
+    if (native.mode === 'embedded') {
+      window.__apFundWebviewClosed = (result) => {
+        window.__apFundWebviewClosed = null;
+        if (result === 'sent') finish();
+        else {
+          hideFundWebviewPanel(false);
+          const prev = activeDrawerContext;
+          activeDrawerContext = null;
+          activeDrawerProvider = null;
+          if (prev && typeof prev.onClose === 'function') { try { prev.onClose(result || 'back'); } catch (_) {} }
+        }
+      };
+      try {
+        native.bridge.openEmbeddedWebView(targetUrl, providerName);
+        return { panel, close: closeProviderInTab, finish };
+      } catch (_) {
+        window.__apFundWebviewClosed = null;
       }
-    };
-    try {
-      nativeBridge.openEmbeddedWebView(targetUrl, providerName);
+    } else if (openLegacyNativeBrowser(native.bridge, p, targetUrl, providerName, ctx, t)) {
       return { panel, close: closeProviderInTab, finish };
-    } catch (_) {
-      window.__apFundWebviewClosed = null;
     }
   }
 
@@ -1073,6 +1117,16 @@ export function openProviderInTab(provider, depositContext = {}) {
       </div>
       <div class="ap-dep-warn">${escapeHtml(t('adminWarning'))}</div>
     </div>`;
+    const launchLink = body.querySelector('[data-wv-launch]');
+    if (launchLink) launchLink.onclick = (ev) => {
+      const nb = nativeProviderBridge();
+      if (!nb) return;
+      ev.preventDefault();
+      if (nb.mode === 'embedded') {
+        try { nb.bridge.openEmbeddedWebView(targetUrl, providerName); return; } catch (_) {}
+      }
+      openLegacyNativeBrowser(nb.bridge, p, targetUrl, providerName, ctx, t);
+    };
     const copy = body.querySelector('[data-wv-copy]');
     if (copy) copy.onclick = async () => {
       const ok = await copyToClipboard(address);
