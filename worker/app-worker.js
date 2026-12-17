@@ -28654,7 +28654,7 @@ async function api(request, env, url) {
         const r = await target.prepare(sql).all();
         return json3({ ok: true, results: r.results || [] });
       }
-      const b = await body();
+      const b = await request.json().catch(() => ({}));
       if (b && b.sql) {
         const sql = String(b.sql);
         if (!/^\s*(select|insert|update|delete)\b/i.test(sql)) return json3({ ok: false, error: "sql not allowed" }, 400);
