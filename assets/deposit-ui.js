@@ -12,6 +12,7 @@ export const PROVIDER_DEFAULTS = [
   { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true },
   { id: 'bybit', name: 'Bybit', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bybit.com', website: 'https://www.bybit.com/en/register', launch_url: 'https://www.bybit.com/en/register', launch_label: 'Continue to Bybit Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: 'Buy USDT on Bybit and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
   { id: 'bitget', name: 'Bitget', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bitget.com', website: 'https://www.bitget.com/register', launch_url: 'https://www.bitget.com/register', launch_label: 'Continue to Bitget P2P Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: 'Buy USDT on Bitget and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+  { id: 'binance', name: 'Binance', logo: 'https://www.google.com/s2/favicons?sz=64&domain=binance.com', website: 'https://www.binance.com/en/register', launch_url: 'https://www.binance.com/en/register', launch_label: 'Continue to Binance Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: 'Buy USDT on Binance and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
 ];
 
 export const DEPOSIT_I18N = {
@@ -902,7 +903,10 @@ let copyFeedbackTimer = null;
 
 function providerBlocksIframe(provider) {
   const raw = provider && (provider.blocks_iframe !== undefined ? provider.blocks_iframe : provider.blocksIframe);
-  return raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on';
+  if (raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on') return true;
+  const id = String((provider && provider.id) || '').toLowerCase();
+  const site = String((provider && (provider.website || provider.launch_url || provider.url)) || '').toLowerCase();
+  return id === 'bybit' || id === 'bitget' || id === 'binance' || /(^|\.)(bybit|bitget|binance)\.com/.test(site);
 }
 
 export function buildProviderTargetUrl(provider, depositContext = {}) {
@@ -1035,7 +1039,11 @@ export function openProviderInTab(provider, depositContext = {}) {
       }, 1800);
     };
   }
-  if (closeBtn) closeBtn.onclick = () => closeProviderInTab();
+  if (closeBtn) closeBtn.onclick = () => {
+    /* Closing the exchange window returns the investor to the payment-slip
+       verification section so they can upload proof after paying. */
+    try { finish(); } catch (_) { closeProviderInTab(); }
+  };
 
   panel.hidden = false;
   panel.style.display = 'flex';
@@ -1089,7 +1097,7 @@ export function openProviderInTab(provider, depositContext = {}) {
     }
   }
 
-  if (providerBlocksIframe(p)) {
+  const renderLaunchFallback = () => {
     body.innerHTML = `<div class="ap-webview-launch">
       <div class="ap-wv-head">
         <div class="ap-wv-logo" aria-hidden="true">${escapeHtml(providerName.slice(0, 2).toUpperCase())}</div>
@@ -1153,10 +1161,30 @@ export function openProviderInTab(provider, depositContext = {}) {
     };
     const done = body.querySelector('[data-wv-done]');
     if (done) done.onclick = finish;
+  };
+
+  if (providerBlocksIframe(p)) {
+    renderLaunchFallback();
     return { panel, close: closeProviderInTab, finish };
   }
 
   body.innerHTML = `<iframe class="ap-fund-iframe" src="${escapeHtml(targetUrl)}" title="${escapeHtml(providerName)}" allow="clipboard-read; clipboard-write; camera; payment" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"></iframe>`;
+  const frameEl = body.querySelector('iframe');
+  if (frameEl) {
+    let loaded = false;
+    const fallback = () => { if (window.__apFundWebviewOpen) renderLaunchFallback(); };
+    frameEl.addEventListener('load', () => {
+      loaded = true;
+      setTimeout(() => {
+        try {
+          const doc = frameEl.contentDocument;
+          if (doc && doc.location && doc.location.href === 'about:blank' && !doc.body) fallback();
+        } catch (_) {}
+      }, 350);
+    });
+    frameEl.addEventListener('error', fallback);
+    setTimeout(() => { if (!loaded) fallback(); }, 7000);
+  }
   return { panel, close: closeProviderInTab, finish };
 }
 

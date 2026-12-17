@@ -15241,6 +15241,31 @@ async function apTgFindOneUser(env, query) {
   }
   return { user: list[0] };
 }
+async function apTgAdminChatIds(env) {
+  const chats = new Set();
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT telegram_chat_id FROM users WHERE role = 'admin' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> ''"
+    ).all();
+    for (const r of results || []) { const v = String(r.telegram_chat_id || "").trim(); if (v) chats.add(v); }
+  } catch (_) {}
+  try {
+    const configured = [String(await st2(env, "tg_admin_chat", "") || "").trim(), String(env && env.TG_ADMIN_CHAT || "").trim(), String(env && env.ADMIN_CHAT_ID || "").trim(), String(env && env.TELEGRAM_ADMIN_CHAT_IDS || "").trim(), String(AP_SUPPORT_TG_CHAT_ID || "").trim()].filter(Boolean);
+    configured.forEach((c) => String(c).split(/[,\s]+/).forEach((x) => { if (x.trim()) chats.add(x.trim()); }));
+  } catch (_) {}
+  return [...chats];
+}
+function apTgAdminMenuKeyboard() {
+  return [
+    [{ text: "\u{1F465} Users", callback_data: "adm:menu:users" }, { text: "\u{1F4AC} Open chats", callback_data: "adm:menu:chats" }],
+    [{ text: "\u{1F4B3} Pending payments", callback_data: "adm:menu:pending" }, { text: "\u{1F6E1} Status", callback_data: "adm:menu:status" }],
+    [{ text: "\u2611\uFE0F Send terms", callback_data: "adm:menu:terms" }, { text: "\u{1F381} Promo code", callback_data: "adm:menu:promo" }],
+    [{ text: "\u{1F514} Remind user", callback_data: "adm:menu:remind" }, { text: "\u2744\uFE0F Freeze user", callback_data: "adm:menu:freeze" }],
+    [{ text: "\u{1F6AB} Ban user", callback_data: "adm:menu:ban" }, { text: "\u{1F4B8} Freeze withdrawals", callback_data: "adm:menu:freezewithdraw" }],
+    [{ text: "\u{1F4B0} Credit balance", callback_data: "adm:menu:credit" }, { text: "\u{1F4B8} Debit balance", callback_data: "adm:menu:debit" }],
+    [{ text: "\u{1F5D1} Delete user", callback_data: "adm:menu:delete" }, { text: "\u2753 All commands", callback_data: "adm:menu:help" }]
+  ];
+}
 async function apTgNotifyAdmins(env, text, payload = {}) {
   let sent = 0;
   try {
@@ -15455,20 +15480,27 @@ async function apTgAdminStartChat(env, { chatId, adminUser, target }) {
 async function apTgAdminForwardUserMessage(env, { thread, user: user2, body, hasAttachment }) {
   try {
     await ensureTgAdminSchema(env);
-    const { results } = await env.DB.prepare(
-      "SELECT chat_id FROM tg_admin_sessions WHERE thread_id = ? AND active = 1 ORDER BY updated_at DESC"
-    ).bind(thread.id).all();
-    const chats = [...new Set((results || []).map((r) => String(r.chat_id)).filter(Boolean))];
-    if (!chats.length) return 0;
+    const chats = new Set(await apTgAdminChatIds(env));
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT chat_id FROM tg_admin_sessions WHERE thread_id = ? AND active = 1 ORDER BY updated_at DESC"
+      ).bind(thread.id).all();
+      for (const r of results || []) { const v = String(r.chat_id || "").trim(); if (v) chats.add(v); }
+    } catch (_) {}
+    if (!chats.size) return 0;
     const who = user2 ? user2.full_name || user2.username || "#" + user2.id : "Investor";
     const text = `\u{1F4AC} <b>${esc3(who)}</b> \xB7 case <b>${esc3(thread.case_id || "")}</b>
 
 ${esc3(String(body || "").trim() || (hasAttachment ? "\u{1F4CE} Screenshot" : "New message"))}
 
-<i>Reply here to answer on the support page. /end to resolve.</i>`;
+<i>Tap Take over to answer from Telegram, Reply to set reply mode, or Resolve to close the chat.</i>`;
+    const keyboard = [
+      [{ text: "\u{1F64B} Take over chat", callback_data: `adm:take:${thread.id}` }, { text: "\u270D\uFE0F Reply", callback_data: `adm:reply:${thread.id}` }],
+      [{ text: "\u2705 Resolve chat", callback_data: `adm:end:${thread.id}` }]
+    ];
     let sent = 0;
     for (const c of chats) {
-      const r = await sendTgMessage(env, c, { text }).catch(() => ({ ok: false }));
+      const r = await sendTgMessage(env, c, { text, keyboard }).catch(() => ({ ok: false }));
       if (r && r.ok) sent += 1;
     }
     return sent;
@@ -15559,6 +15591,8 @@ function apTgAdminHelpText() {
   return [
     "<b>\u{1F6E0} AssetPulse admin \u2014 Telegram controls</b>",
     "",
+    "Tap a button below or use a command. Send a plain message while a chat is active to reply on the user\u2019s support page.",
+    "",
     "<b>Support chat</b>",
     "/chats \u2014 open support chats",
     "/users [search] \u2014 find a user",
@@ -15594,7 +15628,8 @@ async function apTgAdminHandle(env, { chatId, from, text, adminUser }) {
   });
   const raw = String(text || "").trim();
   const adminLabel = adminUser ? adminUser.username || adminUser.email || "admin" : "admin";
-  const reply = (msg2) => ({ handled: true, replies: [msg2] });
+  const reply = (msg2, keyboard = null) => ({ handled: true, replies: [msg2], keyboard });
+  if (/^(start|menu|admin|help)$/i.test(raw)) return reply(apTgAdminHelpText(), apTgAdminMenuKeyboard());
   const cmdMatch = raw.match(/^\/([a-zA-Z0-9_]+)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/);
   if (!cmdMatch) {
     const sess = await env.DB.prepare(
@@ -15615,12 +15650,12 @@ async function apTgAdminHandle(env, { chatId, from, text, adminUser }) {
   const tokens2 = rest.split(/\s+/).filter(Boolean);
   const first = tokens2[0] || "";
   const afterFirst = rest.slice(first.length).trim();
-  if (["start", "menu", "admin", "help"].includes(cmd)) return reply(apTgAdminHelpText());
+  if (["start", "menu", "admin", "help"].includes(cmd)) return reply(apTgAdminHelpText(), apTgAdminMenuKeyboard());
   if (cmd === "status") {
     const sess = await env.DB.prepare("SELECT * FROM tg_admin_sessions WHERE chat_id = ? AND active = 1 LIMIT 1").bind(String(chatId)).first().catch(() => null);
     if (!sess) return reply("No active chat session. Use /chat &lt;user&gt; to start one.");
     const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(sess.user_id).first().catch(() => null);
-    return reply(`Active chat: <b>${esc3(sess.case_id || "")}</b> with ${esc3(apTgAdminLabel(u))}. Send a message here to reply, or /end to resolve.`);
+    return reply(`Active chat: <b>${esc3(sess.case_id || "")}</b> with ${esc3(apTgAdminLabel(u))}. Send a message here to reply, or /end to resolve.`, [[{ text: "\u2705 Resolve chat", callback_data: `adm:end:${sess.thread_id}` }]]);
   }
   if (cmd === "chats") {
     const { results } = await env.DB.prepare(
@@ -15630,18 +15665,21 @@ async function apTgAdminHandle(env, { chatId, from, text, adminUser }) {
         WHERE t.status = 'open' ORDER BY t.updated_at DESC LIMIT 20`
     ).all().catch(() => ({ results: [] }));
     if (!(results || []).length) return reply("No open support chats.");
-    return reply("<b>Open support chats</b>\n" + results.map((t2) => `\u2022 <b>${esc3(t2.case_id)}</b> \xB7 ${esc3(t2.full_name || t2.username || t2.email)} (#${t2.user_id}) \u2014 ${esc3(String(t2.last_message || "").slice(0, 60))}`).join("\n") + "\n\nUse /chat &lt;user id&gt; to join one.");
+    const kb = results.slice(0, 10).map((t2) => [{ text: `\u{1F64B} Take over ${String(t2.case_id || t2.id).slice(0, 24)}`, callback_data: `adm:take:${t2.id}` }]);
+    return reply("<b>Open support chats</b>\n" + results.map((t2) => `\u2022 <b>${esc3(t2.case_id)}</b> \xB7 ${esc3(t2.full_name || t2.username || t2.email)} (#${t2.user_id}) \u2014 ${esc3(String(t2.last_message || "").slice(0, 60))}`).join("\n") + "\n\nTap a button to take over, or use /chat &lt;user id&gt;.", kb);
   }
   if (cmd === "users") {
+    const userKb = (list) => list.slice(0, 10).map((u) => [{ text: `\u{1F4AC} ${String(u.full_name || u.username || u.email || ("#" + u.id)).slice(0, 30)} (#${u.id})`, callback_data: `adm:user:${u.id}` }]);
     if (!rest) {
       const { results } = await env.DB.prepare(
         "SELECT id, full_name, username, email, status, tier, withdraw_frozen, telegram_chat_id FROM users WHERE role <> 'admin' ORDER BY id DESC LIMIT 20"
       ).all().catch(() => ({ results: [] }));
-      return reply("<b>Recent users</b>\n" + (results || []).map((u) => `\u2022 #${u.id} ${esc3(u.full_name || u.username || "")} \xB7 ${esc3(u.email || "")} \xB7 ${esc3(u.status || "active")}${u.withdraw_frozen ? " \xB7 WD frozen" : ""}${u.telegram_chat_id ? " \xB7 TG" : ""}`).join("\n") + "\n\nSearch with /users &lt;email|username|name&gt;.");
+      const recent = results || [];
+      return reply("<b>Recent users</b>\n" + recent.map((u) => `\u2022 #${u.id} ${esc3(u.full_name || u.username || "")} \xB7 ${esc3(u.email || "")} \xB7 ${esc3(u.status || "active")}${u.withdraw_frozen ? " \xB7 WD frozen" : ""}${u.telegram_chat_id ? " \xB7 TG" : ""}`).join("\n") + "\n\nTap a user to start a chat, or search with /users &lt;email|username|name&gt;.", userKb(recent));
     }
     const list = await apTgFindUsers(env, rest);
     if (!list.length) return reply("No users matched that search.");
-    return reply("<b>Users matching \u201C" + esc3(rest) + "\u201D</b>\n" + list.map((u) => `\u2022 #${u.id} ${esc3(u.full_name || u.username || "")} \xB7 ${esc3(u.email || "")} \xB7 ${esc3(u.status || "active")} \xB7 ${esc3(u.tier || "free")}${u.withdraw_frozen ? " \xB7 WD frozen" : ""}${u.telegram_chat_id ? " \xB7 TG linked" : ""}`).join("\n"));
+    return reply("<b>Users matching \u201C" + esc3(rest) + "\u201D</b>\n" + list.map((u) => `\u2022 #${u.id} ${esc3(u.full_name || u.username || "")} \xB7 ${esc3(u.email || "")} \xB7 ${esc3(u.status || "active")} \xB7 ${esc3(u.tier || "free")}${u.withdraw_frozen ? " \xB7 WD frozen" : ""}${u.telegram_chat_id ? " \xB7 TG linked" : ""}`).join("\n") + "\n\nTap a user to start a chat.", userKb(list));
   }
   if (cmd === "chat") {
     if (!rest) return reply("Use /chat &lt;user id | email | username | case&gt;.");
@@ -15651,7 +15689,7 @@ async function apTgAdminHandle(env, { chatId, from, text, adminUser }) {
     const started = await apTgAdminStartChat(env, { chatId, adminUser, target });
     return reply(`\u2705 Chat active with <b>${esc3(apTgAdminLabel(target))}</b> \xB7 case <b>${esc3(started.thread.case_id)}</b>${started.created ? " (new case opened)" : ""}.
 
-Send messages here to reply on the user\u2019s support page. /end to resolve.`);
+Send messages here to reply on the user\u2019s support page. /end to resolve.`, [[{ text: "\u2705 Resolve chat", callback_data: `adm:end:${started.thread.id}` }, { text: "\u{1F465} Users", callback_data: "adm:menu:users" }]]);
   }
   if (cmd === "end" || cmd === "resolve" || cmd === "close") {
     const sess = await env.DB.prepare("SELECT * FROM tg_admin_sessions WHERE chat_id = ? AND active = 1 LIMIT 1").bind(String(chatId)).first().catch(() => null);
@@ -15674,19 +15712,23 @@ Send messages here to reply on the user\u2019s support page. /end to resolve.`);
   }
   if (cmd === "payments" || cmd === "pending") {
     const lines = [];
-    const q = async (label, sql) => {
+    const kb = [];
+    const q = async (label, type, sql) => {
       try {
         const { results } = await env.DB.prepare(sql).all();
-        (results || []).slice(0, 12).forEach((r) => lines.push(`\u2022 <b>${label} #${r.id}</b> \xB7 ${esc3(r.user_name || r.username || r.email || "#" + (r.user_id || ""))} \xB7 ${esc3(String(r.amount || ""))}${r.asset ? " " + esc3(String(r.asset)) : ""} \xB7 ${esc3(String(r.status || ""))}`));
+        (results || []).slice(0, 12).forEach((r) => {
+          lines.push(`\u2022 <b>${label} #${r.id}</b> \xB7 ${esc3(r.user_name || r.username || r.email || "#" + (r.user_id || ""))} \xB7 ${esc3(String(r.amount || ""))}${r.asset ? " " + esc3(String(r.asset)) : ""} \xB7 ${esc3(String(r.status || ""))}`);
+          if (kb.length < 8) kb.push([{ text: `\u2705 Approve ${label} #${r.id}`, callback_data: `adm:approve:${type}:${r.id}` }, { text: `\u274C Decline #${r.id}`, callback_data: `adm:decline:${type}:${r.id}` }]);
+        });
       } catch (_) {
       }
     };
-    await q("withdrawal", `SELECT w.id, w.amount, w.status, w.user_id, u.full_name AS user_name, u.username, u.email FROM withdrawals w LEFT JOIN users u ON u.id = w.user_id WHERE LOWER(TRIM(COALESCE(w.status,''))) IN ('pending','processing') ORDER BY w.id DESC LIMIT 12`);
-    await q("deposit", `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM deposits d LEFT JOIN users u ON u.id = d.user_id WHERE LOWER(TRIM(COALESCE(d.status,''))) IN ('pending','processing') AND d.credited_at IS NULL ORDER BY d.id DESC LIMIT 12`);
-    await q("providerslip", `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM provider_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
-    await q("manual", `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM manual_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
-    await q("cryptoslip", `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM crypto_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
-    return reply(lines.length ? "<b>Pending payments</b>\n" + lines.join("\n") + "\n\nUse /approve &lt;type&gt; &lt;id&gt; or /decline &lt;type&gt; &lt;id&gt;." : "No pending payments or withdrawals.");
+    await q("withdrawal", "withdrawal", `SELECT w.id, w.amount, w.status, w.user_id, u.full_name AS user_name, u.username, u.email FROM withdrawals w LEFT JOIN users u ON u.id = w.user_id WHERE LOWER(TRIM(COALESCE(w.status,''))) IN ('pending','processing') ORDER BY w.id DESC LIMIT 12`);
+    await q("deposit", "deposit", `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM deposits d LEFT JOIN users u ON u.id = d.user_id WHERE LOWER(TRIM(COALESCE(d.status,''))) IN ('pending','processing') AND d.credited_at IS NULL ORDER BY d.id DESC LIMIT 12`);
+    await q("providerslip", "providerslip", `SELECT d.id, d.amount, d.asset, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM provider_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    await q("manual", "manual", `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM manual_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    await q("cryptoslip", "cryptoslip", `SELECT d.id, d.amount, d.network, d.status, d.user_id, u.full_name AS user_name, u.username, u.email FROM crypto_slip_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE UPPER(TRIM(COALESCE(d.status,''))) = 'PENDING' AND COALESCE(d.credited,0) = 0 ORDER BY d.id DESC LIMIT 12`);
+    return reply(lines.length ? "<b>Pending payments</b>\n" + lines.join("\n") + "\n\nTap a button to approve/decline, or use /approve &lt;type&gt; &lt;id&gt;." : "No pending payments or withdrawals.", kb.length ? kb : null);
   }
   const moneyTypes = { withdrawal: "withdrawal", wd: "withdrawal", deposit: "deposit", dep: "deposit", providerslip: "providerslip", pslip: "providerslip", provider: "providerslip", manual: "manual", cryptoslip: "cryptoslip", slip: "cryptoslip", pix: "pix" };
   if (cmd === "approve") {
@@ -16022,6 +16064,86 @@ Open Bonus tasks on your dashboard and paste this code to claim it.`, keyboard: 
     return reply(`\u2705 ${cmd === "credit" ? "Credited" : "Debited"} ${apTgAdminLabel(u)}: $${money2(amountRaw).toFixed(2)} ${bucket.toUpperCase()}.`);
   }
   return reply("Unknown command. Use /help to see every admin command.");
+}
+async function apTgAdminCallback(env, { chatId, from = {}, data }) {
+  const adminUser = await apTgAdminIdentity(env, chatId);
+  if (!adminUser) return null;
+  const d = String(data || "");
+  if (!d.startsWith("adm:")) return null;
+  await ensureTgAdminSchema(env);
+  const send = async (text, keyboard = null) => { await sendTgMessage(env, chatId, { text, keyboard: keyboard || undefined }).catch(() => null); };
+  const adminLabel = adminUser.username || adminUser.email || "admin";
+  const runCmd = async (cmdText) => {
+    const out = await apTgAdminHandle(env, { chatId, from, text: cmdText, adminUser });
+    for (const t of (out && out.replies) || []) await send(t, out.keyboard || null);
+  };
+  if (d === "adm:menu:help") { await send(apTgAdminHelpText(), apTgAdminMenuKeyboard()); return { handled: true }; }
+  if (d === "adm:menu:users") { await runCmd("/users"); return { handled: true }; }
+  if (d === "adm:menu:chats") { await runCmd("/chats"); return { handled: true }; }
+  if (d === "adm:menu:pending") { await runCmd("/pending"); return { handled: true }; }
+  if (d === "adm:menu:status") { await runCmd("/status"); return { handled: true }; }
+  const menuHelp = {
+    "adm:menu:terms": "Send a ☑️ terms checkbox:\n<code>/terms &lt;user id|email|username&gt; &lt;message&gt;</code>",
+    "adm:menu:promo": "Create and send a bonus/promo code:\n<code>/promo &lt;user&gt; &lt;amount&gt; [note]</code>",
+    "adm:menu:remind": "Send a reminder by email/Telegram:\n<code>/remind &lt;user&gt; [email|telegram|app] &lt;message&gt;</code>",
+    "adm:menu:freeze": "Freeze a user account:\n<code>/freeze &lt;user&gt;</code> · unfreeze with <code>/unfreeze &lt;user&gt;</code>",
+    "adm:menu:ban": "Ban a user account:\n<code>/ban &lt;user&gt;</code> · unban with <code>/unban &lt;user&gt;</code>",
+    "adm:menu:freezewithdraw": "Freeze withdrawals:\n<code>/freezewithdraw &lt;user&gt;</code> · unfreeze with <code>/unfreezewithdraw &lt;user&gt;</code>",
+    "adm:menu:credit": "Credit a balance:\n<code>/credit &lt;user&gt; &lt;amount&gt; [capital|wab|bonus] [note]</code>",
+    "adm:menu:debit": "Debit a balance:\n<code>/debit &lt;user&gt; &lt;amount&gt; [capital|wab|bonus] [note]</code>",
+    "adm:menu:delete": "Delete a user account (requires confirm):\n<code>/deleteuser &lt;user&gt; confirm</code>"
+  };
+  if (menuHelp[d]) { await send(menuHelp[d], [[{ text: "\u2B05 Back to menu", callback_data: "adm:menu:help" }]]); return { handled: true }; }
+  let m = d.match(/^adm:user:(\d+)$/);
+  if (m) {
+    const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(m[1])).first().catch(() => null);
+    if (!u) { await send("User not found."); return { handled: true }; }
+    const started = await apTgAdminStartChat(env, { chatId, adminUser, target: u });
+    await send(`\u2705 Chat active with <b>${esc3(apTgAdminLabel(u))}</b> \xB7 case <b>${esc3(started.thread.case_id)}</b>. Send a message here to reply on the user\u2019s support page.`, [[{ text: "\u2705 Resolve chat", callback_data: `adm:end:${started.thread.id}` }]]);
+    return { handled: true };
+  }
+  m = d.match(/^adm:(take|reply|end):(\d+)$/);
+  if (m) {
+    const tid = Number(m[2]);
+    const thread = await env.DB.prepare("SELECT * FROM chat_threads WHERE id = ?").bind(tid).first().catch(() => null);
+    if (!thread) { await send("Chat thread not found."); return { handled: true }; }
+    const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(thread.user_id).first().catch(() => null);
+    if (m[1] === "end") {
+      if (String(thread.status) === "open") {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE chat_threads SET status = 'resolved', resolved_at = datetime('now'), resolved_by = ?, updated_at = datetime('now') WHERE id = ?").bind("telegram:" + adminLabel, thread.id),
+          env.DB.prepare("INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl) VALUES (?, 'Support case resolved', ?, 'success', '/chat', 'View case ID')").bind(thread.user_id, `Case ${thread.case_id} was resolved by support. Your chat messages are archived \u2014 keep the case ID for reference.`),
+          env.DB.prepare("INSERT INTO chat_messages (thread_id, sender_id, role, body, kind) VALUES (?, NULL, 'system', ?, 'system')").bind(thread.id, `This chat has been resolved by Admin. Case ID: ${thread.case_id}.`)
+        ]);
+        try { await pushToUser(env, thread.user_id, { title: "Support case resolved", body: `Case ${thread.case_id} was resolved.`, url: "/chat", tag: "case-" + thread.case_id, kind: "chat" }); } catch (_) {}
+      }
+      await env.DB.prepare("UPDATE tg_admin_sessions SET active = 0, updated_at = datetime('now') WHERE chat_id = ?").bind(String(chatId)).run().catch(() => {});
+      await send(`\u2705 Case <b>${esc3(thread.case_id)}</b> resolved and the chat session closed.`);
+      return { handled: true };
+    }
+    if (m[1] === "reply") {
+      await env.DB.prepare(
+        `INSERT INTO tg_admin_sessions (chat_id, admin_user_id, thread_id, user_id, case_id, active, updated_at)
+         VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+         ON CONFLICT(chat_id) DO UPDATE SET admin_user_id = excluded.admin_user_id, thread_id = excluded.thread_id,
+           user_id = excluded.user_id, case_id = excluded.case_id, active = 1, updated_at = datetime('now')`
+      ).bind(String(chatId), adminUser.id || null, thread.id, thread.user_id, thread.case_id).run();
+      await send(`\u270D\uFE0F Reply mode for case <b>${esc3(thread.case_id)}</b> with ${esc3(target ? apTgAdminLabel(target) : "user")}. Send your message now, or /end to resolve.`);
+      return { handled: true };
+    }
+    if (target) {
+      const started = await apTgAdminStartChat(env, { chatId, adminUser, target });
+      await send(`\u{1F64B} You took over case <b>${esc3(started.thread.case_id)}</b> with ${esc3(apTgAdminLabel(target))}. Send a message now to reply on the support page.`, [[{ text: "\u2705 Resolve chat", callback_data: `adm:end:${started.thread.id}` }]]);
+    } else await send("The user for this chat no longer exists.");
+    return { handled: true };
+  }
+  m = d.match(/^adm:(approve|decline):([a-z]+):(\d+)$/);
+  if (m) {
+    await runCmd(`/${m[1]} ${m[2]} ${m[3]}`);
+    return { handled: true };
+  }
+  await send("Unknown admin button.", apTgAdminMenuKeyboard());
+  return { handled: true };
 }
 async function featureAdminRoutes(ctx) {
   const { env, path, method, body: readBody, user: admin2, json: json4, bad: bad22, post: post2, notify: notify2, mail: mail2, setting: setting4, balances: balances2 } = ctx;
@@ -22438,6 +22560,22 @@ async function fileTicket(env, { user: user2, thread, subject, body, reason = "h
     ).bind(`${ref} \xB7 ${name} \u2014 ${String(subject || "").slice(0, 100)}`).run();
   } catch (_) {
   }
+  try {
+    const chats = await apTgAdminChatIds(env);
+    if (chats.length) {
+      const tgText = `\u{1F3AB} <b>New human ticket ${esc3(ref)}</b>
+Investor: ${esc3(name)} &lt;${esc3(email)}&gt;
+Case: ${esc3(caseId || "\u2014")} \xB7 Reason: ${esc3(reason)}
+
+${esc3(String(body || "").slice(0, 1200))}
+
+<i>Tap Take over to join the support chat as a human agent.</i>`;
+      const keyboard = thread && thread.id
+        ? [[{ text: "\u{1F64B} Take over chat", callback_data: `adm:take:${thread.id}` }, { text: "\u270D\uFE0F Reply", callback_data: `adm:reply:${thread.id}` }], [{ text: "\u2705 Resolve", callback_data: `adm:end:${thread.id}` }]]
+        : (user2 && user2.id ? [[{ text: "\u{1F64B} Take over chat", callback_data: `adm:user:${user2.id}` }]] : null);
+      for (const c of chats) await sendTgMessage(env, c, { text: tgText, keyboard: keyboard || undefined }).catch(() => ({ ok: false }));
+    }
+  } catch (_) {}
   return { id, ref, email, caseId };
 }
 __name(fileTicket, "fileTicket");
@@ -23329,6 +23467,8 @@ async function handleTelegramUpdate(env, update = {}) {
       await sendTgMessage(env, chatId2, { text: accepted.ok ? "\u2705 Terms accepted. The AssetPulse team has been notified." : "\u26A0\uFE0F " + esc3(accepted.error || "Could not accept the terms.") }).catch(() => null);
       return { ok: true, handled: "terms_accept", okAccept: !!accepted.ok };
     }
+    const adminCb = await apTgAdminCallback(env, { chatId: chatId2, from: cq.from || {}, data: cq.data }).catch(() => null);
+    if (adminCb && adminCb.handled) return { ok: true, handled: "admin_callback", action: cq.data };
     const out = await tgSupportCallback(env, { chatId: chatId2, from: cq.from || {}, data: cq.data, callbackId: cq.id }).catch((e) => ({ toast: null, messages: [], error: String(e && e.message || e) }));
     for (const m2 of out.messages || []) await sendTgMessage(env, chatId2, m2).catch(() => null);
     return { ok: true, handled: "callback", action: cq.data, sent: (out.messages || []).length };
@@ -23345,7 +23485,7 @@ async function handleTelegramUpdate(env, update = {}) {
       const adminOut = await apTgAdminHandle(env, { chatId, from: fromUser, text, adminUser });
       if (adminOut && adminOut.handled) {
         for (const replyText of adminOut.replies || []) {
-          await sendTgMessage(env, chatId, { text: replyText }).catch(() => null);
+          await sendTgMessage(env, chatId, { text: replyText, keyboard: adminOut.keyboard || undefined }).catch(() => null);
         }
         return { ok: true, handled: "admin", replies: (adminOut.replies || []).length };
       }
@@ -27052,7 +27192,8 @@ function apDefaultProviders() {
     { id: "alchemypay", name: "Alchemy Pay", logo: "https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org", website: "https://ramp.alchemypay.org", best_for: "Pix, LatAm Card", fee: "~2%", fee_detail: "", time: "2-5 mins", methods: ["Pix", "Card"], countries: ["BR"], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: "Pix and Latin America card checkout.", warning: "", supports_wallet_query: true, supports_pix_br: true },
     { id: "paybis", name: "Paybis", logo: "https://www.google.com/s2/favicons?sz=64&domain=paybis.com", website: "https://paybis.com", best_for: "Brazil Pix + Card, First Purchase 0% Fee", fee: "Card ~6% / Pix ~1%", fee_detail: "Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network", time: "2-15 mins", methods: ["Pix", "Card", "Bank Transfer", "Apple Pay", "Google Pay"], countries: ["NG", "BR", "All"], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: "Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.", warning: "Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.", supports_wallet_query: false, supports_pix_br: true },
     { id: "bybit", name: "Bybit", logo: "https://www.google.com/s2/favicons?sz=64&domain=bybit.com", website: "https://www.bybit.com/en/register", launch_url: "https://www.bybit.com/en/register", launch_label: "Continue to Bybit Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: "Buy USDT on Bybit and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
-    { id: "bitget", name: "Bitget", logo: "https://www.google.com/s2/favicons?sz=64&domain=bitget.com", website: "https://www.bitget.com/register", launch_url: "https://www.bitget.com/register", launch_label: "Continue to Bitget P2P Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: "Buy USDT on Bitget and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true }
+    { id: "bitget", name: "Bitget", logo: "https://www.google.com/s2/favicons?sz=64&domain=bitget.com", website: "https://www.bitget.com/register", launch_url: "https://www.bitget.com/register", launch_label: "Continue to Bitget P2P Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: "Buy USDT on Bitget and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: "binance", name: "Binance", logo: "https://www.google.com/s2/favicons?sz=64&domain=binance.com", website: "https://www.binance.com/en/register", launch_url: "https://www.binance.com/en/register", launch_label: "Continue to Binance Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: "Buy USDT on Binance and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true }
   ];
 }
 function apArr(v) {
@@ -27123,7 +27264,7 @@ async function apGetProviders(env) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length) {
         const list = arr.map((p, i) => apCleanProvider(p, defaults2.find((d) => d.id === p.id) || {}));
-        for (const must of ["bybit", "bitget"]) {
+        for (const must of ["bybit", "bitget", "binance"]) {
           if (!list.some((p) => p.id === must)) {
             const d = defaults2.find((x) => x.id === must);
             if (d) list.push(apCleanProvider(d, d));
@@ -30870,14 +31011,17 @@ Status: pending admin review`
     let thread = await env.DB.prepare(
       `SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
     ).bind(user2.id).first();
+    let openedNow = false;
     if (!thread) {
       const caseId = await newCaseId(env);
       const res = await env.DB.prepare(
         `INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, 'Support session', 'open')`
       ).bind(user2.id, caseId).run();
       thread = { id: res.meta.last_row_id, case_id: caseId, case_name: "Support session", status: "open" };
+      openedNow = true;
     }
     await ensureWelcomeMessage(env, user2, thread);
+    if (openedNow) await apTgAdminForwardUserMessage(env, { thread, user: user2, body: "Opened a support chat session", hasAttachment: false }).catch(() => {});
     return json3({ ok: true, thread });
   }
   if (path === "/api/chat/end" && method === "POST") {
@@ -31517,6 +31661,7 @@ ${reply.body}` };
           ]);
           await setChatTyping(env, thread.id, "user", false).catch(() => {
           });
+          await apTgAdminForwardUserMessage(env, { thread, user: user2, body: msg2, hasAttachment: false }).catch(() => {});
           await rememberTurn(env, { user: user2, thread, text: msg2, reply: guarded.body, reading: null }).catch(() => {
           });
           const row = await env.DB.prepare(

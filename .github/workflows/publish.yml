@@ -85,6 +85,12 @@ jobs:
           node cloudflare/migrations/run-migration.mjs \
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-16-provider-slip-deposits.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-16-notify-channel.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-17-telegram-admin-terms.sql
 
       - name: Build site archive + manifest for the admin download button
         if: env.CF_TOKEN != ''
@@ -206,7 +212,7 @@ jobs:
         run: |
           git config user.name "Assetpulse Publisher"
           git config user.email "publisher@assetpulse.app"
-          git add version.json package.json sw.js
+          git add version.json package.json sw.js worker/app-worker.js
           if git diff --cached --quiet; then
             echo "version.json unchanged"
           else

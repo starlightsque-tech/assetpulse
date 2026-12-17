@@ -3,7 +3,7 @@
    Never opens an external browser: the provider runs inside the iframe on web
    and inside the native in-app WebView when the Android bridge is present. */
 
-import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=14';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=15';
 
 const DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 const DEFAULT_ARB_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
@@ -17,7 +17,7 @@ export function providerBlocksIframe(provider) {
   if (raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on') return true;
   const id = String(provider.id || '').toLowerCase();
   const site = String(provider.website || provider.url || provider.launch_url || '').toLowerCase();
-  return id === 'bybit' || id === 'bitget' || /(^|\.)bybit\.com|(^|\.)bitget\.com/.test(site);
+  return id === 'bybit' || id === 'bitget' || id === 'binance' || /(^|\.)(bybit|bitget|binance)\.com/.test(site);
 }
 
 export function buildProviderUrl(provider, walletAddress) {
