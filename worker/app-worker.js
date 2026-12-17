@@ -26456,7 +26456,27 @@ function canTransact(user2) {
   return !!user2.telegram_chat_id;
 }
 __name(canTransact, "canTransact");
+var userFlagsReady = false;
+async function ensureUserFlagsSchema(env) {
+  if (userFlagsReady) return;
+  const stmts = [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS withdraw_frozen INTEGER DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_notes TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_flag TEXT DEFAULT 'normal'"
+  ];
+  for (const sql of stmts) {
+    try {
+      await env.DB.prepare(sql).run();
+    } catch (_) {
+      try { await env.DB.prepare(sql.replace("IF NOT EXISTS ", "")).run(); } catch (_2) {}
+    }
+  }
+  userFlagsReady = true;
+}
+__name(ensureUserFlagsSchema, "ensureUserFlagsSchema");
 async function requireAdmin(request, env) {
+  await ensureUserFlagsSchema(env).catch(() => {});
+
   const user2 = await currentUser(request, env);
   if (!user2) return { error: bad("Please sign in to continue.", 401) };
   if (user2.role !== "admin") return { error: bad("Forbidden.", 403) };
@@ -28625,6 +28645,7 @@ Status: waiting for admin approval`
 async function api(request, env, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
+  if (env && env.DB) await ensureUserFlagsSchema(env).catch(() => {});
   let cachedBody = null;
   const body = /* @__PURE__ */ __name(async () => {
     if (cachedBody) return cachedBody;
@@ -32638,7 +32659,15 @@ ${eesc(etext)}` });
       return json3({ ok: true, stats, mail: mail2.results || [], mailConfigured: await mailConfigured(env), slotAudit });
     }
     if (path === "/api/admin/users" && method === "GET") {
+      await ensureUserFlagsSchema(env).catch(() => {});
       const q = norm(url.searchParams.get("q"), 60);
+      const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+      const limit = Math.min(200, Math.max(10, Number(url.searchParams.get("limit")) || 50));
+      const offset = (page - 1) * limit;
+      const where = q ? "WHERE u.email LIKE ? OR u.username LIKE ? OR u.full_name LIKE ?" : "";
+      const binds = q ? [`%${q}%`, `%${q}%`, `%${q}%`] : [];
+      const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users u ${where}`).bind(...binds).first().catch(() => null);
+      const total = Number(totalRow && totalRow.n) || 0;
       const { results } = await env.DB.prepare(
         `SELECT u.id, u.email, u.username, u.full_name, u.country, u.phone, u.role, u.tier, u.status,
                 u.email_verified, u.created_at, u.last_seen, u.kyc_status,
@@ -32649,10 +32678,10 @@ ${eesc(etext)}` });
                 (SELECT COALESCE(SUM(amount),0) FROM ledger l WHERE l.user_id = u.id AND l.bucket = 'wab') AS wab,
                 (SELECT COALESCE(SUM(usd_value),0) FROM deposits d WHERE d.user_id = u.id) AS deposited
            FROM users u
-          ${q ? "WHERE u.email LIKE ? OR u.username LIKE ? OR u.full_name LIKE ?" : ""}
-          ORDER BY u.id DESC LIMIT 200`
-      ).bind(...q ? [`%${q}%`, `%${q}%`, `%${q}%`] : []).all();
-      return json3({ ok: true, users: results || [] });
+          ${where}
+          ORDER BY u.id DESC LIMIT ? OFFSET ?`
+      ).bind(...binds, limit, offset).all().catch(() => ({ results: [] }));
+      return json3({ ok: true, users: results || [], total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) });
     }
     if (path === "/api/admin/users" && method === "POST") {
       const b2 = await body();

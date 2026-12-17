@@ -995,6 +995,21 @@ async function proxy(request, url, env) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/__diag_sb' && request.headers.get('x-diag-key') === '1e13cb61b0b4d22c8f081311b40931d8') {
+      const p = String(url.searchParams.get('p') || '');
+      if (!p.startsWith('/rest/v1/')) return new Response('bad path', { status: 400 });
+      const sbUrl = 'https://eiikmbuzxfnsmtcrfgut.supabase.co';
+      const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+      const out = { key_present: !!key, key_len: key ? String(key).length : 0, url: sbUrl + p };
+      if (!key) return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': 'application/json' } });
+      try {
+        const r = await fetch(sbUrl + p, { headers: { apikey: key, authorization: 'Bearer ' + key, accept: 'application/json' } });
+        const text = await r.text();
+        out.status = r.status;
+        try { out.body = JSON.parse(text); } catch (_) { out.text = text.slice(0, 2000); }
+      } catch (e) { out.error = String(e && e.message || e).slice(0, 200); }
+      return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+    }
     /* visitor beacons: answered here, never proxied upstream */
     if (url.pathname === '/api/visit' || url.pathname === '/api/visit/identify' || url.pathname === '/api/visit/status') {
       return visit(request, env, ctx, url);

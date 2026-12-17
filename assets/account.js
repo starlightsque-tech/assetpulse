@@ -3759,10 +3759,31 @@ ADMIN_TABS.users = async (panel) => {
       <input class="field max-w-[260px]" placeholder="Search email, username or name" data-q />
     </div>
     <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Country</th><th>Tier</th><th>Capital</th><th>WAB</th><th>Deposited</th><th>Status</th><th>Actions</th></tr></thead><tbody data-rows></tbody></table></div>
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted" data-users-pager></div>
   </div>`;
 
-  const load = async (q = '') => {
-    const { users } = await api(`/api/admin/users${q ? `?q=${encodeURIComponent(q)}` : ''}`);
+  let usersPage = 1;
+  const load = async (q = '', page = 1) => {
+    usersPage = Math.max(1, Number(page) || 1);
+    const qs = new URLSearchParams();
+    if (q) qs.set('q', q);
+    qs.set('page', String(usersPage));
+    qs.set('limit', '50');
+    let data;
+    try {
+      data = await api(`/api/admin/users?${qs.toString()}`);
+    } catch (err) {
+      $('[data-rows]').innerHTML = `<tr><td colspan="8" class="py-4 text-center text-[12px] text-red-600">${esc(err.message || 'Could not load users.')} <button class="btn btn-ghost btn-sm" data-users-retry>Retry</button></td></tr>`;
+      const rt = $('[data-users-retry]');
+      if (rt) rt.onclick = () => load(q, usersPage);
+      const pg = $('[data-users-pager]');
+      if (pg) pg.innerHTML = '';
+      return;
+    }
+    const users = data.users || [];
+    const total = Number(data.total) || users.length;
+    const pages = Math.max(1, Number(data.pages) || Math.ceil(total / 50) || 1);
+    if (usersPage > pages && total > 0) return load(q, pages);
     $('[data-rows]').innerHTML = users.map((u) => `<tr>
       <td><div class="flex items-center gap-2">${avatarHtml(u, 30)}
         <div><div class="font-medium">${esc(u.full_name)} ${verifiedMark(u.email_verified, u.tier)}</div><div class="text-[10.5px] text-muted">@${esc(u.username || '—')} · ${esc(u.email)}</div></div></div></td>
@@ -3789,6 +3810,21 @@ ADMIN_TABS.users = async (panel) => {
         </div>
       </td>
     </tr>`).join('') || '<tr><td colspan="8" class="py-4 text-center text-[12px] text-muted">No users.</td></tr>';
+
+    const pager = $('[data-users-pager]');
+    if (pager) {
+      const from = total ? (usersPage - 1) * 50 + 1 : 0;
+      const to = Math.min(total, usersPage * 50);
+      pager.innerHTML = `<span>Showing ${from}–${to} of ${total} user${total === 1 ? '' : 's'} · page ${usersPage} of ${pages}</span>
+        <span class="flex gap-1.5">
+          <button class="btn btn-ghost btn-sm" type="button" data-users-prev ${usersPage <= 1 ? 'disabled' : ''}>← Prev</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-users-next ${usersPage >= pages ? 'disabled' : ''}>Next →</button>
+        </span>`;
+      const prev = pager.querySelector('[data-users-prev]');
+      const next = pager.querySelector('[data-users-next]');
+      if (prev) prev.onclick = () => load(q, usersPage - 1);
+      if (next) next.onclick = () => load(q, usersPage + 1);
+    }
 
     panel.querySelectorAll('[data-set-tier]').forEach((sel) => (sel.onchange = async () => {
       await api('/api/admin/user', { method: 'POST', body: JSON.stringify({ id: +sel.dataset.setTier, tier: sel.value }) });
