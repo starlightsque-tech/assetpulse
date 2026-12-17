@@ -13,7 +13,7 @@ export const PROVIDER_DEFAULTS = [
   { id: 'bybit', name: 'Bybit', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bybit.com', website: 'https://www.bybit.com/en/register', launch_url: 'https://www.bybit.com/en/register', launch_label: 'Continue to Bybit Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: 'Buy USDT on Bybit and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
   { id: 'bitget', name: 'Bitget', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bitget.com', website: 'https://www.bitget.com/register', launch_url: 'https://www.bitget.com/register', launch_label: 'Continue to Bitget P2P Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: 'Buy USDT on Bitget and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
   { id: 'binance', name: 'Binance', logo: 'https://www.google.com/s2/favicons?sz=64&domain=binance.com', website: 'https://www.binance.com/en/register', launch_url: 'https://www.binance.com/en/register', launch_label: 'Continue to Binance Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: 'Buy USDT on Binance and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
-  { id: 'onramp', name: 'Onramp', logo: 'https://www.google.com/s2/favicons?sz=64&domain=onramp.money', website: 'https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain', launch_url: 'https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain', launch_label: 'Continue with Onramp', best_for: 'BRL Pix, NGN Bank, UPI, Mobile Money', fee: '~1-3%', fee_detail: 'Fee shown in quote before pay. Varies by rail.', time: '2-10 mins', methods: ['Pix', 'Bank Transfer', 'UPI', 'Mobile Money'], countries: ['All'], enabled: true, order: 12, order_br: 13, order_ng: 13, rating: 4.5, description: 'Buy USDT with Pix, bank transfer, UPI or mobile money on Onramp Money. 75+ countries, 480+ tokens. Pay in local currency, USDT is sent directly to AssetPulse Admin wallet. No exchange account needed.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'onramp', name: 'Onramp', logo: 'https://www.google.com/s2/favicons?sz=64&domain=onramp.money', website: 'https://onramp.money/main/buy/?appId=1&mode=embedded&isRestricted=false', launch_url: 'https://onramp.money/main/buy/?appId=1&mode=embedded&isRestricted=false', launch_label: 'Continue with Onramp', best_for: 'BRL Pix, NGN Bank, UPI, Mobile Money', fee: '~1-3%', fee_detail: 'Fee shown in quote before pay. Varies by rail.', time: '2-10 mins', methods: ['Pix', 'Bank Transfer', 'UPI', 'Mobile Money'], countries: ['All'], enabled: true, order: 12, order_br: 13, order_ng: 13, rating: 4.5, description: 'Buy USDT with Pix, bank transfer, UPI or mobile money on Onramp Money. 75+ countries, 480+ tokens. Pay in local currency, USDT is sent directly to AssetPulse Admin wallet. No exchange account needed.', warning: '', supports_wallet_query: true, supports_pix_br: true },
 ];
 
 export const DEPOSIT_I18N = {
@@ -665,8 +665,8 @@ export function injectDepositStyles() {
   .ap-fund-iframe {
     display: block;
     width: 100%;
-    height: clamp(500px, 68vh, 760px);
-    min-height: 500px;
+    height: clamp(560px, 74vh, 820px);
+    min-height: 560px;
     border: 0;
     background: #fff;
   }
@@ -777,8 +777,8 @@ export function injectDepositStyles() {
     .ap-webview-header .ap-address-bar code { white-space: normal; word-break: break-all; }
     .ap-webview-status { padding: 8px 12px; }
     .ap-webview-tools { padding: 8px 12px; }
-    .ap-webview-body { min-height: 0; }
-    .ap-fund-iframe { height: calc(100vh - 260px); min-height: 460px; }
+    .ap-webview-body { min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+    .ap-fund-iframe { height: calc(100dvh - 190px); min-height: 560px; }
     .ap-webview-launch { padding: 20px 14px 24px; }
     .ap-webview-launch .ap-wv-head { flex-direction: column; }
   }
@@ -987,18 +987,214 @@ function providerBlocksIframe(provider) {
   return isNativeExchangeProvider(provider);
 }
 
+const PROVIDER_NETWORK_PROFILES = {
+  trc20: {
+    key: 'trc20', asset: 'USDT', addressKey: 'walletTrc20',
+    alchemy: 'TRX', onramp: 'trc20', transak: 'tron', mercuryo: 'TRON',
+    fonbnk: 'TRON', banxa: 'TRON', ramp: 'TRON_USDT', moonpay: 'usdt_trx',
+  },
+  arb: {
+    key: 'arb', asset: 'USDT', addressKey: 'walletArb',
+    alchemy: 'ARBITRUM', onramp: 'arb', transak: 'arbitrum', mercuryo: 'ARBITRUM',
+    fonbnk: 'ARBITRUM', banxa: 'ARBITRUM', ramp: 'ARBITRUM_USDT', moonpay: 'usdt_arb',
+  },
+  btc: {
+    key: 'btc', asset: 'BTC', addressKey: 'walletBtc',
+    alchemy: 'BTC', onramp: 'btc', transak: 'bitcoin', mercuryo: 'BITCOIN',
+    fonbnk: 'BITCOIN', banxa: 'BITCOIN', ramp: 'BTC_BTC', moonpay: 'btc',
+  },
+  solana: {
+    key: 'solana', asset: 'USDT', addressKey: 'walletSolana',
+    alchemy: 'SOL', onramp: 'sol', transak: 'solana', mercuryo: 'SOLANA',
+    fonbnk: 'SOLANA', banxa: 'SOLANA', ramp: 'SOLANA_USDT', moonpay: 'usdt_sol',
+  },
+};
+
+function providerKind(provider) {
+  const p = provider || {};
+  const id = String(p.id || '').trim().toLowerCase();
+  const known = ['alchemypay', 'onramp', 'transak', 'mercuryo', 'moonpay', 'ramp', 'fonbnk', 'paybis', 'banxa'];
+  if (known.includes(id)) return id;
+  const raw = [p.website, p.launch_url, p.launchUrl, p.url].filter(Boolean).map(String).join(' ');
+  let host = '';
+  try {
+    host = new URL(String(p.launch_url || p.launchUrl || p.website || p.url || ''), typeof location !== 'undefined' ? location.href : 'https://assetpulse-app.pages.dev/').hostname.toLowerCase();
+  } catch (_) {}
+  const hay = (host + ' ' + raw).toLowerCase();
+  for (const k of known) {
+    if (hay.includes(k)) return k;
+  }
+  if (/alchemy\s*pay/.test(String(p.name || '').toLowerCase())) return 'alchemypay';
+  if (/onramp/.test(String(p.name || '').toLowerCase())) return 'onramp';
+  return id || 'generic';
+}
+
+function normalizeDepositNetwork(network) {
+  const n = String(network || 'trc20').trim().toLowerCase();
+  if (n === 'arb' || n === 'arbitrum' || n === 'evm' || n === 'erc20') return 'arb';
+  if (n === 'btc' || n === 'bitcoin') return 'btc';
+  if (n === 'solana' || n === 'sol') return 'solana';
+  return 'trc20';
+}
+
+function normalizeFiatAmount(value) {
+  if (value === undefined || value === null || value === '') return '';
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  return String(Math.round(n * 100) / 100);
+}
+
 export function buildProviderTargetUrl(provider, depositContext = {}) {
-  const raw = String((provider && (provider.launch_url || provider.launchUrl || provider.website || provider.url)) || '').trim();
-  if (!raw) return '';
+  const p = provider || {};
+  const ctx = depositContext || {};
+  const kind = providerKind(p);
+  const netKey = normalizeDepositNetwork(ctx.network);
+  const profile = PROVIDER_NETWORK_PROFILES[netKey] || PROVIDER_NETWORK_PROFILES.trc20;
+  const address = String(ctx.address || ctx[profile.addressKey] || ctx.walletTrc20 || ctx.walletArb || ctx.walletBtc || ctx.walletSolana || '').trim();
+  const fiatCurrency = String(ctx.fiatCurrency || ctx.currency || ctx.fiat || '').trim().toUpperCase();
+  const fiatAmount = normalizeFiatAmount(ctx.fiatAmount !== undefined ? ctx.fiatAmount : (ctx.amount !== undefined ? ctx.amount : ctx.amountFiat));
+  const lang = String(ctx.lang || '').trim().toLowerCase();
+  const origin = (typeof location !== 'undefined' && location.origin && /^https?:\/\//i.test(location.origin))
+    ? location.origin
+    : 'https://assetpulse-app.pages.dev';
+  const asset = profile.asset;
+  const raw = String(p.launch_url || p.launchUrl || p.website || p.url || '').trim();
+
   let url;
   try {
-    url = new URL(raw, typeof location !== 'undefined' ? location.href : 'https://assetpulse-app.pages.dev/');
+    const fallbackBase = kind === 'onramp' ? 'https://onramp.money/main/buy/' : (kind === 'alchemypay' ? 'https://ramp.alchemypay.org/' : origin + '/');
+    url = new URL(raw || fallbackBase, fallbackBase);
   } catch (_) {
     return raw;
   }
-  if (provider && provider.supports_wallet_query && depositContext && depositContext.address) {
-    url.searchParams.set('address', String(depositContext.address));
-    if (depositContext.network) url.searchParams.set('network', String(depositContext.network));
+  const set = (key, value) => {
+    if (value === undefined || value === null || String(value) === '') return;
+    url.searchParams.set(key, String(value));
+  };
+
+  if (kind === 'alchemypay') {
+    const appId = url.searchParams.get('appId') || '';
+    const orderNo = 'AP-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+    url = new URL('https://ramp.alchemypay.org/', origin);
+    set('crypto', asset);
+    set('network', profile.alchemy);
+    set('address', address);
+    set('fiat', fiatCurrency);
+    set('fiatAmount', fiatAmount);
+    set('showTable', 'buy');
+    /* Compatibility aliases used by some Alchemy Pay embed docs / older widgets. */
+    set('cryptoCurrency', asset);
+    set('walletAddress', address);
+    set('fiatCurrency', fiatCurrency);
+    set('merchantOrderNo', orderNo);
+    if (appId) set('appId', appId);
+    return url.toString();
+  }
+
+  if (kind === 'onramp') {
+    const appId = url.searchParams.get('appId') || '1';
+    url = new URL('https://onramp.money/main/buy/', origin);
+    set('appId', appId);
+    set('mode', 'embedded');
+    set('origin', origin);
+    set('appURL', origin + '/');
+    set('isRestricted', 'false');
+    set('clientHeight', '760');
+    set('walletAddress', address);
+    set('coinCode', asset.toLowerCase());
+    set('network', profile.onramp);
+    set('fiatAmount', fiatAmount);
+    set('fiatCurrency', fiatCurrency);
+    if (lang) set('lang', lang === 'pt' ? 'pt' : lang);
+    return url.toString();
+  }
+
+  if (kind === 'transak') {
+    set('walletAddress', address);
+    set('cryptoCurrency', asset);
+    set('cryptoCurrencyCode', asset);
+    set('network', profile.transak);
+    set('fiatAmount', fiatAmount);
+    set('fiatCurrency', fiatCurrency);
+    set('productsAvailed', 'BUY');
+    return url.toString();
+  }
+
+  if (kind === 'mercuryo') {
+    set('address', address);
+    set('currency', asset);
+    set('network', profile.mercuryo);
+    set('type', 'buy');
+    set('fix_type', 'true');
+    set('fiat_currency', fiatCurrency);
+    set('fiat_amount', fiatAmount);
+    set('fiatCurrency', fiatCurrency);
+    set('fiatAmount', fiatAmount);
+    return url.toString();
+  }
+
+  if (kind === 'moonpay') {
+    set('walletAddress', address);
+    set('currencyCode', profile.moonpay);
+    set('defaultCurrencyCode', profile.moonpay);
+    if (fiatCurrency) set('baseCurrencyCode', fiatCurrency.toLowerCase());
+    set('baseCurrencyAmount', fiatAmount);
+    return url.toString();
+  }
+
+  if (kind === 'ramp') {
+    set('userAddress', address);
+    set('asset', profile.ramp);
+    set('enabledCryptoAssets', profile.ramp);
+    set('outAsset', profile.ramp);
+    set('defaultFlow', 'ONRAMP');
+    set('enabledFlows', 'ONRAMP');
+    set('fiatCurrency', fiatCurrency);
+    set('fiatValue', fiatAmount);
+    set('amount', fiatAmount);
+    return url.toString();
+  }
+
+  if (kind === 'fonbnk') {
+    set('address', address);
+    set('asset', asset);
+    set('network', profile.fonbnk);
+    if (fiatAmount) { set('amount', fiatAmount); set('currency', 'local'); }
+    if (fiatCurrency) set('currencyIsoCode', fiatCurrency);
+    if (address) set('freezeWallet', 'true');
+    if (fiatAmount) set('freezeAmount', 'true');
+    return url.toString();
+  }
+
+  if (kind === 'paybis') {
+    set('cryptoAddress', address);
+    set('walletAddress', address);
+    set('currencyCodeFrom', fiatCurrency);
+    set('currencyCodeTo', asset);
+    set('cryptoCurrency', asset);
+    set('amountFrom', fiatAmount);
+    set('fiatAmount', fiatAmount);
+    set('fiatCurrency', fiatCurrency);
+    set('network', profile.mercuryo);
+    set('transactionFlow', 'buyCrypto');
+    return url.toString();
+  }
+
+  if (kind === 'banxa') {
+    set('walletAddress', address);
+    set('coinType', asset);
+    set('fiatType', fiatCurrency);
+    set('fiatAmount', fiatAmount);
+    set('blockchain', profile.banxa);
+    return url.toString();
+  }
+
+  if (p.supports_wallet_query && address) {
+    set('address', address);
+    set('walletAddress', address);
+    if (netKey) set('network', netKey);
+    set('fiatCurrency', fiatCurrency);
+    set('fiatAmount', fiatAmount);
   }
   return url.toString();
 }
@@ -1088,7 +1284,7 @@ export function openProviderInTab(provider, depositContext = {}) {
   const address = String(ctx.address || '').trim();
   const network = ctx.network || 'trc20';
   const networkLabel = network === 'btc' ? t('networkBtc') : (network === 'arb' ? t('networkArb') : (network === 'solana' ? t('networkSolana') : t('networkTrc20')));
-  const targetUrl = buildProviderTargetUrl(p, { address, network });
+  const targetUrl = buildProviderTargetUrl(p, { ...ctx, address, network });
   const launchLabel = String(p.launch_label || p.launchLabel || '').trim() || `Continue to ${providerName}`;
 
   const panel = document.getElementById('fund-webview-panel');
@@ -1112,7 +1308,7 @@ export function openProviderInTab(provider, depositContext = {}) {
     statusEl.classList.toggle('logged-in', !!loggedIn);
   };
   if (!panel || !body) {
-    if (targetUrl) { try { window.open(targetUrl, '_blank', 'noopener,width=520,height=780'); } catch (_) {} }
+    /* Stay inside the AssetPulse tab: never escape to a new window/popup. */
     return null;
   }
 
@@ -1282,22 +1478,22 @@ export function openProviderInTab(provider, depositContext = {}) {
     return { panel, close: closeProviderInTab, finish };
   }
 
-  body.innerHTML = `<iframe class="ap-fund-iframe" src="${escapeHtml(targetUrl)}" title="${escapeHtml(providerName)}" allow="clipboard-read; clipboard-write; camera; payment" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"></iframe>`;
+  /* Full buy-and-send flow stays inside this in-tab iframe. No
+     allow-top-navigation* so a provider cannot navigate the AssetPulse tab
+     away; allow-popups is kept for 3DS/KYC popups, allow-forms/scripts/
+     same-origin and payment/clipboard permissions for the widget itself. */
+  body.innerHTML = `<iframe class="ap-fund-iframe" src="${escapeHtml(targetUrl)}" title="${escapeHtml(providerName)}" allow="clipboard-read; clipboard-write; camera; microphone; payment; geolocation" allowfullscreen sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>`;
   const frameEl = body.querySelector('iframe');
   if (frameEl) {
     let loaded = false;
-    const fallback = () => { if (window.__apFundWebviewOpen) renderLaunchFallback(); };
-    frameEl.addEventListener('load', () => {
-      loaded = true;
-      setTimeout(() => {
-        try {
-          const doc = frameEl.contentDocument;
-          if (doc && doc.location && doc.location.href === 'about:blank' && !doc.body) fallback();
-        } catch (_) {}
-      }, 350);
-    });
-    frameEl.addEventListener('error', fallback);
-    setTimeout(() => { if (!loaded) fallback(); }, 7000);
+    frameEl.addEventListener('load', () => { loaded = true; });
+    /* Keep the iframe mounted even if a widget is slow: never swap an
+       embeddable on-ramp provider to a companion window/launch card. */
+    setTimeout(() => {
+      if (!loaded && window.__apFundWebviewOpen && !isLoginWatchedProvider) {
+        setWebStatus(providerName + ' is still loading…', false);
+      }
+    }, 8000);
   }
   return { panel, close: closeProviderInTab, finish };
 }

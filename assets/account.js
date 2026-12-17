@@ -10,7 +10,7 @@ import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=17';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=18';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -961,6 +961,9 @@ VIEWS.deposit = async () => {
         walletArb: arbAddress,
         walletBtc: btcAddress,
         walletSolana: solanaAddress,
+        fiatCurrency: state.currency,
+        currency: state.currency,
+        amount: state.amount,
         lang: state.lang,
         onClose: () => {},
         onSent,
