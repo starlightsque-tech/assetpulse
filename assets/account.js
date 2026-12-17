@@ -10,7 +10,7 @@ import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
 import { renderTrainEmran } from './train-emran.js?v=4';
-import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=15';
+import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=16';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
 /* a person's picture wherever a list names them: their own upload, or initials */
@@ -933,6 +933,10 @@ VIEWS.deposit = async () => {
           </div>
           <button type="button" id="close-fund-webview" aria-label="Close">✕ Close</button>
         </header>
+        <div id="fund-webview-status" class="ap-webview-status" hidden><span id="fund-webview-status-text"></span></div>
+        <div id="fund-webview-tools" class="ap-webview-tools" hidden>
+          <button type="button" id="fund-webview-logged-in">[I'm Logged In]</button>
+        </div>
         <div id="fund-webview-body" class="ap-webview-body"></div>
       </section>
       <div class="ap-dep-warn">${esc(tr('adminWarning'))}</div>

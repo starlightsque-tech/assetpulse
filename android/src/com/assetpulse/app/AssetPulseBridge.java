@@ -23,11 +23,22 @@ public class AssetPulseBridge {
     }
 
     @JavascriptInterface
-    public void openEmbeddedWebView(final String url, final String title) {
+    public void openEmbeddedWebView(final String url, final String title,
+                                    final String coin, final String address) {
         if (embeddedWebView == null || activity == null) return;
         activity.runOnUiThread(new Runnable() {
             public void run() {
-                activity.openEmbeddedWebViewNative(url, title);
+                activity.openEmbeddedWebViewNative(url, title, coin, address);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void markProviderLoggedIn(final String provider, final String coin) {
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            public void run() {
+                activity.manualProviderLoggedInNative(provider, coin);
             }
         });
     }

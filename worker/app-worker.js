@@ -27189,11 +27189,12 @@ function apDefaultProviders() {
     { id: "ramp", name: "Ramp Network", logo: "https://www.google.com/s2/favicons?sz=64&domain=ramp.network", website: "https://app.ramp.network", best_for: "EU/US Card", fee: "~2.9%", fee_detail: "", time: "2-5 mins", methods: ["Card", "Bank"], countries: ["Other"], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: "Card and bank checkout for EU and US customers.", warning: "", supports_wallet_query: true, supports_pix_br: false },
     { id: "mercuryo", name: "Mercuryo", logo: "https://www.google.com/s2/favicons?sz=64&domain=mercuryo.io", website: "https://exchange.mercuryo.io", best_for: "Apple Pay, Card", fee: "~3.5%", fee_detail: "", time: "2-5 mins", methods: ["Card", "Apple Pay"], countries: ["All"], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: "Apple Pay and card checkout with fast delivery.", warning: "", supports_wallet_query: true, supports_pix_br: false },
     { id: "banxa", name: "Banxa", logo: "https://www.google.com/s2/favicons?sz=64&domain=banxa.com", website: "https://checkout.banxa.com", best_for: "Bank, Card", fee: "~3%", fee_detail: "", time: "5-10 mins", methods: ["Bank", "Card"], countries: ["All"], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: "Bank and card purchases with global coverage.", warning: "", supports_wallet_query: true, supports_pix_br: false },
-    { id: "alchemypay", name: "Alchemy Pay", logo: "https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org", website: "https://ramp.alchemypay.org", best_for: "Pix, LatAm Card", fee: "~2%", fee_detail: "", time: "2-5 mins", methods: ["Pix", "Card"], countries: ["BR"], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: "Pix and Latin America card checkout.", warning: "", supports_wallet_query: true, supports_pix_br: true },
+    { id: "alchemypay", name: "Alchemy Pay", logo: "https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org", website: "https://ramp.alchemypay.org", launch_url: "https://ramp.alchemypay.org", launch_label: "Continue with Alchemy Pay", best_for: "Pix, LatAm Card", fee: "~2%", fee_detail: "", time: "2-5 mins", methods: ["Pix", "Card"], countries: ["All"], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: "Pix and Latin America card checkout.", warning: "", supports_wallet_query: true, supports_pix_br: true },
     { id: "paybis", name: "Paybis", logo: "https://www.google.com/s2/favicons?sz=64&domain=paybis.com", website: "https://paybis.com", best_for: "Brazil Pix + Card, First Purchase 0% Fee", fee: "Card ~6% / Pix ~1%", fee_detail: "Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network", time: "2-15 mins", methods: ["Pix", "Card", "Bank Transfer", "Apple Pay", "Google Pay"], countries: ["NG", "BR", "All"], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: "Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.", warning: "Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.", supports_wallet_query: false, supports_pix_br: true },
     { id: "bybit", name: "Bybit", logo: "https://www.google.com/s2/favicons?sz=64&domain=bybit.com", website: "https://www.bybit.com/en/register", launch_url: "https://www.bybit.com/en/register", launch_label: "Continue to Bybit Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: "Buy USDT on Bybit and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
     { id: "bitget", name: "Bitget", logo: "https://www.google.com/s2/favicons?sz=64&domain=bitget.com", website: "https://www.bitget.com/register", launch_url: "https://www.bitget.com/register", launch_label: "Continue to Bitget P2P Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: "Buy USDT on Bitget and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
-    { id: "binance", name: "Binance", logo: "https://www.google.com/s2/favicons?sz=64&domain=binance.com", website: "https://www.binance.com/en/register", launch_url: "https://www.binance.com/en/register", launch_label: "Continue to Binance Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: "Buy USDT on Binance and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true }
+    { id: "binance", name: "Binance", logo: "https://www.google.com/s2/favicons?sz=64&domain=binance.com", website: "https://www.binance.com/en/register", launch_url: "https://www.binance.com/en/register", launch_label: "Continue to Binance Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: "Buy USDT on Binance and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: "onramp", name: "Onramp", logo: "https://www.google.com/s2/favicons?sz=64&domain=onramp.money", website: "https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain", launch_url: "https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain", launch_label: "Continue with Onramp", best_for: "BRL Pix, NGN Bank, UPI, Mobile Money", fee: "~1-3%", fee_detail: "Fee shown in quote before pay. Varies by rail.", time: "2-10 mins", methods: ["Pix", "Bank Transfer", "UPI", "Mobile Money"], countries: ["All"], enabled: true, order: 12, order_br: 13, order_ng: 13, rating: 4.5, description: "Buy USDT with Pix, bank transfer, UPI or mobile money on Onramp Money. 75+ countries, 480+ tokens. Pay in local currency, USDT is sent directly to AssetPulse Admin wallet. No exchange account needed.", warning: "", supports_wallet_query: true, supports_pix_br: true }
   ];
 }
 function apArr(v) {
@@ -27226,17 +27227,27 @@ function apNum(v, dflt) {
 function apSlug(v) {
   return String(v || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 }
+function apCleanText(v, fallback) {
+  let s = String(v === void 0 || v === null ? "" : v).trim();
+  const fb = fallback === void 0 || fallback === null ? "" : String(fallback).trim();
+  if (!s) return fb;
+  if (s.indexOf("`") !== -1 || s.indexOf("**") !== -1) {
+    if (fb) return fb;
+    s = s.replace(/`+/g, "").replace(/\*\*+/g, "");
+  }
+  return s.replace(/\s+/g, " ").trim();
+}
 function apCleanProvider(raw, base) {
   const b2 = base || {};
   const out = {
     id: apSlug(raw.id || b2.id || raw.name || b2.name),
-    name: String(raw.name !== void 0 ? raw.name : b2.name || "").trim().slice(0, 80),
-    logo: String(raw.logo !== void 0 ? raw.logo : b2.logo || "").trim().slice(0, 500),
-    website: String(raw.website !== void 0 ? raw.website : b2.website || raw.url || "").trim().slice(0, 500),
-    best_for: String(raw.best_for !== void 0 ? raw.best_for : raw.bestFor !== void 0 ? raw.bestFor : b2.best_for || "").trim().slice(0, 160),
-    fee: String(raw.fee !== void 0 ? raw.fee : b2.fee || "").trim().slice(0, 120),
-    fee_detail: String(raw.fee_detail !== void 0 ? raw.fee_detail : raw.feeDetail !== void 0 ? raw.feeDetail : b2.fee_detail || "").trim().slice(0, 240),
-    time: String(raw.time !== void 0 ? raw.time : b2.time || "").trim().slice(0, 80),
+    name: apCleanText(raw.name !== void 0 ? raw.name : b2.name || "").slice(0, 80),
+    logo: apCleanText(raw.logo !== void 0 ? raw.logo : "", b2.logo || "").slice(0, 500),
+    website: apCleanText(raw.website !== void 0 ? raw.website : (b2.website || raw.url || "")).slice(0, 500),
+    best_for: apCleanText(raw.best_for !== void 0 ? raw.best_for : raw.bestFor !== void 0 ? raw.bestFor : "", b2.best_for || "").slice(0, 160),
+    fee: apCleanText(raw.fee !== void 0 ? raw.fee : "", b2.fee || "").slice(0, 120),
+    fee_detail: apCleanText(raw.fee_detail !== void 0 ? raw.fee_detail : raw.feeDetail !== void 0 ? raw.feeDetail : "", b2.fee_detail || "").slice(0, 240),
+    time: apCleanText(raw.time !== void 0 ? raw.time : "", b2.time || "").slice(0, 80),
     methods: raw.methods !== void 0 ? apArr(raw.methods) : b2.methods || [],
     countries: raw.countries !== void 0 ? apArr(raw.countries) : b2.countries || [],
     enabled: raw.enabled !== void 0 ? apBool(raw.enabled, true) : b2.enabled !== false,
@@ -27244,13 +27255,13 @@ function apCleanProvider(raw, base) {
     order_br: apNum(raw.order_br !== void 0 ? raw.order_br : b2.order_br, null),
     order_ng: apNum(raw.order_ng !== void 0 ? raw.order_ng : b2.order_ng, null),
     rating: Math.max(0, Math.min(5, apNum(raw.rating !== void 0 ? raw.rating : b2.rating, 4.5))),
-    description: String(raw.description !== void 0 ? raw.description : b2.description || "").trim().slice(0, 500),
-    warning: String(raw.warning !== void 0 ? raw.warning : b2.warning || "").trim().slice(0, 500),
+    description: apCleanText(raw.description !== void 0 ? raw.description : "", b2.description || "").slice(0, 500),
+    warning: apCleanText(raw.warning !== void 0 ? raw.warning : "", b2.warning || "").slice(0, 500),
     supports_wallet_query: raw.supports_wallet_query !== void 0 ? apBool(raw.supports_wallet_query, true) : b2.supports_wallet_query !== false,
     supports_pix_br: raw.supports_pix_br !== void 0 ? apBool(raw.supports_pix_br, false) : !!b2.supports_pix_br,
     blocks_iframe: raw.blocks_iframe !== void 0 ? apBool(raw.blocks_iframe, false) : raw.blocksIframe !== void 0 ? apBool(raw.blocksIframe, false) : !!b2.blocks_iframe,
-    launch_url: String(raw.launch_url !== void 0 ? raw.launch_url : raw.launchUrl !== void 0 ? raw.launchUrl : b2.launch_url || "").trim().slice(0, 500),
-    launch_label: String(raw.launch_label !== void 0 ? raw.launch_label : raw.launchLabel !== void 0 ? raw.launchLabel : b2.launch_label || "").trim().slice(0, 120)
+    launch_url: apCleanText(raw.launch_url !== void 0 ? raw.launch_url : raw.launchUrl !== void 0 ? raw.launchUrl : "", b2.launch_url || "").slice(0, 500),
+    launch_label: apCleanText(raw.launch_label !== void 0 ? raw.launch_label : raw.launchLabel !== void 0 ? raw.launchLabel : "", b2.launch_label || "").slice(0, 120)
   };
   if (out.order_br === null) delete out.order_br;
   if (out.order_ng === null) delete out.order_ng;
@@ -27263,12 +27274,20 @@ async function apGetProviders(env) {
     if (raw) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr) && arr.length) {
-        const list = arr.map((p, i) => apCleanProvider(p, defaults2.find((d) => d.id === p.id) || {}));
-        for (const must of ["bybit", "bitget", "binance"]) {
+        let changed = false;
+        const list = arr.map((p, i) => {
+          const cleaned = apCleanProvider(p, defaults2.find((d) => d.id === p.id) || {});
+          if (JSON.stringify(cleaned) !== JSON.stringify(p)) changed = true;
+          return cleaned;
+        });
+        for (const must of ["bybit", "bitget", "binance", "onramp", "alchemypay"]) {
           if (!list.some((p) => p.id === must)) {
             const d = defaults2.find((x) => x.id === must);
-            if (d) list.push(apCleanProvider(d, d));
+            if (d) { list.push(apCleanProvider(d, d)); changed = true; }
           }
+        }
+        if (changed) {
+          try { await apSaveProviders(env, list); } catch (_) {}
         }
         return list;
       }

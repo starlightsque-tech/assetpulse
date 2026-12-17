@@ -8,11 +8,12 @@ export const PROVIDER_DEFAULTS = [
   { id: 'ramp', name: 'Ramp Network', logo: 'https://www.google.com/s2/favicons?sz=64&domain=ramp.network', website: 'https://app.ramp.network', best_for: 'EU/US Card', fee: '~2.9%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Bank'], countries: ['Other'], enabled: true, order: 4, order_br: 9, order_ng: 9, rating: 4.6, description: 'Card and bank checkout for EU and US customers.', warning: '', supports_wallet_query: true, supports_pix_br: false },
   { id: 'mercuryo', name: 'Mercuryo', logo: 'https://www.google.com/s2/favicons?sz=64&domain=mercuryo.io', website: 'https://exchange.mercuryo.io', best_for: 'Apple Pay, Card', fee: '~3.5%', fee_detail: '', time: '2-5 mins', methods: ['Card', 'Apple Pay'], countries: ['All'], enabled: true, order: 5, order_br: 6, order_ng: 5, rating: 4.4, description: 'Apple Pay and card checkout with fast delivery.', warning: '', supports_wallet_query: true, supports_pix_br: false },
   { id: 'banxa', name: 'Banxa', logo: 'https://www.google.com/s2/favicons?sz=64&domain=banxa.com', website: 'https://checkout.banxa.com', best_for: 'Bank, Card', fee: '~3%', fee_detail: '', time: '5-10 mins', methods: ['Bank', 'Card'], countries: ['All'], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: 'Bank and card purchases with global coverage.', warning: '', supports_wallet_query: true, supports_pix_br: false },
-  { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['BR'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
+  { id: 'alchemypay', name: 'Alchemy Pay', logo: 'https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org', website: 'https://ramp.alchemypay.org', launch_url: 'https://ramp.alchemypay.org', launch_label: 'Continue with Alchemy Pay', best_for: 'Pix, LatAm Card', fee: '~2%', fee_detail: '', time: '2-5 mins', methods: ['Pix', 'Card'], countries: ['All'], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: 'Pix and Latin America card checkout.', warning: '', supports_wallet_query: true, supports_pix_br: true },
   { id: 'paybis', name: 'Paybis', logo: 'https://www.google.com/s2/favicons?sz=64&domain=paybis.com', website: 'https://paybis.com', best_for: 'Brazil Pix + Card, First Purchase 0% Fee', fee: 'Card ~6% / Pix ~1%', fee_detail: 'Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network', time: '2-15 mins', methods: ['Pix', 'Card', 'Bank Transfer', 'Apple Pay', 'Google Pay'], countries: ['NG', 'BR', 'All'], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: 'Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.', warning: 'Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.', supports_wallet_query: false, supports_pix_br: true },
   { id: 'bybit', name: 'Bybit', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bybit.com', website: 'https://www.bybit.com/en/register', launch_url: 'https://www.bybit.com/en/register', launch_label: 'Continue to Bybit Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: 'Buy USDT on Bybit and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
   { id: 'bitget', name: 'Bitget', logo: 'https://www.google.com/s2/favicons?sz=64&domain=bitget.com', website: 'https://www.bitget.com/register', launch_url: 'https://www.bitget.com/register', launch_label: 'Continue to Bitget P2P Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: 'Buy USDT on Bitget and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
   { id: 'binance', name: 'Binance', logo: 'https://www.google.com/s2/favicons?sz=64&domain=binance.com', website: 'https://www.binance.com/en/register', launch_url: 'https://www.binance.com/en/register', launch_label: 'Continue to Binance Web', best_for: 'P2P, Card, Bank Transfer', fee: 'P2P fees vary', fee_detail: 'Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.', time: '5-15 mins', methods: ['P2P', 'Bank Transfer', 'Card'], countries: ['All'], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: 'Buy USDT on Binance and send it to the AssetPulse admin wallet address.', warning: '', supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+  { id: 'onramp', name: 'Onramp', logo: 'https://www.google.com/s2/favicons?sz=64&domain=onramp.money', website: 'https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain', launch_url: 'https://onramp.money/main/login/?appId=1&mode=overlay&origin=https%3A%2F%2Fonramp.money&defaultCoinCode=BTC&isRestricted=false&clientHeight=798&appURL=https%3A%2F%2Fonramp.money%2Fmain', launch_label: 'Continue with Onramp', best_for: 'BRL Pix, NGN Bank, UPI, Mobile Money', fee: '~1-3%', fee_detail: 'Fee shown in quote before pay. Varies by rail.', time: '2-10 mins', methods: ['Pix', 'Bank Transfer', 'UPI', 'Mobile Money'], countries: ['All'], enabled: true, order: 12, order_br: 13, order_ng: 13, rating: 4.5, description: 'Buy USDT with Pix, bank transfer, UPI or mobile money on Onramp Money. 75+ countries, 480+ tokens. Pay in local currency, USDT is sent directly to AssetPulse Admin wallet. No exchange account needed.', warning: '', supports_wallet_query: true, supports_pix_br: true },
 ];
 
 export const DEPOSIT_I18N = {
@@ -278,17 +279,28 @@ function arr(v) {
   return [];
 }
 
+function cleanProviderText(v, fallback = '') {
+  let s = String(v ?? '').trim();
+  if (!s) return String(fallback ?? '').trim();
+  if (s.includes('`') || s.includes('**')) {
+    const fb = String(fallback ?? '').trim();
+    if (fb) return fb;
+    s = s.replace(/`+/g, '').replace(/\*\*+/g, '');
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
 export function normalizeProvider(raw, idx = 0) {
   const base = PROVIDER_DEFAULTS.find((p) => p.id === String(raw && (raw.id || raw.slug || '')).toLowerCase()) || PROVIDER_DEFAULTS[idx % PROVIDER_DEFAULTS.length] || {};
   const p = Object.assign({}, base, raw || {});
   p.id = String(p.id || p.slug || base.id || ('provider-' + idx)).toLowerCase();
   p.name = String(p.name || base.name || p.id);
-  p.website = String(p.website || p.url || base.website || '');
-  p.logo = String(p.logo || p.logo_url || '');
-  p.best_for = String(p.best_for || p.bestFor || base.best_for || '');
-  p.fee = String(p.fee || base.fee || '');
-  p.fee_detail = String(p.fee_detail || p.feeDetail || base.fee_detail || '');
-  p.time = String(p.time || base.time || '');
+  p.website = cleanProviderText(p.website || p.url || base.website || '');
+  p.logo = cleanProviderText(p.logo || p.logo_url || '', base.logo || '');
+  p.best_for = cleanProviderText(p.best_for || p.bestFor || '', base.best_for || '');
+  p.fee = cleanProviderText(p.fee || '', base.fee || '');
+  p.fee_detail = cleanProviderText(p.fee_detail || p.feeDetail || '', base.fee_detail || '');
+  p.time = cleanProviderText(p.time || '', base.time || '');
   p.methods = arr(p.methods).length ? arr(p.methods) : arr(base.methods);
   p.countries = arr(p.countries).length ? arr(p.countries) : arr(base.countries);
   p.enabled = !(p.enabled === false || p.enabled === 0 || p.enabled === '0' || p.enabled === 'false');
@@ -296,12 +308,12 @@ export function normalizeProvider(raw, idx = 0) {
   p.order_br = Number(p.order_br ?? base.order_br ?? p.order);
   p.order_ng = Number(p.order_ng ?? base.order_ng ?? p.order);
   p.rating = Number(p.rating ?? base.rating ?? 4.5);
-  p.description = String(p.description || base.description || '');
-  p.warning = String(p.warning || base.warning || '');
+  p.description = cleanProviderText(p.description || '', base.description || '');
+  p.warning = cleanProviderText(p.warning || '', base.warning || '');
   if (p.supports_wallet_query === undefined) p.supports_wallet_query = base.supports_wallet_query !== false;
   if (p.supports_pix_br === undefined) p.supports_pix_br = !!base.supports_pix_br;
-  p.launch_url = String(p.launch_url || p.launchUrl || base.launch_url || '');
-  p.launch_label = String(p.launch_label || p.launchLabel || base.launch_label || '');
+  p.launch_url = cleanProviderText(p.launch_url || p.launchUrl || base.launch_url || '');
+  p.launch_label = cleanProviderText(p.launch_label || p.launchLabel || '', base.launch_label || '');
   const blockRaw = p.blocks_iframe !== undefined ? p.blocks_iframe : (p.blocksIframe !== undefined ? p.blocksIframe : base.blocks_iframe);
   p.blocks_iframe = !!(blockRaw === true || blockRaw === 1 || blockRaw === '1' || blockRaw === 'true' || blockRaw === 'on');
   return p;
@@ -520,6 +532,8 @@ export function injectDepositStyles() {
     font-family: Inter, system-ui, sans-serif;
     box-shadow: 0 1px 2px rgba(16,24,40,.04), 0 22px 55px -34px rgba(16,24,40,.45);
     scroll-margin-top: 76px;
+    position: relative;
+    isolation: isolate;
   }
   .ap-webview-panel[hidden] { display: none !important; }
   .ap-webview-header {
@@ -531,7 +545,48 @@ export function injectDepositStyles() {
     background: #fff;
     border-bottom: 1px solid #eef0f4;
     color: #111418;
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 3;
   }
+  .ap-webview-status {
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 3;
+    padding: 9px 14px;
+    border-bottom: 1px solid #e6e8ec;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .ap-webview-status.logged-in { background: #dcfce7; color: #065f46; }
+  .ap-webview-status[hidden] { display: none !important; }
+  .ap-webview-tools {
+    flex: 0 0 auto;
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid #e6e8ec;
+    background: #fff;
+  }
+  .ap-webview-tools[hidden] { display: none !important; }
+  .ap-webview-tools button {
+    flex: 1;
+    padding: 9px 12px;
+    border: 1px solid #7c3aed;
+    border-radius: 9px;
+    background: #7c3aed;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .ap-webview-tools button:hover { background: #6d28d9; border-color: #6d28d9; }
   .ap-webview-header h4 {
     margin: 0;
     font-family: Poppins, Inter, sans-serif;
@@ -599,11 +654,13 @@ export function injectDepositStyles() {
   }
   #close-fund-webview:hover { border-color: #cbd5e1; background: #f8fafc; }
   .ap-webview-body {
-    flex: 1;
+    flex: 1 1 auto;
     position: relative;
-    min-height: 480px;
+    z-index: 1;
+    min-height: 0;
     background: #fff;
     overflow: auto;
+    padding-top: 2px;
   }
   .ap-fund-iframe {
     display: block;
@@ -715,10 +772,13 @@ export function injectDepositStyles() {
       justify-content: flex-start;
       flex-wrap: wrap;
       padding: 8px 10px;
+      background: #f4f5f7;
     }
     .ap-webview-header .ap-address-bar code { white-space: normal; word-break: break-all; }
-    .ap-webview-body { min-height: 360px; }
-    .ap-fund-iframe { height: calc(100vh - 240px); min-height: 460px; }
+    .ap-webview-status { padding: 8px 12px; }
+    .ap-webview-tools { padding: 8px 12px; }
+    .ap-webview-body { min-height: 0; }
+    .ap-fund-iframe { height: calc(100vh - 260px); min-height: 460px; }
     .ap-webview-launch { padding: 20px 14px 24px; }
     .ap-webview-launch .ap-wv-head { flex-direction: column; }
   }
@@ -933,6 +993,12 @@ function hideFundWebviewPanel(callNativeClose) {
     panel.style.display = '';
   }
   if (body) body.innerHTML = '';
+  const st = document.getElementById('fund-webview-status');
+  const stText = document.getElementById('fund-webview-status-text');
+  const tl = document.getElementById('fund-webview-tools');
+  if (st) st.hidden = true;
+  if (stText) stText.textContent = '';
+  if (tl) tl.hidden = true;
   try { document.documentElement.classList.remove('ap-ib-open'); } catch (_) {}
   window.__apFundWebviewOpen = false;
   try { document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: false } })); } catch (_) {}
@@ -1013,6 +1079,20 @@ export function openProviderInTab(provider, depositContext = {}) {
   const addrEl = document.getElementById('fund-webview-address');
   const copyBtn = document.getElementById('copy-webview-address');
   const closeBtn = document.getElementById('close-fund-webview');
+  const statusEl = document.getElementById('fund-webview-status');
+  const statusTextEl = document.getElementById('fund-webview-status-text');
+  const toolsEl = document.getElementById('fund-webview-tools');
+  const loggedInBtn = document.getElementById('fund-webview-logged-in');
+  const coin = network === 'btc' ? 'BTC' : 'USDT';
+  const providerKey = [p.id, p.name, p.website, p.launch_url].join(' ').toLowerCase();
+  const isLoginWatchedProvider = providerKey.includes('bitget') || providerKey.includes('bybit');
+  const setWebStatus = (text, loggedIn) => {
+    if (!statusEl || !statusTextEl) return;
+    if (!text) { statusEl.hidden = true; statusTextEl.textContent = ''; return; }
+    statusEl.hidden = false;
+    statusTextEl.textContent = text;
+    statusEl.classList.toggle('logged-in', !!loggedIn);
+  };
   if (!panel || !body) {
     if (targetUrl) { try { window.open(targetUrl, '_blank', 'noopener,width=520,height=780'); } catch (_) {} }
     return null;
@@ -1022,6 +1102,22 @@ export function openProviderInTab(provider, depositContext = {}) {
   activeDrawerProvider = p;
   if (titleEl) titleEl.textContent = providerName;
   if (addrEl) addrEl.textContent = address || '—';
+  if (toolsEl) toolsEl.hidden = !isLoginWatchedProvider;
+  if (isLoginWatchedProvider) {
+    setWebStatus('Please login to ' + providerName, false);
+  } else {
+    setWebStatus('', false);
+  }
+  if (loggedInBtn) {
+    loggedInBtn.textContent = "[I'm Logged In]";
+    loggedInBtn.onclick = () => {
+      setWebStatus("✅ You're logged in on " + providerName + ' - Now buy ' + coin, true);
+      const nb = nativeProviderBridge();
+      if (nb && nb.mode === 'embedded' && typeof nb.bridge.markProviderLoggedIn === 'function') {
+        try { nb.bridge.markProviderLoggedIn(providerName, coin); } catch (_) {}
+      }
+    };
+  }
   if (copyBtn) {
     copyBtn.textContent = 'Copy';
     copyBtn.classList.remove('copied');
@@ -1087,7 +1183,7 @@ export function openProviderInTab(provider, depositContext = {}) {
         }
       };
       try {
-        native.bridge.openEmbeddedWebView(targetUrl, providerName);
+        native.bridge.openEmbeddedWebView(targetUrl, providerName, coin, address);
         return { panel, close: closeProviderInTab, finish };
       } catch (_) {
         window.__apFundWebviewClosed = null;
@@ -1132,7 +1228,7 @@ export function openProviderInTab(provider, depositContext = {}) {
       if (nb) {
         ev.preventDefault();
         if (nb.mode === 'embedded') {
-          try { nb.bridge.openEmbeddedWebView(targetUrl, providerName); return; } catch (_) {}
+          try { nb.bridge.openEmbeddedWebView(targetUrl, providerName, coin, address); return; } catch (_) {}
         }
         openLegacyNativeBrowser(nb.bridge, p, targetUrl, providerName, ctx, t);
         return;
