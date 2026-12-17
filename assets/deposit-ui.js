@@ -523,10 +523,11 @@ export function injectDepositStyles() {
     flex-direction: column;
     width: 100%;
     min-height: 520px;
+    max-height: none;
     margin-top: 12px;
     border: 1px solid #e6e8ec;
     border-radius: 18px;
-    overflow: hidden;
+    overflow: visible;
     background: #fff;
     color: #111418;
     font-family: Inter, system-ui, sans-serif;
@@ -658,17 +659,25 @@ export function injectDepositStyles() {
     position: relative;
     z-index: 1;
     min-height: 0;
+    max-height: none;
     background: #fff;
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
     padding-top: 2px;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-radius: 0 0 18px 18px;
   }
   .ap-fund-iframe {
     display: block;
     width: 100%;
-    height: clamp(560px, 74vh, 820px);
+    height: clamp(560px, calc(100dvh - 150px), 920px);
     min-height: 560px;
+    max-height: none;
     border: 0;
     background: #fff;
+    overflow: auto;
   }
   .ap-webview-loading {
     display: flex;
@@ -777,8 +786,9 @@ export function injectDepositStyles() {
     .ap-webview-header .ap-address-bar code { white-space: normal; word-break: break-all; }
     .ap-webview-status { padding: 8px 12px; }
     .ap-webview-tools { padding: 8px 12px; }
-    .ap-webview-body { min-height: 0; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-    .ap-fund-iframe { height: calc(100dvh - 190px); min-height: 560px; }
+    .ap-webview-panel { overflow: visible; max-height: none; }
+    .ap-webview-body { min-height: 0; max-height: none; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; border-radius: 0 0 14px 14px; }
+    .ap-fund-iframe { height: calc(100dvh - 180px); min-height: 520px; max-height: none; }
     .ap-webview-launch { padding: 20px 14px 24px; }
     .ap-webview-launch .ap-wv-head { flex-direction: column; }
   }
@@ -1199,7 +1209,19 @@ export function buildProviderTargetUrl(provider, depositContext = {}) {
   return url.toString();
 }
 
+let fundWebviewSession = 0;
+let fundWebviewCleanup = null;
+
+function resetFundWebviewLoading() {
+  fundWebviewSession += 1;
+  if (typeof fundWebviewCleanup === 'function') {
+    try { fundWebviewCleanup(); } catch (_) {}
+  }
+  fundWebviewCleanup = null;
+}
+
 function hideFundWebviewPanel(callNativeClose) {
+  resetFundWebviewLoading();
   const panel = document.getElementById('fund-webview-panel');
   const body = document.getElementById('fund-webview-body');
   if (panel) {
@@ -1297,6 +1319,8 @@ export function openProviderInTab(provider, depositContext = {}) {
   const statusTextEl = document.getElementById('fund-webview-status-text');
   const toolsEl = document.getElementById('fund-webview-tools');
   const loggedInBtn = document.getElementById('fund-webview-logged-in');
+  resetFundWebviewLoading();
+  const session = fundWebviewSession;
   const coin = network === 'btc' ? 'BTC' : 'USDT';
   const providerKey = [p.id, p.name, p.website, p.launch_url].join(' ').toLowerCase();
   const isLoginWatchedProvider = providerKey.includes('bitget') || providerKey.includes('bybit');
@@ -1486,14 +1510,39 @@ export function openProviderInTab(provider, depositContext = {}) {
   const frameEl = body.querySelector('iframe');
   if (frameEl) {
     let loaded = false;
-    frameEl.addEventListener('load', () => { loaded = true; });
+    let loadTimer = null;
+    let postLoadTimer = null;
+    const loadingText = providerName + ' is still loading…';
+    const clearLoadingNotice = () => {
+      if (session !== fundWebviewSession) return;
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+      if (statusEl && statusTextEl && statusTextEl.textContent === loadingText) {
+        setWebStatus('', false);
+      }
+    };
+    const onFrameLoad = () => {
+      if (session !== fundWebviewSession) return;
+      loaded = true;
+      clearLoadingNotice();
+      /* Some widgets paint their first real screen just after the iframe
+         load event; re-check shortly after so the notice can never stick. */
+      if (postLoadTimer) clearTimeout(postLoadTimer);
+      postLoadTimer = setTimeout(clearLoadingNotice, 350);
+    };
+    frameEl.addEventListener('load', onFrameLoad);
     /* Keep the iframe mounted even if a widget is slow: never swap an
        embeddable on-ramp provider to a companion window/launch card. */
-    setTimeout(() => {
+    loadTimer = setTimeout(() => {
+      if (session !== fundWebviewSession) return;
       if (!loaded && window.__apFundWebviewOpen && !isLoginWatchedProvider) {
-        setWebStatus(providerName + ' is still loading…', false);
+        setWebStatus(loadingText, false);
       }
     }, 8000);
+    fundWebviewCleanup = () => {
+      if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+      if (postLoadTimer) { clearTimeout(postLoadTimer); postLoadTimer = null; }
+      frameEl.removeEventListener('load', onFrameLoad);
+    };
   }
   return { panel, close: closeProviderInTab, finish };
 }
