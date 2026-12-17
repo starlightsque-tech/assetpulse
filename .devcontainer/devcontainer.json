@@ -1,0 +1,5 @@
+export CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad
+export CLOUDFLARE_API_TOKEN=your-actual-token-here
+
+npx wrangler secret put DATABASE_URL --config worker/wrangler.toml
+node tools/deploy-worker.mjs
