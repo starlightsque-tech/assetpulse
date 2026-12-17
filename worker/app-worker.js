@@ -29645,7 +29645,7 @@ async function api(request, env, url) {
     let dbDown = false;
     try {
       user2 = await env.DB.prepare(
-        "SELECT * FROM users WHERE email = ? OR username = ? LIMIT 1"
+        "SELECT * FROM users WHERE lower(email) = ? OR lower(username) = ? LIMIT 1"
       ).bind(id.toLowerCase(), id.toLowerCase().replace(/\s+/g, "")).first();
     } catch (e) {
       if (!limitError(e)) throw e;
