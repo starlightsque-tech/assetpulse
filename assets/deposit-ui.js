@@ -961,12 +961,30 @@ let activeDrawerContext = null;
 let activeDrawerProvider = null;
 let copyFeedbackTimer = null;
 
+function isNativeExchangeProvider(provider) {
+  const id = String((provider && provider.id) || '').toLowerCase();
+  if (id === 'bybit' || id === 'bitget' || id === 'binance') return true;
+  const rawUrls = [
+    provider && provider.website,
+    provider && provider.launch_url,
+    provider && provider.launchUrl,
+    provider && provider.url,
+  ].filter(Boolean);
+  for (const raw of rawUrls) {
+    let host = '';
+    try {
+      host = new URL(String(raw), typeof location !== 'undefined' ? location.href : 'https://assetpulse-app.pages.dev/').hostname.toLowerCase();
+    } catch (_) {}
+    if (/(^|\.)(bybit|bitget|binance)\.com$/.test(host)) return true;
+  }
+  const site = rawUrls.map((u) => String(u)).join(' ').toLowerCase();
+  return /(^|[^a-z0-9-])([a-z0-9-]+\.)*(bybit|bitget|binance)\.com([^a-z0-9-]|$)/.test(site);
+}
+
 function providerBlocksIframe(provider) {
   const raw = provider && (provider.blocks_iframe !== undefined ? provider.blocks_iframe : provider.blocksIframe);
   if (raw === true || raw === 1 || raw === '1' || raw === 'true' || raw === 'on') return true;
-  const id = String((provider && provider.id) || '').toLowerCase();
-  const site = String((provider && (provider.website || provider.launch_url || provider.url)) || '').toLowerCase();
-  return id === 'bybit' || id === 'bitget' || id === 'binance' || /(^|\.)(bybit|bitget|binance)\.com/.test(site);
+  return isNativeExchangeProvider(provider);
 }
 
 export function buildProviderTargetUrl(provider, depositContext = {}) {
@@ -1112,7 +1130,7 @@ export function openProviderInTab(provider, depositContext = {}) {
     loggedInBtn.textContent = "[I'm Logged In]";
     loggedInBtn.onclick = () => {
       setWebStatus("✅ You're logged in on " + providerName + ' - Now buy ' + coin, true);
-      const nb = nativeProviderBridge();
+      const nb = isNativeExchangeProvider(p) ? nativeProviderBridge() : null;
       if (nb && nb.mode === 'embedded' && typeof nb.bridge.markProviderLoggedIn === 'function') {
         try { nb.bridge.markProviderLoggedIn(providerName, coin); } catch (_) {}
       }
@@ -1159,11 +1177,11 @@ export function openProviderInTab(provider, depositContext = {}) {
     }
   };
 
-  /* Android wrapper: native embedded WebView docked below the AssetPulse top bar.
-     Works for every provider, including Bybit/Bitget that set blocks_iframe.
-     Older installed APKs only expose openInternalBrowser — use it instead of
-     falling back to an external browser tab. */
-  const native = nativeProviderBridge();
+  /* Android wrapper: only Bybit/Bitget/Binance use the native embedded WebView.
+     Every other provider (Onramp, Alchemy Pay, etc.) stays in the AssetPulse
+     in-tab panel (#fund-webview-panel iframe / launch card). Older installed
+     APKs only expose openInternalBrowser — use it for exchanges too. */
+  const native = isNativeExchangeProvider(p) ? nativeProviderBridge() : null;
   if (native) {
     body.innerHTML = `<div class="ap-webview-loading" role="status" aria-live="polite">
       <div class="ap-webview-spinner" aria-hidden="true"></div>
@@ -1224,7 +1242,7 @@ export function openProviderInTab(provider, depositContext = {}) {
     </div>`;
     const launchLink = body.querySelector('[data-wv-launch]');
     if (launchLink) launchLink.onclick = (ev) => {
-      const nb = nativeProviderBridge();
+      const nb = isNativeExchangeProvider(p) ? nativeProviderBridge() : null;
       if (nb) {
         ev.preventDefault();
         if (nb.mode === 'embedded') {
