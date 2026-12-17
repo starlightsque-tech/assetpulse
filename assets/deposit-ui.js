@@ -1433,13 +1433,6 @@ export function openProviderInTab(provider, depositContext = {}) {
 
   const renderLaunchFallback = () => {
     body.innerHTML = `<div class="ap-webview-launch">
-      <div class="ap-wv-head">
-        <div class="ap-wv-logo" aria-hidden="true">${escapeHtml(providerName.slice(0, 2).toUpperCase())}</div>
-        <div>
-          <h3>${escapeHtml(t('launchCardTitle', { provider: providerName }))}</h3>
-          <p>${escapeHtml(t('launchCardBody'))}</p>
-        </div>
-      </div>
       <div class="ap-wv-card">
         <div class="ap-wv-step">${escapeHtml(t('launchStepOne'))}</div>
         <button type="button" class="ap-wv-launch-btn" data-wv-launch>${escapeHtml(launchLabel)} ↗</button>

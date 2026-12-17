@@ -3,7 +3,7 @@
    Never opens an external browser: the provider runs inside the iframe on web
    and inside the native in-app WebView when the Android bridge is present. */
 
-import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=19';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=20';
 
 const DEFAULT_TRC20_WALLET = 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP';
 const DEFAULT_ARB_WALLET = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
@@ -192,8 +192,6 @@ export function openInternalBrowserTab(opts = {}) {
     body.innerHTML = `<div class="ap-ib-launch" style="max-width:560px;margin:0 auto;padding:22px 18px;display:flex;flex-direction:column;gap:14px;font-family:Inter,system-ui,sans-serif">
       <div style="text-align:center">
         <div style="display:inline-flex;align-items:center;justify-content:center;width:54px;height:54px;border-radius:16px;background:#f3e8ff;color:#5b21b6;font-size:22px;font-weight:800">${escapeHtml(providerName.slice(0, 2).toUpperCase())}</div>
-        <h2 style="margin:10px 0 4px;font-size:19px;font-weight:800;color:#111418">${escapeHtml(t('launchCardTitle', { provider: providerName }))}</h2>
-        <p style="margin:0;font-size:12px;line-height:1.55;color:#5f6b7a">${escapeHtml(t('launchCardBody'))}</p>
       </div>
       <div style="border:1px solid #e6e8ec;border-radius:14px;padding:14px;background:#faf8ff">
         <div style="font-size:11px;font-weight:700;color:#5b21b6;margin-bottom:8px">${escapeHtml(t('launchStepOne'))}</div>
