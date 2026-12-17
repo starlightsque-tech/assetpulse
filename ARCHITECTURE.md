@@ -7,7 +7,7 @@
 | Hosting | Cloudflare **Pages, static upload**, project `assetpulse-app` |
 | Edge routing | `_worker.js` (Pages **advanced mode**) — proxies `/api/*` to the Worker, serves the clean page routes |
 | API | one Worker **`app`** (`https://app.assetpulse.workers.dev`) |
-| Database | **Postgres over Hyperdrive**. `hardenEnv()` swaps `env.DB` to the Postgres connection whenever `HYPERDRIVE` is bound, so `SELECT …` on `env.DB` hits Postgres, not D1 |
+| Database | **PostgreSQL via PgBouncer + postgres.js (env.DATABASE_URL)**. `hardenEnv()` swaps `env.DB` to the Postgres connection whenever `DATABASE_URL` is set, so `SELECT …` on `env.DB` hits Postgres, not D1 |
 | D1 | still bound as `DB`, but the live tables live in Postgres; `cloudflare/migrations/*.sql` only ever reach D1 |
 | Build step | none for the site. Static HTML + hand-written CSS/JS |
 

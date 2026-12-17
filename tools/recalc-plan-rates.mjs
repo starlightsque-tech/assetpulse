@@ -4,7 +4,7 @@
  *
  * DEPRECATED for production: this tool targets D1 `assetpulse_database`.
  * Since 2026-11-29 the live Worker uses Postgres through Hyperdrive
- * (hardenEnv swaps env.DB when HYPERDRIVE is bound). Use
+ * (hardenEnv swaps env.DB when DATABASE_URL is set). Use
  * tools/recalc-plan-rates-v2.mjs for the live database.
  *
  *   node tools/recalc-plan-rates.mjs backup                  # dump tables before any write

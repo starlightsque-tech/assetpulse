@@ -3,7 +3,7 @@
 # This file configures the *drop-in* deployment: Pages Functions under
 # ./functions plus a D1 database. It is NOT what the live site uses — the live
 # site is a static Pages upload with an advanced-mode `_worker.js` and one
-# Worker `app` backed by Postgres over Hyperdrive. See ARCHITECTURE.md.
+# Worker `app` backed by PostgreSQL via PgBouncer + postgres.js (env.DATABASE_URL). See ARCHITECTURE.md.
 #
 # Local:      npx wrangler pages dev .
 # Remote DB:  npx wrangler d1 execute assetpulse_database --file=schema.sql --remote
@@ -11,11 +11,12 @@
 # NOTE: this file is also read by the live Pages deploy. The D1 binding below
 # points at the account's existing `assetpulse_database` (the same database the
 # cloudflare/migrations scripts use) so a deploy never fails on a placeholder id.
-# The live API does NOT read this D1 — it uses Postgres over Hyperdrive. See
+# The live API does NOT read this D1 — it uses PostgreSQL via env.DATABASE_URL. See
 # ARCHITECTURE.md.
 
 name = "assetpulse-pix"
 compatibility_date = "2026-12-14"
+compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "."
 
 [[d1_databases]]

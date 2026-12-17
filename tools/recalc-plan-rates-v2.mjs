@@ -6,7 +6,7 @@
  *
  * The v1 tool talked to D1 (assetpulse_database). Production has used the
  * Hyperdrive Postgres database since 2026-11-29 (hardenEnv swaps env.DB when
- * HYPERDRIVE is bound), so v1 inspected a stale legacy mirror and reported $0.
+ * DATABASE_URL is set), so v1 inspected a stale legacy mirror and reported $0.
  *
  *   SQL_PROXY_URL=https://... SQL_PROXY_KEY=... node tools/recalc-plan-rates-v2.mjs preflight
  *   SQL_PROXY_URL=https://... SQL_PROXY_KEY=... node tools/recalc-plan-rates-v2.mjs run
@@ -81,7 +81,7 @@ async function backup() {
     console.log(`  ${table}: ${data.length} rows`);
   }
   fs.writeFileSync(path.join(dir, 'MANIFEST.json'), JSON.stringify({
-    run_id: RUN_ID, created_at: new Date().toISOString(), database: 'postgres (supabase via hyperdrive)', mode: 'pg'
+    run_id: RUN_ID, created_at: new Date().toISOString(), database: 'postgres (supabase via pgbouncer + postgres.js)', mode: 'pg'
   }, null, 2));
   console.log(`backup → ${dir}`);
   return dir;

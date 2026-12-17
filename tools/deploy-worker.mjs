@@ -39,7 +39,13 @@ const snapshot = async () => {
     const s = await api(`${BASE}/schedules`);
     schedules = (s.schedules || []).map((x) => x.cron);
   } catch (_) {}
-  return { bindings, schedules, observed_on: settings.observed_on || null, etag: settings.etag || null };
+  return {
+    bindings, schedules,
+    compatibility_flags: settings.compatibility_flags || [],
+    compatibility_date: settings.compatibility_date || null,
+    observed_on: settings.observed_on || null,
+    etag: settings.etag || null,
+  };
 };
 
 const js = fs.readFileSync(SRC);
@@ -74,6 +80,24 @@ if (!res.ok || out.success === false) {
   process.exit(1);
 }
 console.log(`upload  ok  etag=${out.result?.etag || '?'}  ${new Date().toISOString()}`);
+
+/* postgres.js needs nodejs_compat (node:buffer, node:stream, node:events).
+   PATCH only compatibility_flags so date, bindings and crons stay untouched. */
+if (!before.compatibility_flags.includes('nodejs_compat')) {
+  const flags = [...new Set([...before.compatibility_flags, 'nodejs_compat'])];
+  try {
+    await api(`${BASE}/settings`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ compatibility_flags: flags }),
+    });
+    console.log(`flags   compatibility_flags=${flags.join(',')}`);
+  } catch (e) {
+    console.warn(`flags   could not enable nodejs_compat: ${String(e && e.message || e).slice(0, 200)}`);
+  }
+} else {
+  console.log('flags   nodejs_compat already enabled');
+}
 
 const after = await snapshot();
 console.log(`after   ${after.bindings.length} bindings, ${after.schedules.length} schedules: ${after.schedules.join(' | ')}`);

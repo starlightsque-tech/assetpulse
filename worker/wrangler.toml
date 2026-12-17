@@ -1,0 +1,31 @@
+# AssetPulse API Worker `app` — direct PostgreSQL via PgBouncer + postgres.js.
+# The connection string is the DATABASE_URL secret:
+#   npx wrangler secret put DATABASE_URL --config worker/wrangler.toml
+#   npx wrangler deploy --config worker/wrangler.toml
+#
+# All secret_text bindings (Telegram, Brevo, AWS, Privy, etc.) are managed by
+# Cloudflare and preserved by Wrangler deploys. keep_vars keeps any dashboard
+# variables that are not listed here.
+name = "app"
+main = "app-worker.js"
+compatibility_date = "2026-11-20"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+keep_vars = true
+
+[triggers]
+crons = ["0 * * * *", "*/10 * * * *", "*/30 * * * *", "*/5 * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "assetpulse_database"
+database_id = "08a53751-ccd2-474f-ad81-e13ca059861c"
+
+[[d1_databases]]
+binding = "BOOK_DB"
+database_name = "assetpulse_book"
+database_id = "5ab4a5bd-077f-4e56-b99e-1c6e1a9ae4c7"
+
+[[kv_namespaces]]
+binding = "CACHE"
+id = "b9400488a06e4003bc896489382c6d2c"
