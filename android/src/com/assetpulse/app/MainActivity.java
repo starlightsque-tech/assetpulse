@@ -69,8 +69,8 @@ public class MainActivity extends Activity {
     };
 
     /* keep these in step with android/AndroidManifest.xml */
-    private static final int VERSION_CODE = 202612050;
-    private static final String VERSION_NAME = "1.2.7";
+    private static final int VERSION_CODE = 202612051;
+    private static final String VERSION_NAME = "1.2.8";
 
     private static final String DEFAULT_TRC20_WALLET = "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP";
     private static final String DEFAULT_BTC_WALLET = "bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt";
@@ -398,6 +398,7 @@ public class MainActivity extends Activity {
         String h = host == null ? "" : host.toLowerCase(Locale.US);
         if (h.equals("bitget.com") || h.endsWith(".bitget.com")) return "Bitget";
         if (h.equals("bybit.com") || h.endsWith(".bybit.com")) return "Bybit";
+        if (h.equals("binance.com") || h.endsWith(".binance.com")) return "Binance";
         return null;
     }
 
@@ -555,6 +556,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 handleEmbeddedPage(url);
+                ProviderWarningSuppressor.inject(view, url);
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
             }
         });
@@ -721,6 +723,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 handleInternalPage(url);
+                ProviderWarningSuppressor.inject(view, url);
                 try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
             }
         });
@@ -810,7 +813,7 @@ public class MainActivity extends Activity {
 
     private static boolean isProviderHostFromName(String name) {
         String n = name == null ? "" : name.toLowerCase(Locale.US);
-        return n.contains("bitget") || n.contains("bybit");
+        return n.contains("bitget") || n.contains("bybit") || n.contains("binance");
     }
 
     private String internalCoin() {
@@ -1062,7 +1065,8 @@ public class MainActivity extends Activity {
             /* Bybit / Bitget and other embedded providers stay inside the
                AssetPulse embedded drawer WebView, never an external browser. */
             if (host.equals("bybit.com") || host.endsWith(".bybit.com")
-                    || host.equals("bitget.com") || host.endsWith(".bitget.com")) {
+                    || host.equals("bitget.com") || host.endsWith(".bitget.com")
+                    || host.equals("binance.com") || host.endsWith(".binance.com")) {
                 openEmbeddedWebViewNative(uri.toString(), providerNameFromHost(host) != null ? providerNameFromHost(host) : host, "USDT", DEFAULT_TRC20_WALLET);
                 return true;
             }
