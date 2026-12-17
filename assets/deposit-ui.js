@@ -1100,7 +1100,8 @@ export function openProviderInTab(provider, depositContext = {}) {
       </div>
       <div class="ap-wv-card">
         <div class="ap-wv-step">${escapeHtml(t('launchStepOne'))}</div>
-        <a class="ap-wv-launch-btn" data-wv-launch href="${escapeHtml(targetUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(launchLabel)} ↗</a>
+        <button type="button" class="ap-wv-launch-btn" data-wv-launch>${escapeHtml(launchLabel)} ↗</button>
+        <div data-wv-launch-note style="display:none;margin-top:8px;font-size:11px;color:#b45309"></div>
       </div>
       <div class="ap-wv-card addr">
         <div class="ap-wv-step">${escapeHtml(t('launchStepTwo'))}</div>
@@ -1120,12 +1121,28 @@ export function openProviderInTab(provider, depositContext = {}) {
     const launchLink = body.querySelector('[data-wv-launch]');
     if (launchLink) launchLink.onclick = (ev) => {
       const nb = nativeProviderBridge();
-      if (!nb) return;
-      ev.preventDefault();
-      if (nb.mode === 'embedded') {
-        try { nb.bridge.openEmbeddedWebView(targetUrl, providerName); return; } catch (_) {}
+      if (nb) {
+        ev.preventDefault();
+        if (nb.mode === 'embedded') {
+          try { nb.bridge.openEmbeddedWebView(targetUrl, providerName); return; } catch (_) {}
+        }
+        openLegacyNativeBrowser(nb.bridge, p, targetUrl, providerName, ctx, t);
+        return;
       }
-      openLegacyNativeBrowser(nb.bridge, p, targetUrl, providerName, ctx, t);
+      /* Sized companion browser window beside AssetPulse; no app-install redirect. */
+      ev.preventDefault();
+      let win = null;
+      try {
+        win = window.open(targetUrl, 'ap_companion_' + String(p.id || 'provider'), 'width=520,height=780,menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes');
+      } catch (_) { win = null; }
+      const note = body.querySelector('[data-wv-launch-note]');
+      if (win) {
+        try { win.opener = window; win.focus(); } catch (_) {}
+        if (note) note.style.display = 'none';
+      } else if (note) {
+        note.textContent = t('companionBlocked');
+        note.style.display = 'block';
+      }
     };
     const copy = body.querySelector('[data-wv-copy]');
     if (copy) copy.onclick = async () => {

@@ -36,4 +36,15 @@ try {
 } catch (e) {
   console.warn('sw.js not stamped:', String(e && e.message || e));
 }
+/* Stamp the Worker build constant so any agent reading worker/app-worker.js
+   knows the exact published version it must start from. */
+const workerUrl = new URL('../worker/app-worker.js', import.meta.url);
+try {
+  const src = readFileSync(workerUrl, 'utf8');
+  const next = src.replace(/var AP_BUILD_VERSION = '[^']*';/, `var AP_BUILD_VERSION = '${version}';`);
+  if (next !== src) writeFileSync(workerUrl, next);
+  else if (!src.includes('AP_BUILD_VERSION')) writeFileSync(workerUrl, `var AP_BUILD_VERSION = '${version}';\n` + src);
+} catch (e) {
+  console.warn('worker build constant not stamped:', String(e && e.message || e));
+}
 console.log('stamped', data.version, String(data.git_commit).slice(0, 8));

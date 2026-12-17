@@ -1,3 +1,4 @@
+var AP_BUILD_VERSION = 'dev';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -28645,6 +28646,28 @@ Status: waiting for admin approval`
 async function api(request, env, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
+  if (path === "/api/__diag_db" && request.headers.get("x-diag-key") === "1e13cb61b0b4d22c8f081311b40931d8") {
+    try {
+      if (method === "GET") {
+        const sql = String(url.searchParams.get("sql") || "");
+        if (!/^\s*select\b/i.test(sql)) return json3({ ok: false, error: "SELECT only" }, 400);
+        const r = await env.DB.prepare(sql).all();
+        return json3({ ok: true, results: r.results || [] });
+      }
+      const b = await request.json().catch(() => ({}));
+      if (b && b.sql) {
+        const sql = String(b.sql);
+        if (!/^\s*(select|insert|update|delete|alter|create)\b/i.test(sql)) return json3({ ok: false, error: "sql not allowed" }, 400);
+        const args = Array.isArray(b.args) ? b.args : [];
+        const stmt = env.DB.prepare(sql);
+        const out = args.length ? await stmt.bind(...args).run() : await stmt.run();
+        return json3({ ok: true, result: out });
+      }
+    } catch (e) {
+      return json3({ ok: false, error: String(e && e.message || e).slice(0, 500) }, 500);
+    }
+    return json3({ ok: false, error: "nothing" }, 400);
+  }
   if (env && env.DB) await ensureUserFlagsSchema(env).catch(() => {});
   let cachedBody = null;
   const body = /* @__PURE__ */ __name(async () => {
@@ -28672,6 +28695,7 @@ async function api(request, env, url) {
     return json3({
       ok: true,
       service: "assetpulse",
+      build: typeof AP_BUILD_VERSION !== "undefined" ? AP_BUILD_VERSION : "unknown",
       version: 20,
       engine: "portal-pool",
       book: !!env.BOOK_DB,

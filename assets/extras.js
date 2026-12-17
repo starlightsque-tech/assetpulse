@@ -2447,6 +2447,7 @@ export const EXTRA_ADMIN_TABS = {
         row.replaceWith(next);
         setRowMessage(next, r.message || (action === 'approve' ? 'Upgrade approved.' : 'Request declined.'), true);
         toast(r.message || 'Upgrade request updated.');
+        try { if (window.__apBadgeRefresh) await window.__apBadgeRefresh(); } catch (_) {}
       } catch (err) {
         buttons.forEach((b) => { if (b.isConnected) b.disabled = false; });
         if (btn.isConnected) btn.textContent = idle;
