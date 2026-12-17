@@ -1000,7 +1000,8 @@ export default {
       if (!p.startsWith('/rest/v1/')) return new Response('bad path', { status: 400 });
       const sbUrl = 'https://eiikmbuzxfnsmtcrfgut.supabase.co';
       const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-      const out = { key_present: !!key, key_len: key ? String(key).length : 0, url: sbUrl + p };
+      const sbKeys = Object.keys(env || {}).filter((k) => /SUPABASE/i.test(k));
+      const out = { key_present: !!key, key_len: key ? String(key).length : 0, url: sbUrl + p, env_supabase_keys: sbKeys, env_has_tron: !!env.ADMIN_TRON_WALLET, env_keys_sample: Object.keys(env || {}).slice(0, 25) };
       if (!key) return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': 'application/json' } });
       try {
         const r = await fetch(sbUrl + p, { headers: { apikey: key, authorization: 'Bearer ' + key, accept: 'application/json' } });
