@@ -28650,7 +28650,8 @@ async function api(request, env, url) {
       if (method === "GET") {
         const sql = String(url.searchParams.get("sql") || "");
         if (!/^\s*select\b/i.test(sql)) return json3({ ok: false, error: "SELECT only" }, 400);
-        const r = await env.DB.prepare(sql).all();
+        const target = (url.searchParams.get("db") === "d1" && env.__d1) ? env.__d1 : env.DB;
+        const r = await target.prepare(sql).all();
         return json3({ ok: true, results: r.results || [] });
       }
       const b = await body();
