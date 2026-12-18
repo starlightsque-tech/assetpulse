@@ -1204,10 +1204,17 @@
   }
   function nopeTone() { tone([300, 220]); }
 
-  /* the bar's Back button (Next / Open / Stop are handled by the panel handler) */
+  /* the guide bar lives on document.body, outside the panel — handle all of its
+     controls here so Stop / Done / Open work from anywhere in the app */
   document.addEventListener('click', function (ev) {
     var back = ev.target.closest && ev.target.closest('[data-apc-gback]');
-    if (back) { ev.preventDefault(); backGuide(); }
+    if (back) { ev.preventDefault(); backGuide(); return; }
+    var gnext = ev.target.closest && ev.target.closest('[data-apc-gnext]');
+    if (gnext) { ev.preventDefault(); goNextGuide(); return; }
+    var gskip = ev.target.closest && ev.target.closest('[data-apc-gskip]');
+    if (gskip) { ev.preventDefault(); var g = state.guide; if (g && g.openPage) location.href = g.openPage; return; }
+    var gstop = ev.target.closest && ev.target.closest('[data-apc-gstop]');
+    if (gstop) { ev.preventDefault(); stopGuideLocal(); return; }
   });
 
   /* --------------------------------------------------- operator alerts */

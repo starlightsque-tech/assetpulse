@@ -172,10 +172,11 @@ export async function renderTrainEmran(panel) {
       state.instrError = instr && instr.__err ? instr.__err.message : '';
     }
     if (ai && !ai.__err) {
+      const primaryP = (ai.providers || []).find((p) => p.primary) || (ai.providers || []).find((p) => p.name === ai.primary_provider);
       state.ai = {
-        base_url: ai.base_url || 'https://api.groq.com/openai/v1',
-        model: ai.model || 'openai/gpt-oss-120b',
-        fallback_model: ai.fallback_model || 'openai/gpt-oss-20b',
+        base_url: (primaryP && primaryP.base_url) || ai.base_url || 'https://api.groq.com/openai/v1',
+        model: (primaryP && primaryP.model) || ai.model || 'openai/gpt-oss-120b',
+        fallback_model: (primaryP && primaryP.fallback_model) || ai.fallback_model || 'openai/gpt-oss-20b',
         key_set: !!ai.key_set,
         key_source: ai.key_source || 'none',
         hint: ai.key_hint || '',

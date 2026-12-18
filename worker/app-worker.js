@@ -4074,6 +4074,32 @@ async function ensureChatSupport(env) {
   if (tablesReady) return;
   const statements = [
     env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS chat_threads (
+         id         INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id    INTEGER NOT NULL,
+         case_id    TEXT,
+         case_name  TEXT,
+         status     TEXT NOT NULL DEFAULT 'open',
+         created_at TEXT NOT NULL DEFAULT (datetime('now')),
+         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+         resolved_at TEXT,
+         resolved_by TEXT
+       )`
+    ),
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS chat_messages (
+         id         INTEGER PRIMARY KEY AUTOINCREMENT,
+         thread_id  INTEGER NOT NULL,
+         sender_id  INTEGER,
+         role       TEXT NOT NULL,
+         body       TEXT NOT NULL,
+         kind       TEXT,
+         meta       TEXT,
+         consumed_at TEXT,
+         created_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ),
+    env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS chat_attachments (
          id         INTEGER PRIMARY KEY AUTOINCREMENT,
          thread_id  INTEGER NOT NULL,
@@ -4527,9 +4553,9 @@ async function guideTurn(env, thread, opts) {
     return null;
   }
   if (row && row.status === "active" && flows[row.flow]) {
-    const informational = /\b(why|what|when|status|still|pending|failed|declined|not working|not credited|how long|is my|are my)\b/i.test(t);
+    const informational = /\b(why|what|when|status|still|pending|failed|declined|not working|not credited|how long|is my|are my)\b/i.test(text);
     if (informational) {
-      const kb = bestEntry(await loadKnowledge(env).catch(() => []), msg);
+      const kb = bestEntry(await loadKnowledge(env).catch(() => []), text);
       if (kb) return null;
     }
     const def = flows[row.flow];
@@ -31106,6 +31132,7 @@ Status: pending admin review`
     return json3({ ok: true, already: !!out.already, message: out.already ? "Terms already accepted." : "Terms accepted. The admin team has been notified." });
   }
   if (path === "/api/chat/guest" && method === "POST") {
+    await ensureChatSupport(env);
     const existing = await currentUser(request, env).catch(() => null);
     if (existing) {
       const thread2 = await env.DB.prepare(
@@ -31117,11 +31144,6 @@ Status: pending admin review`
     if (!wantsVisitor || wantsVisitor.visitor !== true) {
       return json3({ ok: true, guest: false, user: null, thread: null });
     }
-    return json3({
-      ok: false,
-      code: "signup_required",
-      error: "No account found. Please sign up or contact Admin."
-    }, 401);
     const token = randomToken(10);
     const email = `guest-${token}@support.assetpulse.local`;
     const uname = `visitor_${token.slice(0, 8)}`;
@@ -31144,6 +31166,7 @@ Status: pending admin review`
     );
   }
   if (path === "/api/chat/welcome" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     let thread = await env.DB.prepare(
@@ -31179,6 +31202,7 @@ Status: pending admin review`
     return json3({ ok: true, message: "Chat ended." });
   }
   if (path === "/api/chat" && method === "GET") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const { results: threads } = await env.DB.prepare(
@@ -31437,6 +31461,7 @@ Status: pending admin review`
     return json3({ ok: true, caseId: thread.case_id, threadId: thread.id, message: msgBody });
   }
   if (path === "/api/chat/message" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     if (!canTransact(user2)) return bad("Verify your account before messaging support.", 403);
@@ -31722,7 +31747,7 @@ ${reply.body}` };
     return json3({
       ok: true,
       caseId: thread.case_id,
-      auto: !!reply || delegated,
+      auto: !!reply,
       typingMs: typingMs || 0,
       handedOff: !!humanTakeover,
       reply: reply ? reply.body : null,
@@ -31739,6 +31764,7 @@ ${reply.body}` };
     });
   }
   if (path === "/api/chat/stream" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     if (!canTransact(user2)) return bad("Verify your account before messaging support.", 403);
@@ -31839,6 +31865,7 @@ ${reply.body}` };
     return attachmentResponse(row);
   }
   if (path === "/api/chat/guide" && method === "GET") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const thread = await env.DB.prepare(
@@ -31849,6 +31876,7 @@ ${reply.body}` };
     return json3({ ok: true, guide });
   }
   if (path === "/api/chat/guide/advance" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const { page } = await body();
@@ -31866,6 +31894,7 @@ ${reply.body}` };
     return json3({ ok: true, done: !!out.done, body: out.body, guide: out.meta || null });
   }
   if (path === "/api/chat/guide/stop" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const thread = await env.DB.prepare(
@@ -31876,6 +31905,7 @@ ${reply.body}` };
     return json3({ ok: true });
   }
   if (path === "/api/chat/guide/milestone" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const { key, data } = await body();
@@ -31900,6 +31930,7 @@ ${reply.body}` };
     return json3({ ok: true, guide: out.guide || null, clear: !!out.clear, blocked: !!out.blocked, message: out.body || "" });
   }
   if (path === "/api/chat/typing" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const { typing } = await body();
@@ -31911,6 +31942,7 @@ ${reply.body}` };
     return json3({ ok: true, typing: !!typing });
   }
   if (path === "/api/chat/feedback" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const fb = await body() || {};
@@ -31977,6 +32009,7 @@ ${eesc(etext)}` });
     return json3({ ok: true, email: eEmail, telegram: eTg, summary: etext });
   }
   if (path === "/api/chat/ticket" && method === "POST") {
+    await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     const t2 = await body() || {};
@@ -34074,6 +34107,7 @@ ${eesc(etext)}` });
     }
     if (path === "/api/admin/brain" && method === "GET") {
       await ensureBrain(env);
+      await ensureChatSupport(env);
       const [stats, failed, learnings, tickets] = await Promise.all([
         brainStats(env),
         listFailed(env, 60),
@@ -34096,6 +34130,7 @@ ${eesc(etext)}` });
     }
     if (path === "/api/admin/brain" && method === "POST") {
       await ensureBrain(env);
+      await ensureChatSupport(env);
       const b2 = await body() || {};
       const action = norm(b2.action, 30) || "train";
       if (action === "train" || action === "fix") {
@@ -34103,12 +34138,12 @@ ${eesc(etext)}` });
           question: norm(b2.question, 500),
           answer: String(b2.answer || "").slice(0, 4e3),
           topic: norm(b2.topic, 60) || "general",
-          taughtBy: user.username || user.email || "admin",
+          taughtBy: auth.user.username || auth.user.email || "admin",
           source: action === "fix" ? "correction" : "admin"
         });
         if (!out.ok) return bad(out.error || "Could not save that.");
         if (action === "fix" && b2.failedId) {
-          await env.DB.prepare(`UPDATE failed_answers SET status = 'learned', note = COALESCE(note,'') || ' \xB7 fixed by ' || ? WHERE id = ?`).bind(user.username || "admin", +b2.failedId).run().catch(() => {
+          await env.DB.prepare(`UPDATE failed_answers SET status = 'learned', note = COALESCE(note,'') || ' \xB7 fixed by ' || ? WHERE id = ?`).bind(auth.user.username || "admin", +b2.failedId).run().catch(() => {
           });
         }
         await env.DB.prepare(
