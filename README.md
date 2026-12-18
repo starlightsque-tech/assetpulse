@@ -57,3 +57,37 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... tools/deploy-pages.sh
 
 The backend Worker source is not in this repository; patches applied to it are
 documented in `worker-patches/` and applied with `tools/patch-signup.mjs`.
+
+## Emran + CrewAI integration
+
+Emran (AssetPulse support worker) has two layers:
+
+1. **Native Worker tool layer** in `worker/app-worker.js` — always on, no extra
+   hosting. Tools: `check_account_status`, `escalate_to_admin`, knowledge base.
+   Strict rules: account-state questions are grounded in real server-side account
+   data; disputes / manual financial overrides / uncertain or out-of-knowledge
+   answers create a real ticket + admin notification and tell the investor a human
+   admin will follow up. Existing deterministic flows, guides, screen control and
+   human handoff are preserved.
+2. **Python CrewAI bridge** in `emran-crew/` — real CrewAI `Agent`/`Task`/`Crew`
+   FastAPI service with tools wired to the Worker internal endpoints. Set
+   `CREWAI_URL` on the Worker to route eligible offline support turns to it; on
+   error/timeout the Worker falls back to its built-in engine.
+
+Worker secrets/env:
+- `CREWAI_BRIDGE_SECRET` — shared secret protecting `/api/internal/crew/*` and
+  sent as `X-Crew-Secret` to the bridge. If unset, internal endpoints return 503
+  (never open).
+- `CREWAI_URL` — optional bridge base URL.
+- `OPEN_AI_KEY` — accepted alias for `OPENAI_API_KEY` / `AI_API_KEY`.
+- `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` — optional Cloudflare Workers AI
+  provider (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`).
+
+Internal endpoints (require `X-Crew-Secret` or `Authorization: Bearer`):
+`POST /api/internal/crew/account-status`, `POST /api/internal/crew/escalate`,
+`GET /api/internal/crew/knowledge`. Admin status:
+`GET /api/admin/emran-ai` includes `crewai: {url_set, reachable, ...}` and
+`POST /api/admin/emran-ai/crewai/test` probes the bridge.
+
+See `emran-crew/README.md` for running the Python bridge, and
+`API_INTEGRATION.md` for request/response examples.

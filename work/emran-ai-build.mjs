@@ -41,6 +41,13 @@ const emranInstructionSet = async () => ({
   updatedAt: '2026-12-09 12:00:00',
 });
 const isAcknowledgement = (t) => String(t || '').trim().split(/\\s+/).length <= 2;
+const crewBridgeStatus = async () => ({ url_set: false, url_hint: '', secret_set: false, reachable: null, status: 0, checked_at: null });
+const crewAccountStatus = async () => ({ ok: false });
+const crewEscalate = async () => ({ ok: false });
+const crewNativeTurn = async () => null;
+const crewBridgeConfig = () => ({ url: '', secret: '' });
+const crewBridgeCall = async () => null;
+const crewBridgeEligible = () => false;
 const isWithdrawalNotReceived = (t) => /withdraw/i.test(t) && /(not|stuck|pending)/i.test(t);
 const isDepositNotCredited = (t) => /deposit/i.test(t) && /(not|stuck|pending)/i.test(t);
 const isBalanceDispute = (t) => /balance/i.test(t) && /(wrong|missing|where)/i.test(t);

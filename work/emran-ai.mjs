@@ -21,6 +21,13 @@ const emranInstructionSet = async () => ({
   updatedAt: '2026-12-09 12:00:00',
 });
 const isAcknowledgement = (t) => String(t || '').trim().split(/\s+/).length <= 2;
+const crewBridgeStatus = async () => ({ url_set: false, url_hint: '', secret_set: false, reachable: null, status: 0, checked_at: null });
+const crewAccountStatus = async () => ({ ok: false });
+const crewEscalate = async () => ({ ok: false });
+const crewNativeTurn = async () => null;
+const crewBridgeConfig = () => ({ url: '', secret: '' });
+const crewBridgeCall = async () => null;
+const crewBridgeEligible = () => false;
 const isWithdrawalNotReceived = (t) => /withdraw/i.test(t) && /(not|stuck|pending)/i.test(t);
 const isDepositNotCredited = (t) => /deposit/i.test(t) && /(not|stuck|pending)/i.test(t);
 const isBalanceDispute = (t) => /balance/i.test(t) && /(wrong|missing|where)/i.test(t);
@@ -60,11 +67,7 @@ var EM_AI_VER = { at: 0, text: "" };
 var EM_AI_DEFAULT_BASE = "https://api.openai.com/v1";
 var EM_AI_DEFAULT_MODEL = "gpt-4o";
 var EM_AI_DEFAULT_FALLBACK = "gpt-4o-mini";
-var EM_AI_TIMEOUT_MS = 20e3;
-/* Primary → backup provider chain. Groq always leads unless an operator forces
-   another primary in D1; Cerebras is the automatic backup. Keys come from the
-   Worker secrets, never from the site. Model IDs are the ones verified working
-   with today's keys (the old llama-3.3-70b-versatile is 404 on both). */
+var EM_AI_TIMEOUT_MS = 2e4;
 var EM_AI_PROVIDERS = [
   {
     name: "groq",
@@ -79,11 +82,25 @@ var EM_AI_PROVIDERS = [
     keyEnv: "CEREBRAS_API_KEY",
     model: "gpt-oss-120b",
     fallbackModel: "qwen-3.8-27b"
+  },
+  {
+    name: "cloudflare",
+    baseUrl: "",
+    keyEnv: "CLOUDFLARE_API_TOKEN",
+    model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    fallbackModel: "@cf/meta/llama-3.1-8b-instruct"
   }
 ];
+var EM_AI_CF_BASE_PREFIX = "https://api.cloudflare.com/client/v4/accounts/";
+function emranAiCloudflareBase(env) {
+  const acct = String(env && env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+  const tok = emranAiUsableKey(env && env.CLOUDFLARE_API_TOKEN);
+  if (!acct || !tok) return "";
+  return `${EM_AI_CF_BASE_PREFIX}${acct}/ai/v1`;
+}
 var EM_AI_HEALTH_KEY = "AI_PROVIDER_HEALTH";
 var EM_AI_HEALTH = { at: 0, data: null };
-var EM_AI_MIN_BACKOFF_MS = 60e3;
+var EM_AI_MIN_BACKOFF_MS = 6e4;
 var EM_AI_MAX_BACKOFF_MS = 3e5;
 function emranAiHealthShape() {
   const out = { updated_at: (/* @__PURE__ */ new Date()).toISOString() };
@@ -145,8 +162,6 @@ function emranAiCleanBase(url) {
 }
 function emranAiUsableKey(key) {
   const k = String(key || "").trim();
-  /* "cf-byok…" is a Cloudflare placeholder, not a provider key: treating it as
-     real would make every request 401 instead of falling back cleanly. */
   if (!k || /^cf-byok/i.test(k)) return "";
   return k;
 }
@@ -174,7 +189,7 @@ async function emranAIConfig(env, force = false) {
   } catch (_) {
   }
   const stored = emranAiUsableKey(map.AI_API_KEY);
-  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY));
+  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY || env.OPEN_AI_KEY));
   const cfg = {
     baseUrl: emranAiCleanBase(map.AI_BASE_URL),
     model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
@@ -193,9 +208,6 @@ function invalidateEmranAI() {
   EM_AI_VER = { at: 0, text: "" };
   EM_AI_HEALTH = { at: 0, data: null };
 }
-/* Read the operators' provider overrides (forced primary + TEST-ONLY fault
-   injection). Never exposed by a public route; only the admin API or direct D1
-   SQL can set them. */
 async function emranAiProviderSettings(env) {
   const out = { primary: "groq", fault: "none" };
   try {
@@ -212,14 +224,26 @@ async function emranAiProviderSettings(env) {
   if (out.fault !== "groq" && out.fault !== "cerebras") out.fault = "none";
   return out;
 }
-/* Build the ordered provider chain: Groq, then Cerebras, then the legacy
-   single-provider D1 config as a last resort so the old admin UI keeps working. */
 async function emranAiProviderChain(env, cfg) {
   const opts = await emranAiProviderSettings(env);
   const chain = [];
   for (const p of EM_AI_PROVIDERS) {
     const key = emranAiUsableKey(env && env[p.keyEnv]);
     if (!key) continue;
+    if (p.name === "cloudflare") {
+      const cfBase = emranAiCloudflareBase(env);
+      if (!cfBase) continue;
+      chain.push({
+        name: p.name,
+        baseUrl: cfBase,
+        apiKey: key,
+        keySource: "env",
+        model: p.model,
+        fallbackModel: p.fallbackModel,
+        faulted: opts.fault === p.name
+      });
+      continue;
+    }
     chain.push({
       name: p.name,
       baseUrl: p.baseUrl,
@@ -251,17 +275,14 @@ async function emranAiProviderChain(env, cfg) {
   }
   return { chain, primary: opts.primary, fault: opts.fault };
 }
-/* Providers to try right now: a provider whose cooldown is still running is
-   skipped so a down Groq costs no timeout per message. When every provider is
-   cooling down we still try the first one rather than failing outright. */
 function emranAiCandidates(chain, health, now) {
-  const ready = chain.filter((p) => {
+  const ready7 = chain.filter((p) => {
     if (p.faulted) return false;
     const h = health && health[p.name];
     if (h && h.state === "down" && Number(h.cooldown_until) > now) return false;
     return true;
   });
-  if (ready.length) return ready;
+  if (ready7.length) return ready7;
   const unfaulted = chain.filter((p) => !p.faulted);
   return unfaulted.length ? unfaulted : chain;
 }
@@ -269,13 +290,13 @@ async function emranAiMarkDown(env, provider, health, err) {
   const now = Date.now();
   const h = health[provider.name] || { state: "standby", fails: 0 };
   h.fails = Number(h.fails || 0) + 1;
-  const backoff = Math.min(EM_AI_MAX_BACKOFF_MS, EM_AI_MIN_BACKOFF_MS * Math.pow(2, Math.max(0, h.fails - 1)));
+  const backoff2 = Math.min(EM_AI_MAX_BACKOFF_MS, EM_AI_MIN_BACKOFF_MS * Math.pow(2, Math.max(0, h.fails - 1)));
   h.state = "down";
-  h.cooldown_until = now + backoff;
+  h.cooldown_until = now + backoff2;
   h.last_error = emranAiScrub(err || "provider unavailable", provider.apiKey);
   health[provider.name] = h;
   await emranAiHealthSave(env, health);
-  return backoff;
+  return backoff2;
 }
 async function emranAiMarkUp(env, provider, health, latency, primary) {
   const now = Date.now();
@@ -303,8 +324,6 @@ async function emranAiMarkUp(env, provider, health, latency, primary) {
   if (changed) await emranAiHealthSave(env, health);
   else EM_AI_HEALTH = { at: now, data: health };
 }
-/* Cheap scheduled probe: pings providers that are marked down so recovery is
-   detected even when nobody is chatting (which is also the switch-back). */
 async function emranAiHealthProbe(env) {
   const cfg = await emranAIConfig(env).catch(() => null);
   const { chain, primary, fault } = await emranAiProviderChain(env, cfg);
@@ -327,8 +346,6 @@ async function emranAiHealthProbe(env) {
   }
   return out;
 }
-/* The owner's prompt, installed verbatim (including its Emran/Pulse naming
-   inconsistency — the owner asked for the exact text, not a rewrite). */
 var EM_AI_SYSTEM = [
   "You are Emran, the official AI Support Worker for AssetPulse at https://assetpulse-app.pages.dev.",
   "You are helpful, friendly, professional, and concise like WhatsApp Meta AI.",
@@ -348,14 +365,20 @@ var EM_AI_SYSTEM = [
   "Explain it in simple words: Your share depends on 1) How big the pool was that day, 2) How big your capital is compared to everyone else active that day, 3) Your plan percentage.",
   "",
   "RULES - VERY IMPORTANT:",
-  "- Never guarantee profit. Never say \"you will earn X daily\" or \"risk-free\" or \"guaranteed returns\". Always say returns vary daily based on pool performance.",
+  '- Never guarantee profit. Never say "you will earn X daily" or "risk-free" or "guaranteed returns". Always say returns vary daily based on pool performance.',
   "- Always explain that past daily pool performance does not guarantee future performance. Investment involves risk.",
   "- Never invent plans, percentages, minimums, or withdrawal times. If you don't know a plan detail, say you don't know and offer to create a ticket.",
   "- Keep answers short. Use bullets. Max 4-5 bullets.",
   "- Ask ONE follow-up question at the end.",
   "- Never say you are Grok, ChatGPT, or Meta AI. You are Pulse from AssetPulse.",
   "- Never ask for passwords, wallet seed phrases, or private keys. Never ask users to send money to a personal wallet.",
-  "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help."
+  "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help.",
+  "",
+  "CREWAI DECISION RULES (strict):",
+  "- Use only facts from the Assetpulse knowledge base, operator instructions and the live ACCOUNT STATUS block supplied with this request. Never invent account data, plan terms, fees or policy.",
+  "- For any question about the investor's own account state (balance, KYC/verification, email verification, pending deposits/withdrawals, open tickets, tier), rely on the server-side check_account_status data in ACCOUNT STATUS and say exactly what it shows.",
+  "- For disputes, complaints, manual financial overrides, refunds, chargebacks, unauthorized activity, or anything you are uncertain about or that is not covered by the knowledge base, call escalate_to_admin: tell the investor briefly that a human admin will follow up on their case, and never promise a specific outcome.",
+  "- Keep replies brief, polite and professional."
 ].join("\n");
 function emranAiFacts(opts = {}, caseId) {
   const lines = [];
@@ -367,7 +390,6 @@ function emranAiFacts(opts = {}, caseId) {
   else if (opts.agentsOnline) lines.push("Human live agents are online and can take the case over.");
   return lines.join("\n");
 }
-/* The platform facts from the owner's brief, always in the model context. */
 var EM_AI_BUILTIN = [
   "PLATFORM FACTS (authoritative):",
   "- AssetPulse is an index funding / multi-algorithm digital investment platform.",
@@ -407,7 +429,7 @@ async function emranAiKnowledgeBlock(env) {
 async function emranAiInstructionBlock(env) {
   try {
     const data = await emranInstructionSet(env);
-    const active = (data.active || []).slice().sort((a, b) => Number(a.priority || 100) - Number(b.priority || 100));
+    const active = (data.active || []).slice().sort((a, b2) => Number(a.priority || 100) - Number(b2.priority || 100));
     if (!active.length) return { version: data.version || 0, text: "" };
     const lines = active.map((ins, i) => {
       const match = String(ins.match || "").trim();
@@ -417,13 +439,13 @@ async function emranAiInstructionBlock(env) {
     });
     return {
       version: data.version || 0,
-      text: `OPERATOR INSTRUCTIONS (version ${data.version || 0}). These are the owner's do's and don'ts. They override everything else here; follow them exactly, in this order:\n${lines.join("\n")}`
+      text: `OPERATOR INSTRUCTIONS (version ${data.version || 0}). These are the owner's do's and don'ts. They override everything else here; follow them exactly, in this order:
+${lines.join("\n")}`
     };
   } catch (_) {
     return { version: 0, text: "" };
   }
 }
-/* Live plans — the admin `plans` table is the single source of truth. */
 async function emranAiLivePlans(env) {
   try {
     const { results } = await env.DB.prepare(
@@ -443,8 +465,6 @@ async function emranAiLivePlans(env) {
     return "- Plan data is unavailable right now; offer a ticket instead of quoting a plan.";
   }
 }
-/* Latest published version, read live (cached 5 min) so a new publish is known
-   without redeploying the Worker. */
 async function emranAiVersion(env) {
   if (EM_AI_VER.text && Date.now() - EM_AI_VER.at < 3e5) return EM_AI_VER.text;
   let text = "";
@@ -468,9 +488,6 @@ async function emranAiVersion(env) {
   if (text) EM_AI_VER = { at: Date.now(), text };
   return text;
 }
-/* Conversation memory: the stored chat transcript is replayed to the model, so
-   a follow-up like "what about my share?" resolves against the earlier formula
-   even after the case was resolved. */
 async function emranAiHistory(env, caseId) {
   try {
     const thread = await env.DB.prepare("SELECT id, user_id FROM chat_threads WHERE case_id = ?").bind(String(caseId || "")).first().catch(() => null);
@@ -489,8 +506,6 @@ async function emranAiHistory(env, caseId) {
     return [];
   }
 }
-/* Account/ticket/order lookups exposed to the model as live facts. Read-only,
-   server-side, through the same D1 tables the authenticated screens use. */
 async function emranAiLiveData(env, caseId, opts = {}) {
   const lines = [];
   const plans = await emranAiLivePlans(env);
@@ -505,7 +520,7 @@ async function emranAiLiveData(env, caseId, opts = {}) {
       if (u) {
         lines.push([
           "ACCOUNT STATUS (live):",
-          `- username: ${u.username || "—"}`,
+          `- username: ${u.username || "\u2014"}`,
           `- email verified: ${Number(u.email_verified) ? "yes" : "no"}`,
           `- KYC: ${u.kyc_status || "not started"}`,
           `- account status: ${u.status || "active"}`,
@@ -519,8 +534,8 @@ async function emranAiLiveData(env, caseId, opts = {}) {
         `SELECT kind, status, amount, created_at FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 4`
       ).bind(opts.userId).all().catch(() => ({ results: [] }));
       if (results && results.length) {
-        lines.push("RECENT ORDERS / TRANSACTIONS (live, read-only):\n" + results.map((t) =>
-          `- ${t.kind || "transaction"} ${t.amount != null ? "$" + Number(t.amount) : ""} · ${t.status || ""} · ${String(t.created_at || "").slice(0, 16)}`
+        lines.push("RECENT ORDERS / TRANSACTIONS (live, read-only):\n" + results.map(
+          (t2) => `- ${t2.kind || "transaction"} ${t2.amount != null ? "$" + Number(t2.amount) : ""} \xB7 ${t2.status || ""} \xB7 ${String(t2.created_at || "").slice(0, 16)}`
         ).join("\n"));
       }
     } catch (_) {
@@ -530,9 +545,32 @@ async function emranAiLiveData(env, caseId, opts = {}) {
         `SELECT case_id, subject, status, created_at FROM tickets WHERE user_id = ? ORDER BY id DESC LIMIT 3`
       ).bind(opts.userId).all().catch(() => ({ results: [] }));
       if (results && results.length) {
-        lines.push("TICKETS (live):\n" + results.map((t) =>
-          `- ${t.case_id || "ticket"} · ${String(t.subject || "").slice(0, 90)} · ${t.status || "open"}`
+        lines.push("TICKETS (live):\n" + results.map(
+          (t2) => `- ${t2.case_id || "ticket"} \xB7 ${String(t2.subject || "").slice(0, 90)} \xB7 ${t2.status || "open"}`
         ).join("\n"));
+      }
+    } catch (_) {
+    }
+    try {
+      const st = await crewAccountStatus(env, { user_id: opts.userId });
+      if (st && st.ok) {
+        const b2 = st.balances || {};
+        const lines2 = [
+          "ACCOUNT STATUS TOOL (check_account_status, live server-side result):",
+          `- tier: ${st.user.tier} \xB7 account: ${st.user.status} \xB7 KYC: ${st.user.kyc_status} \xB7 email verified: ${st.user.email_verified ? "yes" : "no"}`,
+          `- WAB: $${Number(b2.wab || 0).toFixed(2)} \xB7 Capital: $${Number(b2.capital || 0).toFixed(2)} \xB7 Bonus: $${Number(b2.bonus || 0).toFixed(2)} \xB7 Crypto deposit: $${Number(b2.deposit_usd || 0).toFixed(2)} \xB7 Total: $${Number(b2.total || 0).toFixed(2)}`,
+          `- pending deposits: ${(st.pending_deposits || {}).count || 0} \xB7 pending withdrawals: ${(st.pending_withdrawals || {}).count || 0} \xB7 open tickets: ${(st.open_tickets || {}).count || 0}`
+        ];
+        if ((st.pending_deposits || {}).items && st.pending_deposits.items.length) {
+          lines2.push("  pending deposits: " + st.pending_deposits.items.slice(0, 4).map((d) => `#${d.id} ${d.asset || ""} $${Number(d.usd_value != null ? d.usd_value : d.amount || 0).toFixed(2)} ${d.status}`).join("; "));
+        }
+        if ((st.pending_withdrawals || {}).items && st.pending_withdrawals.items.length) {
+          lines2.push("  pending withdrawals: " + st.pending_withdrawals.items.slice(0, 4).map((w2) => `#${w2.id} $${Number(w2.amount || 0).toFixed(2)} ${w2.network || ""} ${w2.status}`).join("; "));
+        }
+        if (st.recent_ledger && st.recent_ledger.length) {
+          lines2.push("  recent ledger: " + st.recent_ledger.slice(0, 5).map((l) => `${l.bucket || "account"} ${Number(l.amount || 0) >= 0 ? "+" : ""}${Number(l.amount || 0).toFixed(2)} ${String(l.kind || l.note || "").slice(0, 40)}`).join("; "));
+        }
+        lines.push(lines2.join("\n"));
       }
     } catch (_) {
     }
@@ -551,15 +589,20 @@ async function emranAiSystemPrompt(env, caseId, opts = {}) {
   } else {
     const parts = [EM_AI_SYSTEM, EM_AI_BUILTIN];
     if (instr.text) parts.push(instr.text);
-    if (knowledge) parts.push(`DOCUMENTED KNOWLEDGE (AssetPulse's own FAQ and the owner's saved answers; use it when it is relevant, never contradict it):\n${knowledge}`);
-    parts.push("If neither the operator instructions nor the documented knowledge answers the question, say what you do know, then offer to connect the investor to a human agent. Do not guess. The conversation history is real: if the investor says \"my share\" or \"that\", resolve it against what was already explained earlier in this chat.");
+    if (knowledge) parts.push(`DOCUMENTED KNOWLEDGE (AssetPulse's own FAQ and the owner's saved answers; use it when it is relevant, never contradict it):
+${knowledge}`);
+    parts.push('If neither the operator instructions nor the documented knowledge answers the question, say what you do know, then offer to connect the investor to a human agent. Do not guess. The conversation history is real: if the investor says "my share" or "that", resolve it against what was already explained earlier in this chat.');
     base = parts.join("\n\n");
     EM_AI_PROMPT = { at: Date.now(), key: cacheKey, text: base };
   }
   const live = await emranAiLiveData(env, caseId, opts).catch(() => "");
-  return `${base}\n\n${live}\n\nACCOUNT CONTEXT (this request only):\n${emranAiFacts(opts, caseId)}`;
+  return `${base}
+
+${live}
+
+ACCOUNT CONTEXT (this request only):
+${emranAiFacts(opts, caseId)}`;
 }
-/* Money flow / deterministic intents the LLM must never answer. */
 function emranAiEligible(text, opts = {}) {
   const raw = String(text || "").trim();
   if (!raw || raw.length < 3) return false;
@@ -575,11 +618,11 @@ function emranAiEligible(text, opts = {}) {
 }
 function emranAiDeltaEvents(res, onDelta) {
   const reader = res.body.getReader();
-  const dec = new TextDecoder();
+  const dec2 = new TextDecoder();
   let buf = "";
   let full = "";
   const pump = async () => {
-    for (;;) {
+    for (; ; ) {
       let chunk;
       try {
         chunk = await reader.read();
@@ -588,7 +631,7 @@ function emranAiDeltaEvents(res, onDelta) {
       }
       const { done, value } = chunk || {};
       if (done) break;
-      buf += dec.decode(value, { stream: true });
+      buf += dec2.decode(value, { stream: true });
       let idx;
       while ((idx = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, idx).trim();
@@ -598,8 +641,6 @@ function emranAiDeltaEvents(res, onDelta) {
         if (!data || data === "[DONE]") continue;
         try {
           const j = JSON.parse(data);
-          /* gpt-oss is a reasoning model: delta.reasoning is the private
-             chain, only delta.content is the answer the investor should see */
           const d = j && j.choices && j.choices[0] && j.choices[0].delta && j.choices[0].delta.content;
           if (d) {
             full += d;
@@ -613,9 +654,9 @@ function emranAiDeltaEvents(res, onDelta) {
   };
   return pump();
 }
-async function emranAiRequest(env, cfg, messages, model, opts = {}) {
+async function emranAiRequest(env, cfg, messages2, model, opts = {}) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => {
+  const timer2 = setTimeout(() => {
     try {
       ctrl.abort();
     } catch (_) {
@@ -629,7 +670,7 @@ async function emranAiRequest(env, cfg, messages, model, opts = {}) {
       temperature: 0.3,
       /* reasoning models need room: a tiny max_tokens comes back empty */
       max_tokens: 1600,
-      messages
+      messages: messages2
     };
     if (/gpt-oss/i.test(model)) payload.reasoning_effort = "low";
     if (streaming) payload.stream = true;
@@ -651,15 +692,11 @@ async function emranAiRequest(env, cfg, messages, model, opts = {}) {
         streamed += d;
         opts.onDelta(d);
       });
-      const body = String(full || streamed || "").replace(/\r/g, "").trim();
-      if (body.length < 2) {
-        /* text may already be on the client's screen: never duplicate it by
-           retrying another provider after a partial stream */
-        return streamed.trim().length >= 2
-          ? { topic: "general", body: streamed.trim().slice(0, 2400), ai: { model, partial: true } }
-          : { error: "empty answer" };
+      const body2 = String(full || streamed || "").replace(/\r/g, "").trim();
+      if (body2.length < 2) {
+        return streamed.trim().length >= 2 ? { topic: "general", body: streamed.trim().slice(0, 2400), ai: { model, partial: true } } : { error: "empty answer" };
       }
-      return { topic: "general", body: body.slice(0, 2400), ai: { model } };
+      return { topic: "general", body: body2.slice(0, 2400), ai: { model } };
     }
     const data = await res.json().catch(() => null);
     const choice = data && data.choices && data.choices[0];
@@ -668,16 +705,14 @@ async function emranAiRequest(env, cfg, messages, model, opts = {}) {
     if (body.length < 2) return { error: "empty answer" };
     return { topic: "general", body: body.slice(0, 2400), ai: { model } };
   } catch (err) {
-    const msg = emranAiScrub(err && err.message || err, cfg.apiKey) || "request failed";
-    console.warn("emran ai: request failed", msg);
-    /* a stream that died after text was sent is finalised as that partial
-       answer; a failure before the first delta is retried on the backup */
+    const msg2 = emranAiScrub(err && err.message || err, cfg.apiKey) || "request failed";
+    console.warn("emran ai: request failed", msg2);
     if (streaming && streamed.trim().length >= 2) {
       return { topic: "general", body: streamed.trim().slice(0, 2400), ai: { model, partial: true } };
     }
-    return { error: msg };
+    return { error: msg2 };
   } finally {
-    clearTimeout(timer);
+    clearTimeout(timer2);
   }
 }
 async function emranAiAnswer(env, text, caseId, opts = {}) {
@@ -689,9 +724,7 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
   const system = await emranAiSystemPrompt(env, caseId, opts).catch(() => "");
   if (!system) return null;
   const history = await emranAiHistory(env, caseId).catch(() => []);
-  const messages = [{ role: "system", content: system }]
-    .concat(history)
-    .concat([{ role: "user", content: String(text || "").slice(0, 2e3) }]);
+  const messages2 = [{ role: "system", content: system }].concat(history).concat([{ role: "user", content: String(text || "").slice(0, 2e3) }]);
   const health = await emranAiHealthGet(env).catch(() => emranAiHealthShape());
   const candidates = emranAiCandidates(chain, health, Date.now());
   let lastError = "";
@@ -699,7 +732,7 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
     const models = [provider.model, provider.fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i);
     for (let i = 0; i < models.length; i += 1) {
       const started = Date.now();
-      const out = await emranAiRequest(env, provider, messages, models[i], opts).catch(() => ({ error: "request failed" }));
+      const out = await emranAiRequest(env, provider, messages2, models[i], opts).catch(() => ({ error: "request failed" }));
       if (out && out.body) {
         await emranAiMarkUp(env, provider, health, Date.now() - started, primary).catch(() => {
         });
@@ -714,8 +747,6 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
         };
       }
       lastError = out && out.error || "no answer";
-      /* a partial stream is already visible to the investor: finalize it and
-         never emit a second answer */
       if (out && out.ai && out.ai.partial) {
         await emranAiMarkUp(env, provider, health, Date.now() - started, primary).catch(() => {
         });
@@ -732,7 +763,7 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
 async function emranAiPing(env, cfg) {
   const started = Date.now();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => {
+  const timer2 = setTimeout(() => {
     try {
       ctrl.abort();
     } catch (_) {
@@ -780,7 +811,7 @@ async function emranAiPing(env, cfg) {
   } catch (err) {
     return { ok: false, latency: Date.now() - started, model: cfg.model, error: emranAiScrub(err && err.message || err, cfg.apiKey) || "request failed" };
   } finally {
-    clearTimeout(timer);
+    clearTimeout(timer2);
   }
 }
 __name(emranAiDeltaEvents, "emranAiDeltaEvents");
@@ -802,7 +833,6 @@ __name(emranAiLiveData, "emranAiLiveData");
 __name(emranAiLivePlans, "emranAiLivePlans");
 __name(emranAiVersion, "emranAiVersion");
 
-
 /* ---- supportAnswer collaborators ---- */
 const instructionDirective = async () => null;
 const workerRules = async () => ({ rules: [], instructions: '' });
@@ -813,14 +843,11 @@ const guardReply = (_env, reply) => reply;
 async function supportAnswer(env, text, caseId, opts = {}) {
   const directive = await instructionDirective(env, text).catch(() => null);
   if (directive) {
-    const body = polishReply(directive.body);
+    const body2 = polishReply(directive.body);
     logWorkerQuestion(env, text, "instruction", true).catch(() => {
     });
-    return guardReply(env, { topic: "instruction", body, rule: null, instruction: directive.id, instructionTitle: directive.title }, {});
+    return guardReply(env, { topic: "instruction", body: body2, rule: null, instruction: directive.id, instructionTitle: directive.title }, {});
   }
-  /* The configured LLM answers general questions first. Money flows, guided
-     intents, greetings and hand-offs are deliberately excluded (see
-     emranAiEligible) so behaviour is identical when no key is set. */
   if (opts.useAI !== false) {
     const ai = await emranAiAnswer(env, text, caseId, opts).catch(() => null);
     if (ai && ai.body) {
@@ -874,7 +901,7 @@ ${hit.reply}` };
 const saveSetting = async (_env, key, value) => { testState.settings[key] = String(value); };
 const adminRequestBody = async (b) => { const r = typeof b === 'function' ? await b() : b; return r && typeof r === 'object' ? r : {}; };
 const apAudit = async () => {};
-async function emranAiRoutes({ env, path, method, body, user: admin, json: json4, bad: bad2 }) {
+async function emranAiRoutes({ env, path, method, body, user: admin2, json: json4, bad: bad22 }) {
   if (!path.startsWith("/api/admin/emran-ai")) return null;
   const status = async () => {
     const cfg = await emranAIConfig(env, true);
@@ -911,8 +938,13 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     };
     for (const def of EM_AI_PROVIDERS) {
       addProvider(chain.find((p) => p.name === def.name) || {
-        name: def.name, baseUrl: def.baseUrl, model: def.model, fallbackModel: def.fallbackModel,
-        apiKey: "", keySource: "env", faulted: chainInfo.fault === def.name
+        name: def.name,
+        baseUrl: def.baseUrl,
+        model: def.model,
+        fallbackModel: def.fallbackModel,
+        apiKey: "",
+        keySource: "env",
+        faulted: chainInfo.fault === def.name
       });
     }
     for (const p of chain) addProvider(p);
@@ -930,12 +962,16 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
       default_fallback_model: EM_AI_DEFAULT_FALLBACK,
       primary_provider: chainInfo.primary,
       fault_provider: chainInfo.fault,
-      providers
+      providers,
+      crewai: await crewBridgeStatus(env).catch(() => ({ url_set: false, url_hint: "", secret_set: false, reachable: null, status: 0, checked_at: null }))
     };
   };
   const testOne = async (p) => {
     const r = await emranAiPing(env, p).catch((err) => ({
-      ok: false, latency: 0, model: p.model, error: emranAiScrub(err && err.message || err, p.apiKey)
+      ok: false,
+      latency: 0,
+      model: p.model,
+      error: emranAiScrub(err && err.message || err, p.apiKey)
     }));
     const ok = !!(r && r.ok);
     return {
@@ -943,8 +979,8 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
       base_url: p.baseUrl,
       ok,
       latency_ms: Number(r && r.latency) || 0,
-      model: (r && r.model) || p.model,
-      status: (r && r.status) || 200,
+      model: r && r.model || p.model,
+      status: r && r.status || 200,
       sample: ok ? String(r.sample || "").slice(0, 80) : "",
       error: ok ? "" : emranAiScrub(r && r.error || "The provider did not answer.", p.apiKey)
     };
@@ -954,20 +990,24 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     const health = emranAiHealthShape();
     health.groq = { state: "active", cooldown_until: 0, last_error: "", last_ok_at: "", latency_ms: 0, fails: 0 };
     await emranAiHealthSave(env, health);
-    return json4({ ok: true, message: "Provider health reset \u2014 Groq is primary again.", ...(await status()) });
+    return json4({ ok: true, message: "Provider health reset \u2014 Groq is primary again.", ...await status() });
+  }
+  if (method === "POST" && path === "/api/admin/emran-ai/crewai/test") {
+    const crewai = await crewBridgeStatus(env, true);
+    return json4({ ok: !!crewai.reachable, crewai, message: crewai.url_set ? (crewai.reachable ? "CrewAI bridge is reachable." : "CrewAI bridge did not answer; the Worker native engine will be used.") : "CREWAI_URL is not set; the Worker native engine is active." });
   }
   if (method === "POST" && path === "/api/admin/emran-ai/fault") {
     const payload = await adminRequestBody(body);
     let p = String(payload.provider || payload.fault || "").trim().toLowerCase();
     if (payload.clear === true || p === "none" || p === "") p = "none";
-    if (p !== "none" && p !== "groq" && p !== "cerebras") return bad2("Fault provider must be groq, cerebras or none.");
+    if (p !== "none" && p !== "groq" && p !== "cerebras") return bad22("Fault provider must be groq, cerebras or none.");
     await saveSetting(env, "AI_FAULT_PROVIDER", p === "none" ? "" : p);
-    const who = admin && (admin.username || admin.email) || "admin";
+    const who = admin2 && (admin2.username || admin2.email) || "admin";
     try {
-      await apAudit(env, admin && admin.id, "admin.emran_ai.fault", `${p || "none"} by ${who}`, admin && admin.id);
+      await apAudit(env, admin2 && admin2.id, "admin.emran_ai.fault", `${p || "none"} by ${who}`, admin2 && admin2.id);
     } catch (_) {
     }
-    return json4({ ok: true, message: p === "none" ? "Fault injection cleared." : `Fault injection active: ${p} is treated as down.`, ...(await status()) });
+    return json4({ ok: true, message: p === "none" ? "Fault injection cleared." : `Fault injection active: ${p} is treated as down.`, ...await status() });
   }
   if (method === "POST" && path === "/api/admin/emran-ai/test") {
     const payload = await adminRequestBody(body);
@@ -985,14 +1025,14 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
       if (!targets.length) targets = chainInfo.chain;
     }
     if (!targets.length) {
-      return json4({ ...(await status()), ok: false, key_set: false, error: "No API key is saved for that provider. Save a key first, then test.", results: [] }, 200);
+      return json4({ ...await status(), ok: false, key_set: false, error: "No API key is saved for that provider. Save a key first, then test.", results: [] }, 200);
     }
     const results = [];
     for (const p of targets) results.push(await testOne(p));
     const good = results.find((r) => r.ok) || null;
     const first = results[0] || {};
     return json4({
-      ...(await status()),
+      ...await status(),
       ok: !!good,
       latency_ms: (good || first).latency_ms || 0,
       model: (good || first).model || "",
@@ -1011,8 +1051,8 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
     const key = String(payload.api_key || payload.apiKey || "").trim();
     const clearKey = payload.clear_key === true || payload.clearKey === true;
     const primary = String(payload.primary_provider || payload.primaryProvider || "").trim().toLowerCase();
-    if (base && !/^https?:\/\//i.test(base)) return bad2("The base URL must start with http:// or https:// (for example https://api.openai.com/v1).");
-    if (primary && primary !== "groq" && primary !== "cerebras") return bad2("The primary provider must be groq or cerebras.");
+    if (base && !/^https?:\/\//i.test(base)) return bad22("The base URL must start with http:// or https:// (for example https://api.openai.com/v1).");
+    if (primary && primary !== "groq" && primary !== "cerebras") return bad22("The primary provider must be groq or cerebras.");
     if (base) await saveSetting(env, "AI_BASE_URL", emranAiCleanBase(base));
     if (model) await saveSetting(env, "AI_MODEL", model);
     if (fallback) await saveSetting(env, "AI_FALLBACK_MODEL", fallback);
@@ -1025,14 +1065,14 @@ async function emranAiRoutes({ env, path, method, body, user: admin, json: json4
       await emranAiHealthSave(env, health);
     }
     invalidateEmranAI();
-    const who = admin && (admin.username || admin.email) || "admin";
+    const who = admin2 && (admin2.username || admin2.email) || "admin";
     try {
-      await apAudit(env, admin && admin.id, "admin.emran_ai.save", `by ${who}`, admin && admin.id);
+      await apAudit(env, admin2 && admin2.id, "admin.emran_ai.save", `by ${who}`, admin2 && admin2.id);
     } catch (_) {
     }
-    return json4({ ok: true, message: "Emran AI engine saved \u2014 it is used on the next message.", ...(await status()) });
+    return json4({ ok: true, message: "Emran AI engine saved \u2014 it is used on the next message.", ...await status() });
   }
-  return bad2("Unknown Emran AI action.", 404);
+  return bad22("Unknown Emran AI action.", 404);
 }
 __name(emranAiRoutes, "emranAiRoutes");
 export { supportAnswer, emranAiAnswer, emranAiEligible, emranAiSystemPrompt, emranAIConfig, invalidateEmranAI, emranAiRoutes, emranAiProviderChain, emranAiHealthGet, emranAiHealthSave, emranAiHealthProbe, emranAiMarkDown, emranAiMarkUp, EM_AI_PROVIDERS };

@@ -5433,8 +5433,22 @@ var EM_AI_PROVIDERS = [
     keyEnv: "CEREBRAS_API_KEY",
     model: "gpt-oss-120b",
     fallbackModel: "qwen-3.8-27b"
+  },
+  {
+    name: "cloudflare",
+    baseUrl: "",
+    keyEnv: "CLOUDFLARE_API_TOKEN",
+    model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    fallbackModel: "@cf/meta/llama-3.1-8b-instruct"
   }
 ];
+var EM_AI_CF_BASE_PREFIX = "https://api.cloudflare.com/client/v4/accounts/";
+function emranAiCloudflareBase(env) {
+  const acct = String(env && env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+  const tok = emranAiUsableKey(env && env.CLOUDFLARE_API_TOKEN);
+  if (!acct || !tok) return "";
+  return `${EM_AI_CF_BASE_PREFIX}${acct}/ai/v1`;
+}
 var EM_AI_HEALTH_KEY = "AI_PROVIDER_HEALTH";
 var EM_AI_HEALTH = { at: 0, data: null };
 var EM_AI_MIN_BACKOFF_MS = 6e4;
@@ -5526,7 +5540,7 @@ async function emranAIConfig(env, force = false) {
   } catch (_) {
   }
   const stored = emranAiUsableKey(map.AI_API_KEY);
-  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY));
+  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY || env.OPEN_AI_KEY));
   const cfg = {
     baseUrl: emranAiCleanBase(map.AI_BASE_URL),
     model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
@@ -5567,6 +5581,20 @@ async function emranAiProviderChain(env, cfg) {
   for (const p of EM_AI_PROVIDERS) {
     const key = emranAiUsableKey(env && env[p.keyEnv]);
     if (!key) continue;
+    if (p.name === "cloudflare") {
+      const cfBase = emranAiCloudflareBase(env);
+      if (!cfBase) continue;
+      chain.push({
+        name: p.name,
+        baseUrl: cfBase,
+        apiKey: key,
+        keySource: "env",
+        model: p.model,
+        fallbackModel: p.fallbackModel,
+        faulted: opts.fault === p.name
+      });
+      continue;
+    }
     chain.push({
       name: p.name,
       baseUrl: p.baseUrl,
@@ -5695,7 +5723,13 @@ var EM_AI_SYSTEM = [
   "- Ask ONE follow-up question at the end.",
   "- Never say you are Grok, ChatGPT, or Meta AI. You are Pulse from AssetPulse.",
   "- Never ask for passwords, wallet seed phrases, or private keys. Never ask users to send money to a personal wallet.",
-  "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help."
+  "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help.",
+  "",
+  "CREWAI DECISION RULES (strict):",
+  "- Use only facts from the Assetpulse knowledge base, operator instructions and the live ACCOUNT STATUS block supplied with this request. Never invent account data, plan terms, fees or policy.",
+  "- For any question about the investor's own account state (balance, KYC/verification, email verification, pending deposits/withdrawals, open tickets, tier), rely on the server-side check_account_status data in ACCOUNT STATUS and say exactly what it shows.",
+  "- For disputes, complaints, manual financial overrides, refunds, chargebacks, unauthorized activity, or anything you are uncertain about or that is not covered by the knowledge base, call escalate_to_admin: tell the investor briefly that a human admin will follow up on their case, and never promise a specific outcome.",
+  "- Keep replies brief, polite and professional."
 ].join("\n");
 function emranAiFacts(opts = {}, caseId) {
   const lines = [];
@@ -5865,6 +5899,29 @@ async function emranAiLiveData(env, caseId, opts = {}) {
         lines.push("TICKETS (live):\n" + results.map(
           (t2) => `- ${t2.case_id || "ticket"} \xB7 ${String(t2.subject || "").slice(0, 90)} \xB7 ${t2.status || "open"}`
         ).join("\n"));
+      }
+    } catch (_) {
+    }
+    try {
+      const st = await crewAccountStatus(env, { user_id: opts.userId });
+      if (st && st.ok) {
+        const b2 = st.balances || {};
+        const lines2 = [
+          "ACCOUNT STATUS TOOL (check_account_status, live server-side result):",
+          `- tier: ${st.user.tier} \xB7 account: ${st.user.status} \xB7 KYC: ${st.user.kyc_status} \xB7 email verified: ${st.user.email_verified ? "yes" : "no"}`,
+          `- WAB: $${Number(b2.wab || 0).toFixed(2)} \xB7 Capital: $${Number(b2.capital || 0).toFixed(2)} \xB7 Bonus: $${Number(b2.bonus || 0).toFixed(2)} \xB7 Crypto deposit: $${Number(b2.deposit_usd || 0).toFixed(2)} \xB7 Total: $${Number(b2.total || 0).toFixed(2)}`,
+          `- pending deposits: ${(st.pending_deposits || {}).count || 0} \xB7 pending withdrawals: ${(st.pending_withdrawals || {}).count || 0} \xB7 open tickets: ${(st.open_tickets || {}).count || 0}`
+        ];
+        if ((st.pending_deposits || {}).items && st.pending_deposits.items.length) {
+          lines2.push("  pending deposits: " + st.pending_deposits.items.slice(0, 4).map((d) => `#${d.id} ${d.asset || ""} $${Number(d.usd_value != null ? d.usd_value : d.amount || 0).toFixed(2)} ${d.status}`).join("; "));
+        }
+        if ((st.pending_withdrawals || {}).items && st.pending_withdrawals.items.length) {
+          lines2.push("  pending withdrawals: " + st.pending_withdrawals.items.slice(0, 4).map((w2) => `#${w2.id} $${Number(w2.amount || 0).toFixed(2)} ${w2.network || ""} ${w2.status}`).join("; "));
+        }
+        if (st.recent_ledger && st.recent_ledger.length) {
+          lines2.push("  recent ledger: " + st.recent_ledger.slice(0, 5).map((l) => `${l.bucket || "account"} ${Number(l.amount || 0) >= 0 ? "+" : ""}${Number(l.amount || 0).toFixed(2)} ${String(l.kind || l.note || "").slice(0, 40)}`).join("; "));
+        }
+        lines.push(lines2.join("\n"));
       }
     } catch (_) {
     }
@@ -15002,7 +15059,8 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
       default_fallback_model: EM_AI_DEFAULT_FALLBACK,
       primary_provider: chainInfo.primary,
       fault_provider: chainInfo.fault,
-      providers
+      providers,
+      crewai: await crewBridgeStatus(env).catch(() => ({ url_set: false, url_hint: "", secret_set: false, reachable: null, status: 0, checked_at: null }))
     };
   };
   const testOne = async (p) => {
@@ -15030,6 +15088,10 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
     health.groq = { state: "active", cooldown_until: 0, last_error: "", last_ok_at: "", latency_ms: 0, fails: 0 };
     await emranAiHealthSave(env, health);
     return json4({ ok: true, message: "Provider health reset \u2014 Groq is primary again.", ...await status() });
+  }
+  if (method === "POST" && path === "/api/admin/emran-ai/crewai/test") {
+    const crewai = await crewBridgeStatus(env, true);
+    return json4({ ok: !!crewai.reachable, crewai, message: crewai.url_set ? (crewai.reachable ? "CrewAI bridge is reachable." : "CrewAI bridge did not answer; the Worker native engine will be used.") : "CREWAI_URL is not set; the Worker native engine is active." });
   }
   if (method === "POST" && path === "/api/admin/emran-ai/fault") {
     const payload = await adminRequestBody(body);
@@ -28943,6 +29005,484 @@ Status: waiting for admin approval`
   }
   return null;
 }
+/* ================= CrewAI bridge + native tool layer ================= */
+var CREWAI_DEFAULT_PRIORITIES = ["low", "normal", "high", "urgent"];
+var CREW_BRIDGE_HEALTH = { at: 0, url: "", data: null };
+function crewSecretOk(request, env) {
+  const secret = String(env && env.CREWAI_BRIDGE_SECRET || "").trim();
+  if (!secret) return { ok: false, status: 503, error: "CrewAI bridge secret is not configured on the Worker." };
+  let got = String(request.headers.get("x-crew-secret") || "").trim();
+  if (!got) {
+    const auth = String(request.headers.get("authorization") || "").trim();
+    const m = /^Bearer\s+(.+)$/i.exec(auth);
+    if (m) got = m[1].trim();
+  }
+  if (!got) return { ok: false, status: 401, error: "Missing X-Crew-Secret header." };
+  let diff = got.length ^ secret.length;
+  const len = Math.max(got.length, secret.length);
+  for (let i = 0; i < len; i += 1) diff |= (got.charCodeAt(i) || 0) ^ (secret.charCodeAt(i) || 0);
+  if (diff !== 0) return { ok: false, status: 401, error: "Invalid CrewAI bridge secret." };
+  return { ok: true };
+}
+__name(crewSecretOk, "crewSecretOk");
+async function crewUserRow(env, ref) {
+  const raw = ref && typeof ref === "object" ? ref : {};
+  const id = raw.user_id != null ? raw.user_id : raw.userId != null ? raw.userId : ref;
+  const email = raw.email ? String(raw.email).trim().slice(0, 200) : "";
+  const s2 = String(id == null ? "" : id).trim();
+  if (/^\d+$/.test(s2)) {
+    const row = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(Number(s2)).first().catch(() => null);
+    if (row) return row;
+  }
+  if (email) {
+    return await env.DB.prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1").bind(email).first().catch(() => null);
+  }
+  if (s2 && s2.includes("@")) {
+    return await env.DB.prepare("SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1").bind(s2).first().catch(() => null);
+  }
+  return null;
+}
+__name(crewUserRow, "crewUserRow");
+async function crewQuery(env, sql, ...args) {
+  try {
+    const st = env.DB.prepare(sql);
+    const r = args.length ? await st.bind(...args).all() : await st.all();
+    return r && r.results || [];
+  } catch (_) {
+    return [];
+  }
+}
+__name(crewQuery, "crewQuery");
+async function crewAccountStatus(env, ref) {
+  const u = await crewUserRow(env, ref);
+  if (!u) return { ok: false, error: "User not found." };
+  let bal = { prices: {}, units: { BTC: 0, ETH: 0, USDT: 0, BNB: 0 }, depositUsd: 0, capital: 0, wab: 0, bonus: 0, total: 0 };
+  try {
+    const b2 = await balances(env, u.id);
+    if (b2) bal = b2;
+  } catch (_) {
+  }
+  const deposits = [];
+  const depTables = [
+    ["deposits", "SELECT id, asset, amount, usd_value, status, created_at FROM deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing','submitted','waiting','review','awaiting') ORDER BY id DESC LIMIT 10"],
+    ["manual_deposits", "SELECT id, amount, status, created_at FROM manual_deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing','submitted','waiting','review','awaiting') ORDER BY id DESC LIMIT 10"],
+    ["crypto_slip_deposits", "SELECT id, amount, status, created_at FROM crypto_slip_deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing','submitted','waiting','review','awaiting') ORDER BY id DESC LIMIT 10"],
+    ["pix_deposits", "SELECT id, amount, status, created_at FROM pix_deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing','submitted','waiting','review','awaiting') ORDER BY id DESC LIMIT 10"]
+  ];
+  for (const [source, sql] of depTables) {
+    const rows = await crewQuery(env, sql, u.id);
+    for (const r of rows) {
+      deposits.push({
+        id: r.id,
+        source,
+        asset: r.asset || null,
+        amount: r.amount != null ? Number(r.amount) : null,
+        usd_value: r.usd_value != null ? Number(r.usd_value) : r.amount != null ? Number(r.amount) : null,
+        status: r.status || "pending",
+        created_at: r.created_at || null
+      });
+    }
+  }
+  deposits.sort((a, b2) => Number(b2.id || 0) - Number(a.id || 0));
+  const withdrawals = (await crewQuery(env,
+    `SELECT id, amount, network, status, created_at FROM withdrawals
+      WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('pending','processing','review','awaiting','queued')
+      ORDER BY id DESC LIMIT 10`, u.id
+  )).map((r) => ({
+    id: r.id,
+    amount: Number(r.amount) || 0,
+    network: r.network || null,
+    status: r.status || "pending",
+    created_at: r.created_at || null
+  }));
+  const tickets = (await crewQuery(env,
+    `SELECT id, case_id, subject, status, reason, created_at FROM tickets
+      WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('closed','resolved')
+      ORDER BY id DESC LIMIT 10`, u.id
+  )).map((r) => ({
+    id: r.id,
+    case_id: r.case_id || null,
+    subject: r.subject || "",
+    status: r.status || "open",
+    reason: r.reason || null,
+    created_at: r.created_at || null
+  }));
+  let ledger = await crewQuery(env,
+    `SELECT id, bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 10`, u.id);
+  if (!ledger.length) {
+    ledger = await crewQuery(env,
+      `SELECT id, bucket, kind, amount, asset, note, created_at FROM transactions WHERE user_id = ? ORDER BY id DESC LIMIT 10`, u.id);
+  }
+  const recentLedger = ledger.map((r) => ({
+    id: r.id,
+    bucket: r.bucket || null,
+    kind: r.kind || null,
+    amount: Number(r.amount) || 0,
+    asset: r.asset || null,
+    note: r.note ? String(r.note).slice(0, 160) : "",
+    created_at: r.created_at || null
+  }));
+  return {
+    ok: true,
+    user: {
+      id: u.id,
+      username: u.username || null,
+      full_name: u.full_name || null,
+      email: u.email || null,
+      role: u.role || "investor",
+      tier: u.tier || "free",
+      kyc_status: u.kyc_status || "not started",
+      email_verified: !!Number(u.email_verified),
+      status: u.status || "active",
+      created_at: u.created_at || null
+    },
+    balances: {
+      wab: Number(bal.wab) || 0,
+      capital: Number(bal.capital) || 0,
+      bonus: Number(bal.bonus) || 0,
+      deposit_usd: Number(bal.depositUsd) || 0,
+      total: Number(bal.total) || 0,
+      units: bal.units || {},
+      prices: bal.prices || {}
+    },
+    pending_deposits: { count: deposits.length, items: deposits.slice(0, 10) },
+    pending_withdrawals: { count: withdrawals.length, items: withdrawals },
+    open_tickets: { count: tickets.length, items: tickets },
+    recent_ledger: recentLedger,
+    checked_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+__name(crewAccountStatus, "crewAccountStatus");
+async function crewEscalate(env, { userId, userEmail, issueSummary, priority, threadId, source } = {}) {
+  const summary = String(issueSummary || "").trim().slice(0, 1200);
+  if (!summary) return { ok: false, error: "issue_summary is required." };
+  let p = String(priority || "normal").trim().toLowerCase();
+  if (!CREWAI_DEFAULT_PRIORITIES.includes(p)) p = "normal";
+  const tag = p === "urgent" ? "P1" : p === "high" ? "P2" : p === "low" ? "P4" : "P3";
+  const u = await crewUserRow(env, { user_id: userId, email: userEmail });
+  let thread = null;
+  if (threadId) {
+    thread = await env.DB.prepare("SELECT * FROM chat_threads WHERE id = ?").bind(Number(threadId)).first().catch(() => null);
+    if (thread && u && Number(thread.user_id) !== Number(u.id)) thread = null;
+  }
+  if (!thread && u) {
+    thread = await env.DB.prepare(
+      "SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1"
+    ).bind(u.id).first().catch(() => null);
+  }
+  const subject = `[CrewAI ${tag}] ${summary.replace(/\s+/g, " ").slice(0, 120)}`;
+  const body2 = [
+    `CrewAI escalation (${p})`,
+    `Source: ${String(source || "worker-native").slice(0, 60)}`,
+    `User: ${u ? `#${u.id} @${u.username || ""} <${u.email || ""}>` : String(userId || userEmail || "unknown")}`,
+    "",
+    summary
+  ].join("\n");
+  let t2;
+  try {
+    t2 = await fileTicket(env, {
+      user: u,
+      thread,
+      subject,
+      body: body2,
+      reason: "crewai_escalation",
+      preferEmail: userEmail || (u && u.email) || ""
+    });
+  } catch (err) {
+    return { ok: false, error: `Could not create escalation ticket: ${String(err && err.message || err).slice(0, 160)}` };
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
+       SELECT id, ?, ?, 'info', '/admin', 'Open admin' FROM users WHERE role = 'admin'`
+    ).bind(`CrewAI escalation (${tag})`, `${t2.ref || "ticket"} \xB7 ${summary.slice(0, 160)}`).run();
+  } catch (_) {
+  }
+  return {
+    ok: true,
+    ticket_id: t2.id || null,
+    ticket_ref: t2.ref || null,
+    case_id: t2.caseId || (thread && thread.case_id) || null,
+    priority: p,
+    tag,
+    status: "open"
+  };
+}
+__name(crewEscalate, "crewEscalate");
+async function crewKnowledge(env) {
+  await ensureChatSupport(env).catch(() => {
+  });
+  const entries = (await crewQuery(env,
+    `SELECT id, topic, question, answer, keywords, source, updated_at FROM support_knowledge
+      ORDER BY (source = 'admin') DESC, topic ASC, id ASC LIMIT 300`
+  )).map((r) => ({
+    id: r.id,
+    topic: r.topic || "General",
+    question: r.question || "",
+    answer: stripTags(String(r.answer || "")),
+    keywords: r.keywords || "",
+    source: r.source || "app",
+    updated_at: r.updated_at || null
+  })).filter((r) => r.question && r.answer);
+  let instructions = [];
+  let version = 0;
+  try {
+    const data = await emranInstructionSet(env);
+    version = Number(data.version) || 0;
+    instructions = (data.active || []).map((x) => ({
+      id: x.id,
+      title: x.title || "Instruction",
+      body: String(x.body || "").slice(0, 1200),
+      match: x.match || "",
+      priority: Number(x.priority) || 100
+    }));
+  } catch (_) {
+  }
+  return {
+    ok: true,
+    source: "worker",
+    version,
+    entries,
+    instructions,
+    builtin: EM_AI_BUILTIN,
+    system: EM_AI_SYSTEM,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+__name(crewKnowledge, "crewKnowledge");
+async function crewInternalRoutes({ request, env, path, method, body, json: json3, bad }) {
+  if (!path.startsWith("/api/internal/crew")) return null;
+  const auth = crewSecretOk(request, env);
+  if (!auth.ok) return json3({ ok: false, error: auth.error }, auth.status);
+  if (path === "/api/internal/crew/health" && method === "GET") {
+    return json3({ ok: true, service: "crewai-bridge", time: (/* @__PURE__ */ new Date()).toISOString() });
+  }
+  if (path === "/api/internal/crew/knowledge" && method === "GET") {
+    return json3(await crewKnowledge(env));
+  }
+  if (path === "/api/internal/crew/account-status" && method === "POST") {
+    const payload = await body();
+    const ref = {
+      user_id: payload.user_id != null ? payload.user_id : payload.userId,
+      email: payload.email || payload.user_email
+    };
+    if (ref.user_id == null && !ref.email) return bad("user_id or email is required.");
+    const out = await crewAccountStatus(env, ref);
+    if (!out.ok) return json3(out, 404);
+    return json3(out);
+  }
+  if (path === "/api/internal/crew/escalate" && method === "POST") {
+    const payload = await body();
+    const summary = payload.issue_summary || payload.issueSummary || payload.issue || payload.summary;
+    if (!String(summary || "").trim()) return bad("issue_summary is required.");
+    const out = await crewEscalate(env, {
+      userId: payload.user_id != null ? payload.user_id : payload.userId,
+      userEmail: payload.email || payload.user_email,
+      issueSummary: summary,
+      priority: payload.priority,
+      threadId: payload.thread_id || payload.threadId,
+      source: payload.source || "crewai-bridge"
+    });
+    if (!out.ok) return json3(out, 400);
+    return json3(out);
+  }
+  return bad("Unknown CrewAI internal endpoint.", 404);
+}
+__name(crewInternalRoutes, "crewInternalRoutes");
+function crewAccountStateIntent(text) {
+  const t2 = String(text || "").toLowerCase();
+  if (!t2.trim()) return false;
+  if (/\b(how (do|can|should|to) i|walk me|guide me|step by step|steps?|where (do|can) i)\b/.test(t2) && !/\b(my|i have|i got|on my account|status of my)\b/.test(t2)) return false;
+  return /\b(my (account|balance|balances|kyc|verification|tier|deposit|deposits|withdrawal|withdrawals|ticket|tickets|pending (deposit|withdrawal|item|items))|account (status|balance|tier|kyc|verification)|check (my|the) (account|balance|status|kyc|deposit|withdrawal)|balance|balances|kyc|email verified|verification status|pending (deposit|deposits|withdrawal|withdrawals|items|tickets)|deposit status|withdrawal status|open tickets|how much (do i|have i|is in))\b/i.test(t2);
+}
+__name(crewAccountStateIntent, "crewAccountStateIntent");
+function crewEscalationIntent(text) {
+  const t2 = String(text || "").toLowerCase();
+  if (!t2.trim()) return false;
+  return /\b(dispute|complaint|complain|manual (credit|debit|adjustment|override|refund|correction)|override (my|the) (balance|status|account)|chargeback|refund|unauthori[sz]ed|wrongly (debited|charged)|stolen|hacked|scam|fraud|cheated|legal action|lawyer|police|regulator|manager|supervisor|admin override|escalate (this|to)|compensation|outside (the )?knowledge|not in (the )?knowledge|i need a human admin)\b/i.test(t2);
+}
+__name(crewEscalationIntent, "crewEscalationIntent");
+function crewFormatMoney(v) {
+  return `$${(Number(v) || 0).toFixed(2)}`;
+}
+function crewAccountReply(status, user2) {
+  const who = String(user2 && (user2.full_name || user2.username) || "there").split(/\s+/)[0];
+  const u = status.user || {};
+  const b2 = status.balances || {};
+  const lines = [
+    `${who}, here is the live account status from Assetpulse (checked just now):`,
+    "",
+    `\u2022 **Tier:** ${u.tier || "free"} \xB7 **Account:** ${u.status || "active"}`,
+    `\u2022 **KYC:** ${u.kyc_status || "not started"} \xB7 **Email verified:** ${u.email_verified ? "yes" : "no"}`,
+    `\u2022 **WAB (withdrawable):** ${crewFormatMoney(b2.wab)} \xB7 **Capital:** ${crewFormatMoney(b2.capital)} \xB7 **Bonus:** ${crewFormatMoney(b2.bonus)}`,
+    `\u2022 **Crypto deposit balance:** ${crewFormatMoney(b2.deposit_usd)} \xB7 **Total account value:** ${crewFormatMoney(b2.total)}`
+  ];
+  const pd = status.pending_deposits || { count: 0, items: [] };
+  const pw = status.pending_withdrawals || { count: 0, items: [] };
+  lines.push(`\u2022 **Pending deposits:** ${pd.count}${pd.count ? " \u2014 " + pd.items.slice(0, 3).map((d) => `${crewFormatMoney(d.usd_value != null ? d.usd_value : d.amount)} ${String(d.status || "pending")}`).join("; ") : ""}`);
+  lines.push(`\u2022 **Pending withdrawals:** ${pw.count}${pw.count ? " \u2014 " + pw.items.slice(0, 3).map((w2) => `${crewFormatMoney(w2.amount)} ${String(w2.status || "pending")}`).join("; ") : ""}`);
+  lines.push(`\u2022 **Open tickets:** ${(status.open_tickets || {}).count || 0}`);
+  if (u.role === "guest") {
+    lines.push("", "You are in a visitor session, so this is not a funded investor account. Sign in at /login with your account email to see your real balances and tickets.");
+  } else {
+    lines.push("", "I can only report what the account record shows. If something here looks wrong, tell me which line and I will escalate it to a human admin.");
+  }
+  return lines.join("\n");
+}
+__name(crewAccountReply, "crewAccountReply");
+async function crewNativeTurn(env, { text, user: user2, thread, agentsOnline }) {
+  const msg2 = String(text || "").trim();
+  if (!msg2 || !user2) return null;
+  if (crewAccountStateIntent(msg2) && !crewEscalationIntent(msg2)) {
+    const st = await crewAccountStatus(env, { user_id: user2.id }).catch(() => null);
+    if (st && st.ok) {
+      return {
+        topic: "account",
+        kind: "auto",
+        body: crewAccountReply(st, user2),
+        meta: { crewai: { tools_used: ["check_account_status"], escalated: false, ticket_id: null, source: "worker-native" } }
+      };
+    }
+  }
+  if (crewEscalationIntent(msg2)) {
+    const p = /\b(urgent|asap|immediately|fraud|stolen|hacked)\b/i.test(msg2) ? "urgent" : /\b(dispute|unauthori[sz]ed|wrongly)\b/i.test(msg2) ? "high" : "normal";
+    const esc = await crewEscalate(env, {
+      userId: user2.id,
+      issueSummary: msg2,
+      priority: p,
+      threadId: thread && thread.id,
+      source: "worker-native"
+    }).catch(() => null);
+    if (esc && esc.ok) {
+      return {
+        topic: "escalation",
+        kind: "auto",
+        body: `I understand \u2014 this needs a human admin to review it personally, so I have escalated it with the details you sent. A human admin will follow up on your case${esc.ticket_ref ? ` (reference **${esc.ticket_ref}**)` : ""}. I will not guess or promise an outcome here.`,
+        meta: { livechat: true, crewai: { tools_used: ["escalate_to_admin"], escalated: true, ticket_id: esc.ticket_id, ticket_ref: esc.ticket_ref, priority: p, source: "worker-native" } }
+      };
+    }
+  }
+  return null;
+}
+__name(crewNativeTurn, "crewNativeTurn");
+function crewBridgeConfig(env) {
+  const url = String(env && env.CREWAI_URL || "").trim().replace(/\/+$/, "");
+  const secret = String(env && env.CREWAI_BRIDGE_SECRET || "").trim();
+  return { url: /^https?:\/\//i.test(url) ? url.slice(0, 300) : "", secret };
+}
+__name(crewBridgeConfig, "crewBridgeConfig");
+async function crewBridgeStatus(env, force = false) {
+  const cfg = crewBridgeConfig(env);
+  if (!cfg.url) return { url_set: false, url_hint: "", secret_set: !!cfg.secret, reachable: null, status: 0, checked_at: null };
+  const now = Date.now();
+  if (!force && CREW_BRIDGE_HEALTH.url === cfg.url && CREW_BRIDGE_HEALTH.data && now - CREW_BRIDGE_HEALTH.at < 2e4) return CREW_BRIDGE_HEALTH.data;
+  const ctrl = new AbortController();
+  const timer2 = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch (_) {
+    }
+  }, 1500);
+  let reachable = false;
+  let status = 0;
+  let service = "";
+  try {
+    const r = await fetch(`${cfg.url}/health`, { signal: ctrl.signal });
+    status = r.status;
+    reachable = !!r.ok;
+    if (r.ok) {
+      const j = await r.json().catch(() => null);
+      service = j && j.service ? String(j.service).slice(0, 60) : "";
+    }
+  } catch (_) {
+  } finally {
+    clearTimeout(timer2);
+  }
+  let host = "";
+  try {
+    host = new URL(cfg.url).host;
+  } catch (_) {
+  }
+  const data = {
+    url_set: true,
+    url_hint: host,
+    secret_set: !!cfg.secret,
+    reachable,
+    status,
+    service,
+    checked_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  CREW_BRIDGE_HEALTH = { at: now, url: cfg.url, data };
+  return data;
+}
+__name(crewBridgeStatus, "crewBridgeStatus");
+function crewBridgeEligible(text, opts = {}) {
+  const raw = String(text || "").trim();
+  if (raw.length < 3) return false;
+  if (opts.noAI || opts.ai === false) return false;
+  if (isAcknowledgement(raw)) return false;
+  if (/^(hi|hii+|hey|yo|hello|sup|good (morning|afternoon|evening))[.! ]*$/i.test(raw)) return false;
+  if (/\b(human|real person|live agent|representative|operator|speak to someone)\b/i.test(raw)) return false;
+  if (guideFlowIntent(raw)) return false;
+  return true;
+}
+__name(crewBridgeEligible, "crewBridgeEligible");
+async function crewBridgeCall(env, { user: user2, thread, text, history }) {
+  const cfg = crewBridgeConfig(env);
+  if (!cfg.url) return null;
+  const ctrl = new AbortController();
+  const timeout = Math.max(1000, Math.min(12e3, Number(env && env.CREWAI_TIMEOUT_MS) || 5e3));
+  const timer2 = setTimeout(() => {
+    try {
+      ctrl.abort();
+    } catch (_) {
+    }
+  }, timeout);
+  try {
+    const headers = { "content-type": "application/json" };
+    if (cfg.secret) headers["x-crew-secret"] = cfg.secret;
+    const payload = {
+      user_id: user2 && user2.id != null ? user2.id : null,
+      user_message: String(text || "").slice(0, 4e3),
+      conversation_history: Array.isArray(history) ? history.slice(-12) : []
+    };
+    const res = await fetch(`${cfg.url}/handle_offline_chat`, {
+      method: "POST",
+      signal: ctrl.signal,
+      headers,
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      console.warn("crewai bridge returned", res.status);
+      return null;
+    }
+    const data = await res.json().catch(() => null);
+    const replyText = data && typeof data.reply === "string" ? data.reply.trim() : "";
+    if (!replyText) return null;
+    const tools = Array.isArray(data.tools_used) ? data.tools_used.map((x) => String(x).slice(0, 40)).slice(0, 10) : [];
+    const meta = {
+      crewai: {
+        tools_used: tools,
+        escalated: !!data.escalated,
+        ticket_id: data.ticket_id || null,
+        source: data.source || "python-bridge"
+      }
+    };
+    if (data.escalated) meta.livechat = true;
+    return {
+      topic: data.escalated ? "escalation" : "general",
+      kind: "auto",
+      body: replyText.slice(0, 4000),
+      meta
+    };
+  } catch (err) {
+    console.warn("crewai bridge unavailable, using built-in engine", String(err && err.message || err).slice(0, 120));
+    return null;
+  } finally {
+    clearTimeout(timer2);
+  }
+}
+__name(crewBridgeCall, "crewBridgeCall");
 async function api(request, env, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -28979,6 +29519,10 @@ async function api(request, env, url) {
       return {};
     }
   }, "body");
+  {
+    const crewRes = await crewInternalRoutes({ request, env, path, method, body, json: json3, bad });
+    if (crewRes) return crewRes;
+  }
   {
     const pixRes = await apPixRoutes({ request, env, path, method, body, json: json3, bad });
     if (pixRes) return pixRes;
@@ -31646,7 +32190,20 @@ I am here for the rest of it as well \u2014 just reply here.`
         const wd = await lastWithdrawalFor(env, user2.id);
         reply = { ...await withdrawalFactsReply(user2, wd), kind: "auto" };
       }
+      if (!reply && (crewEscalationIntent(msg2) || /\b(kyc|verif(y|ication)|email verified|pending (deposit|withdrawal|item|items|ticket|tickets)|open tickets|my tier|account status|account state)\b/i.test(msg2))) {
+        const nativeBroad = await crewNativeTurn(env, { text: msg2, user: user2, thread, agentsOnline }).catch(() => null);
+        if (nativeBroad) reply = nativeBroad;
+      }
       if (!reply && facts) reply = { ...facts, kind: "auto" };
+      if (!reply && crewBridgeConfig(env).url && crewBridgeEligible(msg2)) {
+        const hist = await emranAiHistory(env, thread.case_id).catch(() => []);
+        const bridged = await crewBridgeCall(env, { user: user2, thread, text: msg2, history: hist }).catch(() => null);
+        if (bridged) reply = bridged;
+      }
+      if (!reply) {
+        const native = await crewNativeTurn(env, { text: msg2, user: user2, thread, agentsOnline }).catch(() => null);
+        if (native) reply = native;
+      }
       if (!reply) {
         const brainOut = await brainAnswer(env, { text: msg2, user: user2, thread, agentsOnline }).catch(() => null);
         if (brainOut && brainOut.reply) {
@@ -31660,6 +32217,27 @@ I am here for the rest of it as well \u2014 just reply here.`
           isVisitor: user2.role === "guest",
           agentsOnline
         });
+      }
+      if (reply && !humanTakeover) {
+        const aiUncertain = reply.engine === "ai" && /\b(i (do not|don't) know|not sure|i am not sure|cannot confirm|can't confirm|not in (my|the) knowledge|outside (the )?knowledge|i don't have (that )?information)\b/i.test(String(reply.body || ""));
+        const genericFallback = !reply.engine && !reply.rule && reply.topic === "general" && /which part of Assetpulse does this concern|answer you precisely instead of guessing/i.test(String(reply.body || ""));
+        if (aiUncertain || genericFallback) {
+          const esc = await crewEscalate(env, {
+            userId: user2.id,
+            issueSummary: msg2,
+            priority: "normal",
+            threadId: thread.id,
+            source: aiUncertain ? "worker-ai-uncertain" : "worker-outside-kb"
+          }).catch(() => null);
+          if (esc && esc.ok) {
+            reply = {
+              topic: "escalation",
+              kind: "auto",
+              body: `Thank you for your patience. I want to be certain rather than guess, and this is outside what I can confirm from the Assetpulse knowledge base. I have escalated it to a human admin, who will follow up on your case${esc.ticket_ref ? ` (reference **${esc.ticket_ref}**)` : ""}.`,
+              meta: { livechat: true, crewai: { tools_used: ["escalate_to_admin"], escalated: true, ticket_id: esc.ticket_id, ticket_ref: esc.ticket_ref, source: aiUncertain ? "worker-ai-uncertain" : "worker-outside-kb" } }
+            };
+          }
+        }
       }
       if (reply && anger.angry && !/sorry|apolog/i.test(String(reply.body || "").slice(0, 240))) {
         reply = { ...reply, body: `${empathyLine(user2, anger.level)}
@@ -31759,6 +32337,7 @@ ${reply.body}` };
       provider: reply && reply.provider || null,
       model: reply && reply.model || null,
       latency_ms: reply && reply.latency_ms || 0,
+      crewai: reply && reply.meta && reply.meta.crewai || null,
       replyId,
       message: reply ? "Message sent \u2014 support has answered in the chat." : "Message sent \u2014 a support operator has this case and will reply here."
     });
@@ -31781,7 +32360,8 @@ ${reply.body}` };
     const activeGuide = thread ? await getGuide(env, thread.id).catch(() => null) : null;
     const cfg = await emranAIConfig(env).catch(() => null);
     const streamChain = await emranAiProviderChain(env, cfg).catch(() => ({ chain: [] }));
-    if (!streamChain.chain.length || humanTakeover || state && state.state || activeGuide && activeGuide.status === "active" || !emranAiEligible(msg2)) {
+    const bridgeReady = !!crewBridgeConfig(env).url && crewBridgeEligible(msg2) && !humanTakeover && !(state && state.state) && !(activeGuide && activeGuide.status === "active");
+    if (!streamChain.chain.length && !bridgeReady || humanTakeover || state && state.state || activeGuide && activeGuide.status === "active" || !emranAiEligible(msg2)) {
       return json3({ ok: true, stream: false, reason: "fallback" });
     }
     if (!thread) {
@@ -31806,6 +32386,30 @@ ${reply.body}` };
     };
     (async () => {
       try {
+        if (bridgeReady) {
+          const hist = await emranAiHistory(env, thread.case_id).catch(() => []);
+          const bridged = await crewBridgeCall(env, { user: user2, thread, text: msg2, history: hist }).catch(() => null);
+          if (bridged && bridged.body) {
+            send2({ delta: bridged.body });
+            const guarded2 = guardReply(env, bridged, {});
+            const meta2 = JSON.stringify({ engine: "crewai-bridge", crewai: bridged.meta && bridged.meta.crewai || null, guardrail: guarded2.meta && guarded2.meta.guardrail || null });
+            await env.DB.batch([
+              env.DB.prepare(`INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, ?, 'user', ?, 'text', NULL)`).bind(thread.id, user2.id, msg2),
+              env.DB.prepare(`UPDATE chat_threads SET updated_at = datetime('now') WHERE id = ?`).bind(thread.id),
+              env.DB.prepare(`INSERT INTO chat_messages (thread_id, sender_id, role, body, kind, meta) VALUES (?, NULL, 'support', ?, 'auto', ?)`).bind(thread.id, guarded2.body, meta2)
+            ]);
+            await setChatTyping(env, thread.id, "user", false).catch(() => {
+            });
+            await apTgAdminForwardUserMessage(env, { thread, user: user2, body: msg2, hasAttachment: false }).catch(() => {});
+            await rememberTurn(env, { user: user2, thread, text: msg2, reply: guarded2.body, reading: null }).catch(() => {
+            });
+            const row2 = await env.DB.prepare(
+              `SELECT id FROM chat_messages WHERE thread_id = ? AND role = 'support' ORDER BY id DESC LIMIT 1`
+            ).bind(thread.id).first().catch(() => null);
+            send2({ done: true, caseId: thread.case_id, replyId: row2 && row2.id || null, engine: "crewai-bridge", crewai: bridged.meta && bridged.meta.crewai || null, blocked: !!(guarded2.meta && guarded2.meta.guardrail) });
+            return;
+          }
+        }
         const ai = await emranAiAnswer(env, msg2, thread.case_id, {
           name: user2.full_name || user2.username || "",
           isVisitor: user2.role === "guest",
