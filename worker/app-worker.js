@@ -13965,12 +13965,58 @@ async function featureRoutes(ctx) {
     return json4({ ok: true, ...cfg, prices: await prices2(env) });
   }
   if (path === "/api/deposits" && method === "GET") {
-    const { results } = await env.DB.prepare(
-      `SELECT id, asset, amount, usd_value, price, status, method, address, review_note, created_at, reviewed_at
+    await apEnsureManualSchema(env).catch(() => {
+    });
+    await apNormaliseUserDeposits(env, user2.id).catch(() => {
+    });
+    const mapDepStatus = (raw) => {
+      const x = String(raw || "").trim().toLowerCase();
+      if (["approved", "completed", "credited", "complete"].includes(x)) return "approved";
+      if (["declined", "rejected", "failed"].includes(x)) return "declined";
+      if (["processing", "pending", "review", "under_review"].includes(x)) return "pending";
+      return x || "pending";
+    };
+    const { results: generic } = await env.DB.prepare(
+      `SELECT id, asset, amount, usd_value, price, status, method, address, review_note, created_at, reviewed_at, credited_at
          FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 100`
     ).bind(user2.id).all();
-    const awaiting = (results || []).filter((d) => ["processing", "pending"].includes(String(d.status))).length;
-    return json4({ ok: true, deposits: results || [], pending_count: awaiting, awaiting_review: awaiting });
+    const out = (generic || []).map((d) => ({ ...d, source: "deposit", status: mapDepStatus(d.status) }));
+    try {
+      const { results: slips } = await env.DB.prepare(
+        `SELECT id, network, amount, status, reason, created_at, reviewed_at, credited
+           FROM crypto_slip_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50`
+      ).bind(user2.id).all();
+      for (const r of slips || []) {
+        const asset = ["BTC", "BITCOIN"].includes(String(r.network || "").toUpperCase()) ? "BTC" : "USDT";
+        out.push({ id: "crypto_slip:" + r.id, asset, amount: r.amount, usd_value: asset === "USDT" ? r.amount : null, status: mapDepStatus(r.status), method: "crypto slip · " + (r.network || "TRC20"), review_note: r.reason, created_at: r.created_at, reviewed_at: r.reviewed_at, source: "crypto_slip" });
+      }
+    } catch (_) {
+    }
+    try {
+      const { results: pslips } = await env.DB.prepare(
+        `SELECT id, provider, network, asset, amount, status, reason, created_at, reviewed_at, credited
+           FROM provider_slip_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50`
+      ).bind(user2.id).all();
+      for (const r of pslips || []) {
+        const asset = ["BTC", "BITCOIN"].includes(String(r.asset || r.network || "").toUpperCase()) ? "BTC" : "USDT";
+        out.push({ id: "provider_slip:" + r.id, asset, amount: r.amount, usd_value: asset === "USDT" ? r.amount : null, status: mapDepStatus(r.status), method: (r.provider || "provider") + " slip", review_note: r.reason, created_at: r.created_at, reviewed_at: r.reviewed_at, source: "provider_slip" });
+      }
+    } catch (_) {
+    }
+    try {
+      const { results: manual } = await env.DB.prepare(
+        `SELECT id, provider, network, amount, status, reason, created_at, reviewed_at, credited
+           FROM manual_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50`
+      ).bind(user2.id).all();
+      for (const r of manual || []) {
+        const asset = ["BTC", "BITCOIN"].includes(String(r.network || "").toUpperCase()) ? "BTC" : "USDT";
+        out.push({ id: "manual:" + r.id, asset, amount: r.amount, usd_value: asset === "USDT" ? r.amount : null, status: mapDepStatus(r.status), method: (r.provider || "provider") + " · " + (r.network || "TRC20"), review_note: r.reason, created_at: r.created_at, reviewed_at: r.reviewed_at, source: "manual" });
+      }
+    } catch (_) {
+    }
+    out.sort((a, b2) => String(b2.created_at || "").localeCompare(String(a.created_at || "")));
+    const pend = await apUserPendingDepositCounts(env, user2.id);
+    return json4({ ok: true, deposits: out.slice(0, 100), pending_count: pend.total, awaiting_review: pend.total, breakdown: pend });
   }
   if (path === "/api/withdrawals" && method === "GET") {
     const { results } = await env.DB.prepare(
@@ -15130,6 +15176,47 @@ async function apAdminPendingDepositCounts(env) {
   const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
   const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
   const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  return {
+    total: generic2 + cryptoSlip + manual + providerSlip,
+    generic: generic2,
+    crypto_slip: cryptoSlip,
+    manual,
+    provider_slip: providerSlip
+  };
+}
+async function apNormaliseUserDeposits(env, userId) {
+  try {
+    await env.DB.prepare(
+      "UPDATE deposits SET status = 'approved' WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND (credited_at IS NOT NULL OR reviewed_at IS NOT NULL)"
+    ).bind(userId).run();
+  } catch (_) {
+  }
+  for (const t2 of ["crypto_slip_deposits", "manual_deposits", "provider_slip_deposits"]) {
+    try {
+      await env.DB.prepare(
+        `UPDATE ${t2} SET status = 'APPROVED', reviewed_at = COALESCE(reviewed_at, datetime('now')) WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 1`
+      ).bind(userId).run();
+    } catch (_) {
+    }
+  }
+}
+async function apUserPendingDepositCounts(env, userId) {
+  await apEnsureManualSchema(env).catch(() => {
+  });
+  await apNormaliseUserDeposits(env, userId).catch(() => {
+  });
+  const one = async (sql) => {
+    try {
+      const r = await env.DB.prepare(sql).bind(userId).first();
+      return Number(r && r.n) || 0;
+    } catch (_) {
+      return 0;
+    }
+  };
+  const generic2 = await one("SELECT COUNT(*) AS n FROM deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND credited_at IS NULL AND reviewed_at IS NULL");
+  const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
   return {
     total: generic2 + cryptoSlip + manual + providerSlip,
     generic: generic2,
@@ -30068,9 +30155,7 @@ async function api(request, env, url) {
     const refEarned = await env.DB.prepare(
       `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND kind = 'referral'`
     ).bind(user2.id).first();
-    const pendDep = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM deposits WHERE user_id = ? AND status IN ('processing','pending')"
-    ).bind(user2.id).first().catch(() => null);
+    const pendDep = await apUserPendingDepositCounts(env, user2.id);
     const active = (investments || []).filter((i) => i.status === "active");
     const engine = await engineState(env, user2.id).catch(() => null);
     const perSecond = (Number(engine?.live?.today_estimate) || 0) / 86400;
@@ -30133,7 +30218,7 @@ async function api(request, env, url) {
       todayEstimate: Number(engine?.live?.today_estimate) || 0,
       perSecond: +perSecond.toFixed(10),
       activeCount: active.length,
-      pendingDeposits: Number(pendDep && pendDep.n) || 0,
+      pendingDeposits: Number(pendDep && pendDep.total) || 0,
       investments: investmentsOut,
       ledger: ledger || [],
       notifications: notes || [],
@@ -30722,7 +30807,7 @@ Status: pending admin review`
     if (error) return error;
     await ensureReversals(env);
     const { results } = await env.DB.prepare(
-      `SELECT id, amount, fee, address, status, connect_url, note, created_at, reviewed_at
+      `SELECT id, withdrawal_id, amount, fee, method, pay_address, address, status, connect_url, note, created_at, reviewed_at
          FROM reversal_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20`
     ).bind(user2.id).all();
     const cfg = await reversalSettings(env);
@@ -30760,13 +30845,20 @@ Status: pending admin review`
     if (slipData && !/^data:image\/(png|jpe?g|webp);base64,/.test(slipData)) return bad("The payment slip must be a PNG, JPEG or WebP image.");
     const cfg = await reversalSettings(env);
     const fee = Math.round(value * cfg.feePct) / 100;
-    const status = slipData ? "pending" : "awaiting_payment";
     let existing = null;
+    let locked = null;
     if (wd) {
       existing = await env.DB.prepare(
-        `SELECT * FROM reversal_requests WHERE user_id = ? AND withdrawal_id = ? AND status IN ('awaiting_payment','pending','approved','processing') ORDER BY id DESC LIMIT 1`
+        `SELECT * FROM reversal_requests WHERE user_id = ? AND withdrawal_id = ? AND status IN ('awaiting_payment','pending') ORDER BY id DESC LIMIT 1`
       ).bind(user2.id, wd.id).first();
+      if (!existing) {
+        locked = await env.DB.prepare(
+          `SELECT id, status FROM reversal_requests WHERE user_id = ? AND withdrawal_id = ? AND status IN ('approved','processing','completed') ORDER BY id DESC LIMIT 1`
+        ).bind(user2.id, wd.id).first();
+      }
     }
+    if (locked) return bad(`This withdrawal already has a reversal ${locked.status === "completed" ? "completed" : "approved and in progress"} (#${locked.id}). Open your reversal request to continue.`, 409);
+    const status = slipData ? "pending" : (existing && existing.status === "pending" ? "pending" : "awaiting_payment");
     let id;
     if (existing) {
       id = existing.id;
@@ -33901,6 +33993,27 @@ ${eesc(etext)}` });
       };
       const status = map[action] || row.status;
       const url2 = norm(link, 500) || row.connect_url || "";
+      if (status === "completed" && row.status !== "completed") {
+        const revAmt = Math.round((Number(row.amount) || 0) * 100) / 100;
+        if (revAmt > 0) {
+          let alreadyCredited = false;
+          try {
+            const hit = await env.DB.prepare("SELECT id FROM ledger WHERE user_id = ? AND kind = 'reversal' AND reference_id = ? LIMIT 1").bind(row.user_id, row.id).first();
+            alreadyCredited = !!hit;
+          } catch (_) {
+          }
+          if (!alreadyCredited) {
+            try {
+              await env.DB.prepare(
+                `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+                 VALUES (?, 'wab', 'reversal', ?, 'USDT', ?, 'REVERSAL', ?, ?, ?, datetime('now'))`
+              ).bind(row.user_id, revAmt, `Asset reversal #${row.id} completed \u2014 returned to WAB balance`, row.id, `REV-${row.id}`, auth && auth.user && (auth.user.username || auth.user.email) || "admin").run();
+            } catch (e) {
+              return bad(`Could not credit the reversal to WAB: ${String(e && e.message || e).slice(0, 160)}`, 500);
+            }
+          }
+        }
+      }
       await env.DB.prepare(
         `UPDATE reversal_requests SET status = ?, connect_url = ?, note = ?, reviewed_at = datetime('now') WHERE id = ?`
       ).bind(status, url2 || null, norm(note, 400) || null, +id).run();
@@ -33917,12 +34030,10 @@ ${eesc(etext)}` });
         ).bind(row.user_id, `You are connected with a coin reverse agent. Your asset reversal is being processed.`).run();
       }
       if (status === "completed") {
-        const revCred = await apCredibilityOpen(env, row.user_id, "reversal", row.id, row.amount).catch(() => null);
         await env.DB.prepare(
           `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
-           VALUES (?, 'Asset reversal completed \u2014 credibility upgrade required', ?, 'warning', '/credibility', 'Request credibility upgrade')`
-        ).bind(row.user_id, `Your asset reversal was completed. To release $${Number(row.amount).toFixed(2)} to your WAB balance, finish the WAB credibility upgrade.`).run();
-        void revCred;
+           VALUES (?, 'Asset reversal completed', ?, 'success', '/dashboard', 'Open dashboard')`
+        ).bind(row.user_id, `$${(Number(row.amount) || 0).toFixed(2)} was returned to your WAB balance.`).run();
       }
       if (status === "declined") {
         await env.DB.prepare(

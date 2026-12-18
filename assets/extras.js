@@ -3210,13 +3210,13 @@ export async function withdraw() {
 const formCard = `    <div class="card p-4">
       <h2 class="display text-[13.5px] font-bold">New withdrawal</h2>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div><label class="field-label">Amount (USD)</label><input class="field numeric" type="number" min="0" data-wd-amount placeholder="0.00" /></div>
-        <div><label class="field-label">Exchange wallet address (USDT)</label><input class="field" data-wd-address placeholder="Your USDT wallet address" /></div>
-        <div class="sm:col-span-2"><label class="field-label">Select withdrawal network</label>
-          <select class="field" data-wd-network><option value="">Choose a network…</option><option value="TRON">TRON</option><option value="TON">TON</option></select>
+        <div><label class="field-label" for="wd-amount">Amount (USD)</label><input class="field numeric" id="wd-amount" type="number" min="0" data-wd-amount placeholder="0.00" /></div>
+        <div><label class="field-label" for="wd-address">Exchange wallet address (USDT)</label><input class="field" id="wd-address" data-wd-address placeholder="Your USDT wallet address" /></div>
+        <div class="sm:col-span-2"><label class="field-label" for="wd-network">Select withdrawal network</label>
+          <select class="field" id="wd-network" data-wd-network><option value="">Choose a network…</option><option value="TRON">TRON</option><option value="TON">TON</option></select>
         </div>
       </div>
-      <button class="btn btn-dark mt-4 w-full" data-wd-submit>Submit withdrawal</button>
+      <button class="btn btn-dark mt-4 w-full" data-wd-submit data-submit>Submit withdrawal</button>
       <p class="mt-2 text-[10.5px] text-muted">You will only receive a notification after our team reviews and approves the request.</p>
     </div>
 `;

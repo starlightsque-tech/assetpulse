@@ -4,7 +4,7 @@ import './video-controls.js?v=41';
 import { api, toast, esc, fmtUSD, fmtNum, pct, dateShort, t, ICONS, planCard, applyLang, applyContent, b64uEnc, b64uDec, registerPasskey } from './app.js?v=62';
 import { renderInvestCard, renderPoolResultsCard, injectStyles as injectInvestStyles } from './invest-card.js?v=39';
 import { renderPortal, renderCapitalSourcesCard, renderIndexFeeCard, renderTradeResultsCard } from './portal-admin.js?v=33';
-import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=77';
+import { EXTRA_VIEWS, EXTRA_ADMIN_TABS, openWheelModal, readImage } from './extras.js?v=78';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
@@ -701,13 +701,25 @@ VIEWS.deposit = async () => {
     if (state.method === 'bank') return tr('payWithBank');
     return state.lang === 'pt' ? 'Pagar com Cartão' : 'Pay with Card';
   };
+  const depositBadge = (raw) => {
+    const st = String(raw || '').trim().toLowerCase();
+    if (['approved', 'completed', 'credited', 'complete'].includes(st)) return ['badge-live', 'Approved'];
+    if (['declined', 'rejected', 'failed'].includes(st)) return ['badge-warn', 'Declined'];
+    if (['processing', 'pending', 'review', 'under_review'].includes(st)) return ['badge-on', 'Pending'];
+    return ['badge-on', st ? st.charAt(0).toUpperCase() + st.slice(1) : 'Pending'];
+  };
+  const depositAmount = (x) => {
+    const asset = String(x.asset || 'USDT').toUpperCase();
+    if (asset !== 'USDT' && asset !== 'USD' && Number(x.amount) > 0) return `${fmtNum(x.amount, 6)} ${asset}`;
+    return fmtUSD(x.usd_value || x.amount || 0);
+  };
   const recentHtml = () => recent.length ? `<div class="ap-dep-card">
       <h2 style="font-size:13.5px;font-weight:700">${esc(tr('recentDeposits'))}</h2>
       <div class="mt-2 divide-y divide-line">
-        ${recent.map((x) => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
-          <div><b>${fmtUSD(x.usd_value || x.amount || 0)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span></div>
-          <span class="${x.status === 'approved' ? 'badge-live' : x.status === 'declined' ? 'badge-warn' : 'badge-on'}">${esc(x.status)}</span>
-        </div>`).join('')}
+        ${recent.map((x) => { const [cls, label] = depositBadge(x.status); return `<div class="flex flex-wrap items-center justify-between gap-2 py-2 text-[11.5px]">
+          <div><b>${depositAmount(x)}</b> <span class="text-muted">· ${esc(x.method || 'crypto')} · ${dateShort(x.created_at)}</span></div>
+          <span class="${cls}">${esc(label)}</span>
+        </div>`; }).join('')}
       </div>
     </div>` : '';
 
