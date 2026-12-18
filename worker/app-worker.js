@@ -20085,7 +20085,7 @@ __name(botToken, "botToken");
 var TG_API = "https://api.telegram.org";
 var DEFAULT_CHAT = "@assetpulseinvestment";
 var AP_SUPPORT_TG_CHAT_ID = "6474909261";
-var DEFAULT_SITE = "https://assetpulse-apps.pages.dev";
+var DEFAULT_SITE = "https://assetpulse-app.pages.dev";
 var MAX_TEXT = 4e3;
 var esc = /* @__PURE__ */ __name((s2) => String(s2 ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]), "esc");
 var num2 = /* @__PURE__ */ __name((v) => Number(v) || 0, "num");
@@ -20250,7 +20250,7 @@ async function tgCall(env, method, payload = {}, cfgIn = null) {
   return { ok: true, result: data.result };
 }
 __name(tgCall, "tgCall");
-var VISIT_URL_DEFAULT = "https://assetpulse-apps.pages.dev";
+var VISIT_URL_DEFAULT = "https://assetpulse-app.pages.dev";
 var visitCache = "";
 var visitCacheAt = 0;
 async function visitUrl(env) {
@@ -20407,7 +20407,7 @@ async function footer(env, cfg) {
   if (!cfg.footer_on) return "";
   return `
 
-\u{1F310} <a href="${esc(cfg.site)}">assetpulse-apps.pages.dev</a>
+\u{1F310} <a href="${esc(cfg.site)}">assetpulse-app.pages.dev</a>
 <i>${esc(cfg.signature)}</i>`;
 }
 __name(footer, "footer");
@@ -24241,7 +24241,7 @@ function greetingKindFor(date = /* @__PURE__ */ new Date()) {
 }
 __name(greetingKindFor, "greetingKindFor");
 async function buildGreeting(env, kind, date = /* @__PURE__ */ new Date()) {
-  const site3 = (await st4(env, "site_url", "https://assetpulse-apps.pages.dev")).replace(/\/+$/, "");
+  const site3 = (await st4(env, "site_url", "https://assetpulse-app.pages.dev")).replace(/\/+$/, "");
   const who = await st4(env, "site_name", "Assetpulse");
   const investors = num3(await st4(env, "stat_investors", ""));
   const paid = num3(await st4(env, "stat_deposits", ""));
@@ -24329,7 +24329,7 @@ var emailShell = /* @__PURE__ */ __name((appName, title, bodyHtml, site3) => `<!
     <p style="font-size:11px;color:#8b93a1;text-align:center;margin-top:14px">${appName} \u2014 you are receiving this because you have an account with us.</p>
   </div></body></html>`, "emailShell");
 async function emailEveryone(env, greeting, { limit = BATCH, restart = false } = {}) {
-  const site3 = (await st4(env, "site_url", "https://assetpulse-apps.pages.dev")).replace(/\/+$/, "");
+  const site3 = (await st4(env, "site_url", "https://assetpulse-app.pages.dev")).replace(/\/+$/, "");
   const appName = await st4(env, "site_name", "Assetpulse");
   const from = await st4(env, "mail_from", "support@assetpulse.com");
   const fromName = await st4(env, "mail_from_name", appName);
@@ -30319,6 +30319,8 @@ async function api(request, env, url) {
       buttons["connect with a coin reversal agent"] = agentUrl;
       buttons["open agent chat"] = agentUrl;
     }
+    const apkRaw = String(await setting3(env, "app_apk_url", "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk") || "").trim();
+    const apkUrl = /^https?:\/\//i.test(apkRaw) ? apkRaw : "https://assetpulse-app.pages.dev" + (apkRaw.startsWith("/") ? apkRaw : "/" + apkRaw);
     return json3({
       ok: true,
       buttons,
@@ -30332,7 +30334,7 @@ async function api(request, env, url) {
          upload one to /download/assetpulse-latest.apk) and every Install
          button downloads and installs that file directly */
       apk: {
-        url: String(await setting3(env, "app_apk_url", "/download/assetpulse-latest.apk") || "").trim(),
+        url: apkUrl,
         name: String(await setting3(env, "app_apk_name", "Assetpulse.apk") || "Assetpulse.apk").trim(),
         version: String(await setting3(env, "app_apk_version", "") || "").trim()
       },

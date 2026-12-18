@@ -34,7 +34,7 @@
 </head>
 <body data-page="login">
 <div id="ap-splash" aria-hidden="true"><div class="ap-splash-ring"><div class="ap-splash-logo"><img src="/assets/app-icon.png" alt="Assetpulse" /></div></div></div>
-<script>setTimeout(function(){var s=document.getElementById("ap-splash");if(s){s.style.opacity="0";setTimeout(function(){s.remove()},320)}},8000);</script>
+<script>(function(){function h(){var s=document.getElementById("ap-splash");if(s){s.style.opacity="0";setTimeout(function(){s.remove()},200)}}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){setTimeout(h,120)},{once:true});else setTimeout(h,120);setTimeout(h,1500)})();</script>
 
 <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-MLJ4WG4W" height="0" width="0" style="display:none;visibility:hidden" title="Google Tag Manager"></iframe></noscript>
 <div data-header></div>
@@ -80,8 +80,8 @@
 <div data-footer></div>
 <script src="/assets/support-dock.js?v=40" defer></script>
 <script src="/assets/chat.js?v=21" defer></script>
-<script type="module" src="/assets/app.js?v=69"></script>
-<script src="/assets/install.js?v=15" defer></script>
+<script type="module" src="/assets/app.js?v=70"></script>
+<script src="/assets/install.js?v=16" defer></script>
 
 <script>window.$zoho=window.$zoho || {};$zoho.salesiq=$zoho.salesiq||{ready:function(){}}</script><script>(function(){var L=0;function go(){if(L)return;L=1;var s=document.createElement('script');s.id='zsiqscript';s.src='https://salesiq.zohopublic.eu/widget?wc=siqd0f295459884c795139c20dbfa1cb28c31af9b55e5c123cc08234c7ad40d6974';s.async=true;document.body.appendChild(s);}function idle(){if(window.requestIdleCallback)requestIdleCallback(go,{timeout:2500});else setTimeout(go,1500);}if(document.readyState==='complete')idle();else window.addEventListener('load',idle,{once:true});['pointerdown','touchstart','keydown'].forEach(function(e){window.addEventListener(e,go,{once:true,passive:true});});})();</script>
 <script src="/assets/tracker.js?v=4" defer></script>
