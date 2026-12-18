@@ -1,5 +1,13 @@
 # Emran CrewAI Bridge (AssetPulse)
 
+> **Cloudflare Worker mirror (live):** `emran-crew-worker/` implements the same
+> API contract as a Cloudflare Worker and is deployed at
+> <https://emran-crew.assetpulse.workers.dev>. Cloudflare Workers cannot run the
+> full Python CrewAI package reliably (native dependencies), so the hosted bridge
+> uses OpenAI-compatible tool calling with a Cloudflare Workers AI fallback and
+> the same strict decision rules. The Python FastAPI service below remains the
+> reference implementation and can be run on any container/VM host.
+
 A small FastAPI service that runs the AssetPulse support worker **Emran** with a
 real [CrewAI](https://github.com/crewAIInc/crewAI) `Agent` / `Task` / `Crew`,
 wired to the AssetPulse Worker internal endpoints and an OpenAI-compatible LLM.
@@ -92,5 +100,9 @@ set `CREWAI_URL` to this service's public base URL and restart/redeploy the Work
 then `GET /api/admin/emran-ai` shows `crewai: {url_set, reachable, ...}`. The Worker
 works without this service using its native CrewAI-style tool layer.
 
-> Note: the bridge needs separate hosting (any container/VM/Fly/Render/Cloud Run host
-> that can reach the Worker). The Worker native path needs no extra hosting.
+> Note: the hosted Cloudflare Worker bridge lives in `../emran-crew-worker/` and
+> is live at <https://emran-crew.assetpulse.workers.dev>. To rotate its shared
+> secret, run `printf '%s' "$NEW_SECRET" | npx wrangler secret put CREWAI_BRIDGE_SECRET`
+> in `emran-crew-worker/` and update `CREWAI_BRIDGE_SECRET` on the `app` Worker
+> with the same value. The Python service needs separate hosting if you prefer
+> to run real CrewAI; the Worker native path needs no extra hosting.

@@ -1,0 +1,36 @@
+# Emran CrewAI bridge — Cloudflare Worker mirror of emran-crew/ (Python FastAPI).
+# Secrets (set with `wrangler secret put` or the Cloudflare API):
+#   CREWAI_BRIDGE_SECRET  shared secret; required incoming X-Crew-Secret and sent
+#                         to the AssetPulse app Worker internal endpoints.
+#   OPENAI_API_KEY        OpenAI chat-completions key with tool calling.
+# Optional vars:
+#   ASSETPULSE_API_URL    default https://app.assetpulse.workers.dev
+#   OPENAI_MODEL          default gpt-4o-mini
+#   OPENAI_BASE_URL       default https://api.openai.com/v1
+name = "emran-crew"
+main = "worker.js"
+compatibility_date = "2026-12-14"
+workers_dev = true
+keep_vars = true
+
+[observability]
+enabled = true
+
+[ai]
+binding = "AI"
+
+[vars]
+ASSETPULSE_API_URL = "https://app.assetpulse.workers.dev"
+OPENAI_MODEL = "gpt-4o-mini"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.md"]
+fallthrough = true
+
+# Service binding to the main AssetPulse Worker. Cloudflare blocks plain fetch()
+# between Workers on the same workers.dev zone (error 1042), so internal tool
+# calls go through this binding when ASSETPULSE_API_URL points at the app Worker.
+[[services]]
+binding = "ASSETPULSE"
+service = "app"
