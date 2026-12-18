@@ -1,4 +1,4 @@
-var AP_BUILD_VERSION = '2026.12.17-0924';
+var AP_BUILD_VERSION = '2026.12.18-1213';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -15137,6 +15137,21 @@ async function apNormaliseDepositRows(env) {
     }
   }
 }
+function apCanonicalDepositStatus(raw, credited) {
+  const x = String(raw || "").trim().toLowerCase();
+  if (x === "rejected" || x === "declined" || x === "failed") return "REJECTED";
+  if (Number(credited) === 1 || x === "approved" || x === "completed" || x === "credited" || x === "complete") return "APPROVED";
+  if (x === "pending" || x === "processing" || x === "review" || x === "under_review" || x === "needs_reslip" || !x) return "PENDING";
+  return x.toUpperCase();
+}
+async function apAdminDepositSourceSummary(env, table, statuses) {
+  const norm = (list) => (list || []).map((r) => Object.assign({}, r, {
+    status: apCanonicalDepositStatus(r.status, r.credited),
+    display_status: apCanonicalDepositStatus(r.status, r.credited) === "APPROVED" ? "Approved" : apCanonicalDepositStatus(r.status, r.credited) === "REJECTED" ? "Rejected" : "Pending"
+  }));
+  const pending = (statuses || []).filter((r) => r.status === "PENDING").length;
+  return { rows: norm(statuses), pending, total: (statuses || []).length };
+}
 async function apSupersedeManualForSlip(env, userId, amount, slipId, table) {
   try {
     const r = await env.DB.prepare(
@@ -16322,9 +16337,10 @@ async function featureAdminRoutes(ctx) {
         ORDER BY d.id DESC LIMIT 200`
     ).bind(...status ? [status] : []).all();
     const counts = await apAdminPendingDepositCounts(env);
+    const rows = (results || []).map((r) => Object.assign({}, r, { status: apCanonicalDepositStatus(r.status, r.credited_at ? 1 : 0) }));
     return json4({
       ok: true,
-      deposits: results || [],
+      deposits: rows,
       pending_count: counts.total,
       awaiting_review: counts.total,
       generic_pending: counts.generic,
@@ -28385,6 +28401,7 @@ Status: waiting for admin approval`
     const auth = await requireAdmin(request, env);
     if (auth.error) return auth.error;
     await apEnsureManualSchema(env);
+    if (Date.now() - apDepositNormAt > 6e4) { apDepositNormAt = Date.now(); await apNormaliseDepositRows(env).catch(() => {}); }
     const statusQ = String(url.searchParams.get("status") || "").trim().toUpperCase();
     const where = statusQ ? "WHERE UPPER(d.status) = ?" : "";
     const stmt = env.DB.prepare(
@@ -28398,8 +28415,12 @@ Status: waiting for admin approval`
         ORDER BY d.id DESC LIMIT 200`
     );
     const { results } = await (statusQ ? stmt.bind(statusQ) : stmt).all().catch(() => ({ results: [] }));
-    const rows = (results || []).map((r) => Object.assign({}, r, { has_slip: !!(Number(r.has_slip_inline) || Number(r.has_slip_kv)) }));
-    return json4({ ok: true, deposits: rows });
+    const rows = (results || []).map((r) => Object.assign({}, r, {
+      has_slip: !!(Number(r.has_slip_inline) || Number(r.has_slip_kv)),
+      status: apCanonicalDepositStatus(r.status, r.credited)
+    }));
+    const pendingPd = rows.filter((r) => r.status === "PENDING").length;
+    return json4({ ok: true, deposits: rows, pending_count: pendingPd, total: rows.length });
   }
   const pslipAdminMatch = path.match(/^\/api\/admin\/provider-deposits\/(\d+)\/(slip|approve|reject)$/);
   if (pslipAdminMatch && (method === "GET" || method === "POST")) {
@@ -28669,12 +28690,15 @@ Provider: ${esc(providerName)}`
     const auth = await requireAdmin(request, env);
     if (auth.error) return auth.error;
     await apEnsureManualSchema(env);
+    if (Date.now() - apDepositNormAt > 6e4) { apDepositNormAt = Date.now(); await apNormaliseDepositRows(env).catch(() => {}); }
     const { results } = await env.DB.prepare(
       `SELECT m.*, u.full_name AS user_name, u.username, u.email AS user_email
          FROM manual_deposits m LEFT JOIN users u ON u.id = m.user_id
         ORDER BY m.id DESC LIMIT 200`
     ).all().catch(() => ({ results: [] }));
-    return json4({ ok: true, deposits: results || [] });
+    const rows = (results || []).map((r) => Object.assign({}, r, { status: apCanonicalDepositStatus(r.status, r.credited) }));
+    const pendingMd = rows.filter((r) => r.status === "PENDING").length;
+    return json4({ ok: true, deposits: rows, pending_count: pendingMd, total: rows.length });
   }
   const mdMatch = path.match(/^\/api\/admin\/manual-deposits\/(\d+)\/(recheck|approve|reject)$/);
   if (mdMatch && method === "POST") {
@@ -28799,6 +28823,7 @@ Status: waiting for admin approval`
     const auth = await requireAdmin(request, env);
     if (auth.error) return auth.error;
     await apEnsureManualSchema(env);
+    if (Date.now() - apDepositNormAt > 6e4) { apDepositNormAt = Date.now(); await apNormaliseDepositRows(env).catch(() => {}); }
     const { results } = await env.DB.prepare(
       `SELECT d.id, d.user_id, d.network, d.amount, d.declared_amount, d.scan_status, d.scan_confidence,
               d.status, d.reason, d.credited, d.created_at, d.reviewed_by, d.reviewed_at,
@@ -28806,7 +28831,9 @@ Status: waiting for admin approval`
          FROM crypto_slip_deposits d LEFT JOIN users u ON u.id = d.user_id
         ORDER BY d.id DESC LIMIT 200`
     ).all().catch(() => ({ results: [] }));
-    return json4({ ok: true, deposits: results || [] });
+    const rows = (results || []).map((r) => Object.assign({}, r, { status: apCanonicalDepositStatus(r.status, r.credited) }));
+    const pendingCs = rows.filter((r) => r.status === "PENDING").length;
+    return json4({ ok: true, deposits: rows, pending_count: pendingCs, total: rows.length });
   }
   const csAdminMatch = path.match(/^\/api\/admin\/crypto-slip-deposits\/(\d+)\/(slip|rescan|approve|reject)$/);
   if (csAdminMatch && (method === "GET" || method === "POST")) {

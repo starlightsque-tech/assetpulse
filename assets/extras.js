@@ -28,8 +28,17 @@ const badge = (status) => {
     declined: 'badge-warn', rejected: 'badge-warn', useful: 'badge-live', rewarded: 'badge-live', joined: 'badge-on',
     open: 'badge-on', resolved: 'badge-live', new: 'badge-on', frozen: 'badge-warn', disabled: 'badge-warn',
   };
-  const label = String(status || '').replace(/_/g, ' ');
-  return `<span class="${map[status] || 'badge-on'}">${esc(label)}</span>`;
+  const key = String(status || '').trim().toLowerCase();
+  const pretty = key === 'approved' || key === 'completed' ? 'Approved' : key === 'rejected' || key === 'declined' || key === 'failed' ? 'Rejected' : key === 'pending' || key === 'processing' ? 'Pending' : String(status || '').replace(/_/g, ' ');
+  return `<span class="${map[key] || 'badge-on'}">${esc(pretty)}</span>`;
+};
+/* Canonical status for every admin deposit card: approved/rejected are final,
+   anything else is pending. */
+const depStatus = (raw, credited) => {
+  const x = String(raw || '').trim().toLowerCase();
+  if (x === 'rejected' || x === 'declined' || x === 'failed') return 'REJECTED';
+  if (Number(credited) === 1 || x === 'approved' || x === 'completed' || x === 'credited' || x === 'complete') return 'APPROVED';
+  return 'PENDING';
 };
 
 export const readImage = (file, max = 900, quality = 0.78) =>
@@ -1936,21 +1945,22 @@ export const EXTRA_ADMIN_TABS = {
       const mds = (mdRes && mdRes.deposits) || [];
       const wrap = document.createElement('div');
       wrap.className = 'card p-4 mt-3';
-      wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (TRC20 primary / Arbitrum backup)</h2><span class="badge-on">${mds.length}</span></div>
+      const pendingMd = mds.filter((d) => depStatus(d.status, d.credited) === 'PENDING').length;
+      wrap.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Manual USDT Deposits (TRC20 primary / Arbitrum backup)</h2><span class="badge-on">${pendingMd} pending / ${mds.length} total</span></div>
         <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Provider</th><th>Method</th><th>Amount</th><th>TX Hash</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-        ${mds.map((d) => `<tr>
+        ${mds.map((d) => { const ds = depStatus(d.status, d.credited); return `<tr>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')}</div></td>
           <td><b>${esc(d.provider || 'Other')}</b><div class="text-[10px] text-muted">${esc(dateShort(d.created_at))}</div></td>
           <td class="text-[11px]">${esc(d.method || (['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)')))}</td>
           <td class="numeric">${Number(d.amount || 0).toFixed(['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 6 : 2)} ${['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'BTC' : 'USDT'}</td>
           <td><a class="font-mono text-[10.5px]" href="${['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://mempool.space/tx/' + esc(String(d.tx_hash || '')) : (['ARB','ARBITRUM','BSC','EVM','BEP20'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'https://arbiscan.io/tx/' + esc(String(d.tx_hash || '')) : 'https://tronscan.org/#/transaction/' + esc(String(d.tx_hash || '').replace(/^0x/i, '')))}" target="_blank" rel="noopener">${esc(String(d.tx_hash || '').slice(0, 10))}…${esc(String(d.tx_hash || '').slice(-6))} ↗</a>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
-          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : String(d.status) === 'FAILED' || String(d.status) === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
+          <td><span class="${ds === 'APPROVED' ? 'badge-live' : ds === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${ds === 'APPROVED' ? 'APPROVED' : ds === 'REJECTED' ? 'REJECTED' : 'PENDING'}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${esc(String(d.id))}">Verify on Arbiscan</button>
+            ${ds === 'APPROVED' ? '<span class="badge-live">Approved ✓</span>' : ds === 'REJECTED' ? '<span class="badge-warn">Rejected</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-md-recheck="${esc(String(d.id))}">Verify on Arbiscan</button>
             <button type="button" class="btn btn-green btn-sm" data-md-approve="${esc(String(d.id))}">Approve</button>
             <button type="button" class="btn btn-ghost btn-sm text-red-600" data-md-reject="${esc(String(d.id))}">Reject</button>`}
           </div></td>
-        </tr>`).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}
+        </tr>`; }).join('') || '<tr><td colspan="7" class="py-4 text-center text-[12px] text-muted">No manual deposits yet.</td></tr>'}
         </tbody></table></div>`;
       panel.appendChild(wrap);
       wrap.querySelectorAll('[data-md-recheck]').forEach((b) => (b.onclick = async () => {
@@ -1976,20 +1986,21 @@ export const EXTRA_ADMIN_TABS = {
       const slips = (slRes && slRes.deposits) || [];
       const sw = document.createElement('div');
       sw.className = 'card p-4 mt-3';
-      sw.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Crypto Deposit Slips — auto-scanned</h2><span class="badge-on">${slips.length}</span></div>
+      const pendingSlips = slips.filter((d) => depStatus(d.status, d.credited) === 'PENDING').length;
+      sw.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Crypto Deposit Slips — auto-scanned</h2><span class="badge-on">${pendingSlips} pending / ${slips.length} total</span></div>
         <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Network</th><th>Scanned Amount</th><th>Slip</th><th>Status</th><th>Actions</th></tr></thead><tbody>
-        ${slips.map((d) => `<tr>
+        ${slips.map((d) => { const ds = depStatus(d.status, d.credited); return `<tr>
           <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')} · ${esc(dateShort(d.created_at))}</div></td>
           <td class="text-[11px]">${esc(['BTC','BITCOIN'].includes(String(d.network || 'TRC20').toUpperCase()) ? 'Bitcoin (BTC)' : (String(d.network || 'TRC20').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)'))}</td>
           <td class="numeric">${Number(d.amount || 0) > 0 ? Number(d.amount).toFixed(['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 6 : 2) + (['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? ' BTC' : ' USDT') : '—'}<div class="text-[10px] text-muted">${esc(d.scan_status || '')}</div></td>
           <td><button type="button" class="btn btn-ghost btn-sm" data-cs-view="${esc(String(d.id))}">View slip</button></td>
-          <td><span class="${['COMPLETED','APPROVED'].includes(String(d.status)) ? 'badge-live' : String(d.status) === 'REJECTED' || String(d.status) === 'NEEDS_RESLIP' ? 'badge-warn' : 'badge-on'}">${esc(['COMPLETED','APPROVED'].includes(String(d.status)) ? 'APPROVED' : d.status)}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
+          <td><span class="${ds === 'APPROVED' ? 'badge-live' : ds === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${ds === 'APPROVED' ? 'APPROVED' : ds === 'REJECTED' ? 'REJECTED' : 'PENDING'}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
           <td><div class="flex flex-wrap gap-1">
-            ${['COMPLETED','APPROVED'].includes(String(d.status)) ? '<span class="badge-live">Approved ✓</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-cs-rescan="${esc(String(d.id))}">Rescan</button>
+            ${ds === 'APPROVED' ? '<span class="badge-live">Approved ✓</span>' : ds === 'REJECTED' ? '<span class="badge-warn">Rejected</span>' : `<button type="button" class="btn btn-ghost btn-sm" data-cs-rescan="${esc(String(d.id))}">Rescan</button>
             <button type="button" class="btn btn-green btn-sm" data-cs-approve="${esc(String(d.id))}">Approve &amp; credit</button>
             <button type="button" class="btn btn-ghost btn-sm text-red-600" data-cs-reject="${esc(String(d.id))}">Reject</button>`}
           </div></td>
-        </tr>`).join('') || '<tr><td colspan="6" class="py-4 text-center text-[12px] text-muted">No crypto deposit slips yet.</td></tr>'}
+        </tr>`; }).join('') || '<tr><td colspan="6" class="py-4 text-center text-[12px] text-muted">No crypto deposit slips yet.</td></tr>'}
         </tbody></table></div>`;
       panel.appendChild(sw);
       sw.querySelectorAll('[data-cs-view]').forEach((b) => (b.onclick = async () => {
@@ -2027,7 +2038,7 @@ export const EXTRA_ADMIN_TABS = {
     try {
       const pdRes = await api('/api/admin/provider-deposits');
       const pds = (pdRes && pdRes.deposits) || [];
-      const pendingPd = pds.filter((d) => !['APPROVED', 'COMPLETED', 'REJECTED'].includes(String(d.status || '').toUpperCase()));
+      const pendingPd = pds.filter((d) => depStatus(d.status, d.credited) === 'PENDING');
       const pw = document.createElement('div');
       pw.className = 'card p-4 mt-3';
       pw.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Provider deposits — payment slip review</h2><span class="badge-on">${pendingPd.length} pending / ${pds.length} total</span></div>
@@ -2036,8 +2047,9 @@ export const EXTRA_ADMIN_TABS = {
         ${pds.map((d) => {
           const asset = String(d.asset || (['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'BTC' : 'USDT')).toUpperCase() === 'BTC' ? 'BTC' : 'USDT';
           const netLabel = ['BTC','BITCOIN'].includes(String(d.network || '').toUpperCase()) ? 'Bitcoin (BTC)' : (String(d.network || '').toUpperCase() === 'ARB' ? 'USDT Arbitrum One (ARB)' : 'USDT TRC20 (Tron)');
-          const done = ['APPROVED', 'COMPLETED'].includes(String(d.status || '').toUpperCase());
-          const rejected = String(d.status || '').toUpperCase() === 'REJECTED';
+          const pds2 = depStatus(d.status, d.credited);
+          const done = pds2 === 'APPROVED';
+          const rejected = pds2 === 'REJECTED';
           return `<tr>
             <td><b>${esc(d.user_name || d.user_email || ('#' + d.user_id))}</b><div class="text-[10px] text-muted">${esc(d.user_email || '')} · #${esc(String(d.id))}</div></td>
             <td><b>${esc(d.provider || 'Other')}</b></td>
@@ -2045,7 +2057,7 @@ export const EXTRA_ADMIN_TABS = {
             <td class="numeric">${Number(d.amount || 0).toFixed(asset === 'BTC' ? 6 : 2)} ${esc(asset)}${d.fiat_amount ? `<div class="text-[10px] text-muted">${esc(String(d.fiat_amount))} ${esc(String(d.fiat_currency || ''))}</div>` : ''}</td>
             <td>${d.has_slip ? `<button type="button" class="btn btn-ghost btn-sm" data-pd-slip="${esc(String(d.id))}">${String(d.slip_type || '').includes('pdf') ? '📄 View PDF' : 'View slip'}</button><div class="mt-1" data-pd-thumb="${esc(String(d.id))}"></div>` : '<span class="text-[10px] text-muted">no slip</span>'}</td>
             <td class="text-[11px]">${esc(dateShort(d.created_at))}</td>
-            <td><span class="${done ? 'badge-live' : rejected ? 'badge-warn' : 'badge-on'}">${esc(done ? 'APPROVED' : (rejected ? 'REJECTED' : (d.status || 'PENDING')))}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}${d.reviewed_by ? `<div class="text-[10px] text-muted">by ${esc(d.reviewed_by)}</div>` : ''}</td>
+            <td><span class="${done ? 'badge-live' : rejected ? 'badge-warn' : 'badge-on'}">${esc(done ? 'APPROVED' : (rejected ? 'REJECTED' : 'PENDING'))}</span>${Number(d.credited) ? '<div class="text-[10px] text-muted">credited</div>' : ''}${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}${d.reviewed_by ? `<div class="text-[10px] text-muted">by ${esc(d.reviewed_by)}</div>` : ''}</td>
             <td><div class="flex flex-wrap gap-1">
               ${done ? '<span class="badge-live">Approved ✓</span>' : (rejected ? '<span class="text-[10px] text-muted">Rejected</span>' : `<button type="button" class="btn btn-green btn-sm" data-pd-approve="${esc(String(d.id))}" data-pd-amount="${esc(String(d.amount || 0))}" data-pd-asset="${esc(asset)}">Approve &amp; credit</button>
               <button type="button" class="btn btn-ghost btn-sm text-red-600" data-pd-reject="${esc(String(d.id))}">Reject</button>`)}
