@@ -25509,10 +25509,10 @@ __name(translateSql, "translateSql");
 var NUMERIC_TYPES = /* @__PURE__ */ new Set([20, 21, 23, 1700, 700, 701]);
 function makeDirectSql(connectionString) {
   return src_default(connectionString, {
-    max: 1,
+    max: 4,
     prepare: false,
     idle_timeout: 5,
-    connect_timeout: 8,
+    connect_timeout: 10,
     keep_alive: 30,
     fetch_types: false,
     onnotice: () => {
@@ -25534,7 +25534,7 @@ var PgDb = class {
     try {
       const q = this.sql.unsafe(sql, params || []);
       const timeout = new Promise((_r, reject) => {
-        timer = setTimeout(() => reject(new Error("pg_timeout")), 8e3);
+        timer = setTimeout(() => reject(new Error("pg_timeout")), 25e3);
       });
       res = await Promise.race([q, timeout]);
     } catch (e) {

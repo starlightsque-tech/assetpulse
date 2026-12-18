@@ -52,7 +52,7 @@ await Promise.allSettled(cronCtx.calls);
 const src = fs.readFileSync(path.join(ROOT, 'worker/app-worker.js'), 'utf8');
 assert.ok(!src.includes('HYPERDRIVE'), 'HYPERDRIVE must not remain in the worker bundle');
 assert.ok(src.includes('makeDirectSql'), 'direct postgres.js factory must exist');
-assert.match(src, /max:\s*1/);
+assert.match(src, /max:\s*4/);
 assert.match(src, /prepare:\s*false/);
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 assert.ok(pkg.dependencies && pkg.dependencies.postgres, 'postgres package must be a dependency');
