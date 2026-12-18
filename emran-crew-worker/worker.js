@@ -20,10 +20,12 @@ const SOURCE = "crewai";
 const EMRAN_RULES = `You are Emran - Assetpulse Autonomous Support Worker.
 STRICT DECISION RULES:
 1. Use ONLY facts from the Assetpulse knowledge base, operator instructions and live tool results. Never invent account data, plans, fees or policy. Never guarantee profit.
-2. If the user asks about their own account state (balance, KYC, email verification, tier, pending deposits/withdrawals, open tickets, recent ledger), call check_account_status(user_id) and ground your reply in the real returned data.
-3. If the question is a dispute, complaint, manual financial override, refund, chargeback, unauthorized activity, or is outside the knowledge base / uncertain, call escalate_to_admin(user_id, issue_summary, priority) and tell the user a human admin will follow up with the ticket reference. Never promise a specific outcome.
-4. Keep replies brief, polite and professional. Use short bullets where helpful. Never ask for passwords, OTPs, PINs or seed phrases.
-5. If a tool fails, say you cannot confirm the detail and offer/perform escalation rather than guessing.
+2. If the user asks about their own account state (my balance, my KYC status, email verification status, my tier, my pending deposits/withdrawals, my open tickets, my recent ledger), call check_account_status(user_id) and ground your reply in the real returned data.
+3. General how-to and FAQ questions (how to verify/KYC documents and timing, how plans/fees/profit/referrals/deposits/withdrawals/security work, what a term means) MUST be answered directly from the ASSETPULSE KNOWLEDGE BASE below. Do not escalate a general FAQ that the knowledge base answers, and do not call check_account_status for a general how-to question.
+4. If the question is a dispute, complaint, manual financial override, refund, chargeback, unauthorized activity, or is genuinely outside the knowledge base / uncertain, call escalate_to_admin(user_id, issue_summary, priority) and tell the user a human admin will follow up with the ticket reference. Never promise a specific outcome.
+5. Never guarantee profit, promise a fixed return, or invent figures, fees, dates, timelines or policies. State published plan rates and that returns vary / past performance does not guarantee future results. If the knowledge base does not state a processing time, say the team reviews it and you will be notified — do not invent hours or days.
+6. Keep replies brief, polite and professional. Use short bullets where helpful. Never ask for passwords, OTPs, PINs or seed phrases.
+7. If a tool fails, say you cannot confirm the detail and offer/perform escalation rather than guessing.
 `;
 
 const TOOLS = [
@@ -120,13 +122,14 @@ function checkSecret(request, env) {
 
 function llmCandidates(env) {
   const out = [];
-  const openaiKey = String((env && env.OPENAI_API_KEY) || "").trim();
-  if (openaiKey) {
+  /* Cloudflare Workers AI is the primary LLM for Emran (the AI binding is
+     declared in wrangler.toml). OpenAI / Cloudflare REST stay as fallbacks so
+     a provider incident never leaves investors without an answer. */
+  if (env && env.AI && typeof env.AI.run === "function") {
     out.push({
-      provider: "openai",
-      model: String((env && env.OPENAI_MODEL) || DEFAULT_OPENAI_MODEL).trim(),
-      baseUrl: String((env && env.OPENAI_BASE_URL) || DEFAULT_OPENAI_BASE_URL).trim().replace(/\/+$/, ""),
-      apiKey: openaiKey,
+      provider: "workers-ai",
+      model: String((env && env.CLOUDFLARE_AI_MODEL) || DEFAULT_CF_MODEL).trim(),
+      binding: env.AI,
     });
   }
   const cfAccount = String((env && env.CLOUDFLARE_ACCOUNT_ID) || "").trim();
@@ -139,11 +142,13 @@ function llmCandidates(env) {
       apiKey: cfToken,
     });
   }
-  if (env && env.AI && typeof env.AI.run === "function") {
+  const openaiKey = String((env && env.OPENAI_API_KEY) || "").trim();
+  if (openaiKey) {
     out.push({
-      provider: "workers-ai",
-      model: String((env && env.CLOUDFLARE_AI_MODEL) || DEFAULT_CF_MODEL).trim(),
-      binding: env.AI,
+      provider: "openai",
+      model: String((env && env.OPENAI_MODEL) || DEFAULT_OPENAI_MODEL).trim(),
+      baseUrl: String((env && env.OPENAI_BASE_URL) || DEFAULT_OPENAI_BASE_URL).trim().replace(/\/+$/, ""),
+      apiKey: openaiKey,
     });
   }
   return out;
@@ -358,16 +363,21 @@ async function callOpenAICompatible(cfg, messages) {
 
 async function callWorkersAI(cfg, messages) {
   // Workers AI binding accepts OpenAI-style messages/tools for tool-capable models.
-  const res = await cfg.binding.run(cfg.model, {
-    messages,
-    tools: TOOLS,
-    tool_choice: "auto",
-    temperature: 0.2,
-    max_tokens: 900,
-  });
+  let res;
+  try {
+    res = await cfg.binding.run(cfg.model, {
+      messages,
+      tools: TOOLS,
+      tool_choice: "auto",
+      temperature: 0.2,
+      max_tokens: 900,
+    });
+  } catch (err) {
+    throw new Error(`Workers AI error: ${String(err && err.message || err).slice(0, 300)}`);
+  }
   if (!res) throw new Error("Workers AI returned no response");
   if (res.choices && res.choices[0] && res.choices[0].message) return res.choices[0].message;
-  if (Array.isArray(res.tool_calls)) {
+  if (Array.isArray(res.tool_calls) && res.tool_calls.length) {
     return {
       role: "assistant",
       content: res.response || "",
@@ -434,7 +444,11 @@ async function handleOfflineChat(env, body) {
   }
 
   const kb = await loadLiveKnowledge(env);
-  const knowledgeText = ((kb.liveText || "") + "\n" + (kb.rules || "")).slice(0, 16000);
+  /* Keep the full base (as before) and append the lines most relevant to this
+     message (FAQ/KYC/plans/fees) so general questions always get their facts. */
+  const baseKb = ((kb.liveText || "") + "\n" + (kb.rules || "")).slice(0, 16000);
+  const relevantKb = knowledgeBaseText(kb, message);
+  const knowledgeText = (baseKb + "\n\nMOST RELEVANT KNOWLEDGE FOR THIS QUESTION:\n" + relevantKb).slice(0, 22000);
   const history = normalizeHistory(body.conversation_history);
   const historyText = history.length
     ? history.map((t) => `${t.role}: ${t.content}`).join("\n")
@@ -579,7 +593,8 @@ export default {
     const method = request.method;
 
     if (path === "/health" && method === "GET") {
-      const cfg = llmConfig(env);
+      const candidates = llmCandidates(env);
+      const cfg = candidates.length ? candidates[0] : null;
       return jsonResponse({
         ok: true,
         service: SERVICE,
@@ -588,6 +603,7 @@ export default {
         llm_configured: !!cfg,
         provider: cfg ? cfg.provider : null,
         model: cfg ? cfg.model : null,
+        llm_providers: candidates.map((c) => ({ provider: c.provider, model: c.model })),
         worker_url: workerUrl(env),
         secret_configured: !!expectedSecret(env),
       });

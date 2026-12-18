@@ -9,7 +9,7 @@ import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
-import { renderTrainEmran } from './train-emran.js?v=5';
+import { renderTrainEmran } from './train-emran.js?v=6';
 import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=20';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
@@ -2517,8 +2517,10 @@ VIEWS.admin = async () => {
   view(`<div class="mx-auto max-w-[1050px] space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div><h1 class="display text-[18px] font-bold">Admin console</h1><p class="text-[11px] text-muted">Signed in as ${esc(d.user.email)} · role verified server-side · support build v4</p></div>
-      <div class="flex items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
         <a class="btn btn-green btn-sm" href="/admin/tracker">Live visitor tracker</a>
+        <a class="btn btn-ghost btn-sm" href="/admin/emran-brain">Brain Box</a>
+        <a class="btn btn-ghost btn-sm" href="/admin/train-emran">Worker training</a>
         <a class="btn btn-ghost btn-sm" href="/admin?tab=providers">Payment providers</a>
         <a class="btn btn-ghost btn-sm" href="/admin/pix">PIX deposits</a>
         <a class="btn btn-ghost btn-sm" href="/dashboard">Investor view</a>
@@ -2537,9 +2539,10 @@ VIEWS.admin = async () => {
   const readTab = () => {
     try {
       const q = new URLSearchParams(location.search).get('tab');
-      const clean = /\/admin\/emran-brain\/?$/.test(location.pathname) ? 'brain' : '';
-      if (q && tabs.some(([id]) => id === q)) return q;
+      const clean = /\/admin\/emran-brain\/?$/.test(location.pathname) ? 'brain'
+        : /\/admin\/train-emran\/?$/.test(location.pathname) ? 'worker' : '';
       if (clean) return clean;
+      if (q && tabs.some(([id]) => id === q)) return q;
       return sessionStorage.getItem(TAB_KEY) || 'overview';
     } catch (_) { return 'overview'; }
   };

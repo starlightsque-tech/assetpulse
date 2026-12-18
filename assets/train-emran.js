@@ -146,6 +146,10 @@ export async function renderTrainEmran(panel) {
     aiTest: null,
     aiPreset: 'groq',
     aiError: '',
+    /* CrewAI bridge health + the LLM it is actually using */
+    crewai: null,
+    crewaiBusy: false,
+    crewaiTest: null,
   };
 
   const stat = (label, value, tone) => `<div class="rounded-xl border border-line bg-white p-3">
@@ -185,7 +189,9 @@ export async function renderTrainEmran(panel) {
         providers: ai.providers || [],
         primary_provider: ai.primary_provider || 'groq',
         fault_provider: ai.fault_provider || 'none',
+        crewai: ai.crewai || null,
       };
+      state.crewai = ai.crewai || null;
       state.aiPreset = presetFor(state.ai.base_url);
     } else {
       state.ai = null;
@@ -283,6 +289,27 @@ export async function renderTrainEmran(panel) {
       toast(state.aiError, 'err');
     } finally {
       state.aiBusy = false;
+    }
+    paint();
+  }
+
+  async function testCrewAI() {
+    if (state.crewaiBusy) return;
+    state.crewaiBusy = true;
+    state.crewaiTest = { state: 'running' };
+    paint();
+    try {
+      const r = await api('/api/admin/emran-ai/crewai/test', { method: 'POST', body: JSON.stringify({}) });
+      state.crewai = r.crewai || state.crewai;
+      state.crewaiTest = r.ok
+        ? { state: 'ok', message: r.message || 'CrewAI bridge is reachable.' }
+        : { state: 'err', message: r.message || 'CrewAI bridge did not answer.' };
+      toast(state.crewaiTest.message, r.ok ? 'ok' : 'err');
+    } catch (err) {
+      state.crewaiTest = { state: 'err', message: errText(err) };
+      toast(`CrewAI test failed: ${errText(err)}`, 'err');
+    } finally {
+      state.crewaiBusy = false;
     }
     paint();
   }
@@ -512,7 +539,37 @@ export async function renderTrainEmran(panel) {
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="min-w-0">
             <h3 class="display text-[13px] font-bold">Emran AI engine</h3>
-            <p class="mt-1 text-[10.5px] leading-relaxed text-muted">The language model that answers investors' general questions. It is tried first, then Emran's own rules and FAQs answer anything it cannot. Money flows (deposit/withdrawal review, reversal, guided steps) never use it. Any OpenAI-compatible <code>/chat/completions</code> provider works.</p>
+            <p class="mt-1 text-[10.5px] leading-relaxed text-muted">CrewAI is Emran's primary answer engine and runs on Cloudflare Workers AI. The settings below are the native fallback engine used only if the bridge is unreachable. Money flows (deposit/withdrawal review, reversal, guided steps) never use either model.</p>
+          </div>
+          <span class="te-pill ${state.crewai && state.crewai.reachable ? 'ok' : 'off'}">${state.crewai && state.crewai.reachable ? 'CrewAI online' : 'CrewAI offline'}</span>
+        </div>
+        ${(() => {
+          const c = state.crewai;
+          const providerLabel = c && c.provider === 'workers-ai' ? 'Cloudflare Workers AI' : (c && c.provider ? String(c.provider) : 'not reported');
+          const reach = c && c.reachable === true;
+          return `<div class="mt-3 rounded-xl border border-line bg-page/40 p-3" id="te-crewai">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[11.5px] font-bold">CrewAI bridge · Emran support worker</div>
+                <p class="mt-0.5 text-[10.5px] leading-relaxed text-muted">${c && c.url_set ? `Connected to <b>${esc(c.url_hint || 'bridge')}</b> · LLM: <b>${esc(providerLabel)}</b>${c.model ? ` · <code>${esc(c.model)}</code>` : ''}` : 'The bridge URL is not configured on the app Worker yet.'}</p>
+              </div>
+              <span class="te-pill ${reach ? 'ok' : 'off'}">${reach ? 'reachable' : (c && c.reachable === false ? 'unreachable' : 'not checked')}</span>
+            </div>
+            <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-muted">
+              <span>secret: <b>${c && c.secret_set ? 'set' : 'missing'}</b></span>
+              ${c && c.service ? `<span>service: <b>${esc(c.service)}</b></span>` : ''}
+              ${c && c.checked_at ? `<span>checked: ${esc(String(c.checked_at).replace('T', ' ').slice(0, 19))} UTC</span>` : ''}
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <button class="btn btn-ghost btn-sm" data-crewai-test ${state.crewaiBusy ? 'disabled' : ''}>${state.crewaiBusy ? 'Testing…' : 'Test CrewAI bridge'}</button>
+              ${state.crewaiTest ? `<span class="text-[10.5px] ${state.crewaiTest.state === 'ok' ? 'text-green' : state.crewaiTest.state === 'err' ? 'text-[#b42318]' : 'text-muted'}">${esc(state.crewaiTest.message || '')}</span>` : ''}
+            </div>
+          </div>`;
+        })()}
+        <div class="mt-4 flex flex-wrap items-start justify-between gap-2">
+          <div class="min-w-0">
+            <h4 class="display text-[12px] font-bold">Native fallback engine</h4>
+            <p class="mt-0.5 text-[10px] leading-relaxed text-muted">Used only when the CrewAI bridge is unavailable. Any OpenAI-compatible <code>/chat/completions</code> provider works.</p>
           </div>
           <span class="te-pill ${state.ai && state.ai.key_set ? 'ok' : 'off'}">${state.ai && state.ai.key_set ? 'key set' : 'no key — rules only'}</span>
         </div>
@@ -800,6 +857,8 @@ export async function renderTrainEmran(panel) {
       };
     };
     mapBaseToPreset();
+    const crewaiTest = panel.querySelector('[data-crewai-test]');
+    if (crewaiTest) crewaiTest.onclick = testCrewAI;
     const aiSave = panel.querySelector('[data-ai-save]');
     if (aiSave) aiSave.onclick = saveAI;
     const aiTest = panel.querySelector('[data-ai-test]');

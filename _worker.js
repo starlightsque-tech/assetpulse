@@ -1066,6 +1066,9 @@ export default {
        forwarded explicitly and never cached, so the Worker-training tab works
        on the Pages origin exactly as it does on the Worker origin. */
     if (url.pathname === '/api/admin/emran-ai' || url.pathname === '/api/admin/emran-ai/test'
+      || url.pathname === '/api/admin/emran-ai/crewai/test'
+      || url.pathname === '/api/admin/emran-ai/health/reset'
+      || url.pathname === '/api/admin/emran-ai/fault'
       || url.pathname === '/api/admin/emran-instructions'
       || url.pathname === '/api/admin/emran-instructions/save') {
       const res = await proxy(request, url, env);

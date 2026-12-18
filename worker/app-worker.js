@@ -1,4 +1,4 @@
-var AP_BUILD_VERSION = '2026.12.18-1344';
+var AP_BUILD_VERSION = '2026.12.18-1411';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -3702,6 +3702,10 @@ async function ensureEmran(env) {
        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
      )`
   ).run();
+  /* Older Postgres deployments created this table without the primary key, so
+     ON CONFLICT(thread_id) failed with 42P10. Add the unique index when possible
+     and keep the write path itself independent of it (see setEmranState). */
+  await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS ux_chat_states_thread ON chat_states (thread_id)`).run().catch(() => {});
   stateReady = true;
 }
 async function getEmranState(env, threadId) {
@@ -3724,12 +3728,15 @@ async function getEmranState(env, threadId) {
 async function setEmranState(env, threadId, state, data = {}, dueAt = null) {
   await ensureEmran(env);
   const due = dueAt || null;
+  const payload = [String(state), JSON.stringify(data || {}), due];
+  const upd = await env.DB.prepare(
+    `UPDATE chat_states SET state = ?, data = ?, due_at = ?, updated_at = datetime('now') WHERE thread_id = ?`
+  ).bind(...payload, threadId).run().catch(() => null);
+  const changed = Number(upd && upd.meta && upd.meta.changes) || 0;
+  if (changed > 0) return;
   await env.DB.prepare(
-    `INSERT INTO chat_states (thread_id, state, data, due_at, updated_at)
-     VALUES (?, ?, ?, ?, datetime('now'))
-     ON CONFLICT(thread_id) DO UPDATE SET state = excluded.state, data = excluded.data,
-       due_at = excluded.due_at, updated_at = datetime('now')`
-  ).bind(threadId, String(state), JSON.stringify(data || {}), due).run();
+    `INSERT INTO chat_states (thread_id, state, data, due_at, updated_at) VALUES (?, ?, ?, ?, datetime('now'))`
+  ).bind(threadId, ...payload).run();
 }
 async function clearEmranState(env, threadId, state = null) {
   try {
@@ -22276,6 +22283,7 @@ async function ensureBrain(env) {
        summary TEXT,
        turns INTEGER NOT NULL DEFAULT 0,
        updated_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS ux_chat_memory_user ON chat_memory (user_id)`,
     `CREATE TABLE IF NOT EXISTS failed_answers (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER,
@@ -22652,24 +22660,18 @@ async function rememberTurn(env, { user: user2, thread, text, reply, reading }) 
     const issue = intent && ["deposit_missing", "withdraw_delay", "balance_wrong", "login", "verify"].includes(intent.key) ? `${intent.topic} issue` : prev && prev.last_issue || "";
     const line = `User: ${name || "investor"} \xB7 Intent: ${intent.key} \xB7 Wrote: ${String(text || "").slice(0, 90)} \xB7 Reply: ${String(reply || "").slice(0, 120)}`;
     const summary = [prev && prev.summary ? prev.summary : "", line].filter(Boolean).join("\n").split("\n").slice(-8).join("\n");
+    const values = [name, user2.email || "", reading ? reading.language : "en", reading ? reading.emotion : "neutral", intent.key, issue, summary];
+    const upd = await env.DB.prepare(
+      `UPDATE chat_memory SET name = ?, email = ?, language = ?, last_emotion = ?, last_intent = ?,
+         last_issue = COALESCE(NULLIF(?, ''), last_issue), summary = ?, turns = turns + 1, updated_at = datetime('now')
+       WHERE user_id = ?`
+    ).bind(...values, user2.id).run().catch(() => null);
+    const changed = Number(upd && upd.meta && upd.meta.changes) || 0;
+    if (changed > 0) return;
     await env.DB.prepare(
       `INSERT INTO chat_memory (user_id, name, email, language, last_emotion, last_intent, last_issue, summary, turns, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
-       ON CONFLICT(user_id) DO UPDATE SET
-         name = excluded.name, email = excluded.email, language = excluded.language,
-         last_emotion = excluded.last_emotion, last_intent = excluded.last_intent,
-         last_issue = COALESCE(NULLIF(excluded.last_issue,''), chat_memory.last_issue),
-         summary = excluded.summary, turns = chat_memory.turns + 1, updated_at = datetime('now')`
-    ).bind(
-      user2.id,
-      name,
-      user2.email || "",
-      reading ? reading.language : "en",
-      reading ? reading.emotion : "neutral",
-      intent.key,
-      issue,
-      summary
-    ).run();
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))`
+    ).bind(user2.id, ...values).run();
   } catch (_) {
   }
 }
@@ -26077,15 +26079,20 @@ async function ensureChatTyping(env) {
        admin_at TEXT
      )`
   ).run();
+  await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS ux_chat_typing_thread ON chat_typing (thread_id)`).run().catch(() => {});
 }
 __name(ensureChatTyping, "ensureChatTyping");
 async function setChatTyping(env, threadId, who, typing) {
   await ensureChatTyping(env);
   const col = who === "admin" ? "admin_at" : "user_at";
   const value = typing ? "datetime('now')" : "NULL";
+  const upd = await env.DB.prepare(
+    `UPDATE chat_typing SET ${col} = ${value} WHERE thread_id = ?`
+  ).bind(threadId).run().catch(() => null);
+  const changed = Number(upd && upd.meta && upd.meta.changes) || 0;
+  if (changed > 0) return;
   await env.DB.prepare(
-    `INSERT INTO chat_typing (thread_id, ${col}) VALUES (?, ${value})
-     ON CONFLICT(thread_id) DO UPDATE SET ${col} = ${value}`
+    `INSERT INTO chat_typing (thread_id, ${col}) VALUES (?, ${value})`
   ).bind(threadId).run();
 }
 __name(setChatTyping, "setChatTyping");
@@ -29371,6 +29378,20 @@ function crewBridgeConfig(env) {
   return { url: /^https?:\/\//i.test(url) ? url.slice(0, 300) : "", secret };
 }
 __name(crewBridgeConfig, "crewBridgeConfig");
+async function crewBridgeFetch(env, url, init) {
+  /* Cloudflare blocks plain fetch() between Workers on the same workers.dev
+     zone (error 1042). The CREWAI service binding reaches the bridge when it
+     is bound; plain fetch stays as the fallback for other deployments. */
+  if (env && env.CREWAI && typeof env.CREWAI.fetch === "function") {
+    try {
+      return await env.CREWAI.fetch(url, init);
+    } catch (err) {
+      console.warn("crewai service binding failed, trying fetch", String(err && err.message || err).slice(0, 120));
+    }
+  }
+  return fetch(url, init);
+}
+__name(crewBridgeFetch, "crewBridgeFetch");
 async function crewBridgeStatus(env, force = false) {
   const cfg = crewBridgeConfig(env);
   if (!cfg.url) return { url_set: false, url_hint: "", secret_set: !!cfg.secret, reachable: null, status: 0, checked_at: null };
@@ -29386,13 +29407,21 @@ async function crewBridgeStatus(env, force = false) {
   let reachable = false;
   let status = 0;
   let service = "";
+  let provider = "";
+  let model = "";
+  let runtime = "";
+  let llmConfigured = null;
   try {
-    const r = await fetch(`${cfg.url}/health`, { signal: ctrl.signal });
+    const r = await crewBridgeFetch(env, `${cfg.url}/health`, { signal: ctrl.signal });
     status = r.status;
     reachable = !!r.ok;
     if (r.ok) {
       const j = await r.json().catch(() => null);
       service = j && j.service ? String(j.service).slice(0, 60) : "";
+      provider = j && j.provider ? String(j.provider).slice(0, 40) : "";
+      model = j && j.model ? String(j.model).slice(0, 120) : "";
+      runtime = j && j.runtime ? String(j.runtime).slice(0, 40) : "";
+      llmConfigured = j && typeof j.llm_configured === "boolean" ? j.llm_configured : null;
     }
   } catch (_) {
   } finally {
@@ -29410,6 +29439,10 @@ async function crewBridgeStatus(env, force = false) {
     reachable,
     status,
     service,
+    provider,
+    model,
+    runtime,
+    llm_configured: llmConfigured,
     checked_at: (/* @__PURE__ */ new Date()).toISOString()
   };
   CREW_BRIDGE_HEALTH = { at: now, url: cfg.url, data };
@@ -29431,7 +29464,7 @@ async function crewBridgeCall(env, { user: user2, thread, text, history }) {
   const cfg = crewBridgeConfig(env);
   if (!cfg.url) return null;
   const ctrl = new AbortController();
-  const timeout = Math.max(1000, Math.min(12e3, Number(env && env.CREWAI_TIMEOUT_MS) || 5e3));
+  const timeout = Math.max(1000, Math.min(35e3, Number(env && env.CREWAI_TIMEOUT_MS) || 5e3));
   const timer2 = setTimeout(() => {
     try {
       ctrl.abort();
@@ -29446,14 +29479,14 @@ async function crewBridgeCall(env, { user: user2, thread, text, history }) {
       user_message: String(text || "").slice(0, 4e3),
       conversation_history: Array.isArray(history) ? history.slice(-12) : []
     };
-    const res = await fetch(`${cfg.url}/handle_offline_chat`, {
+    const res = await crewBridgeFetch(env, `${cfg.url}/handle_offline_chat`, {
       method: "POST",
       signal: ctrl.signal,
       headers,
       body: JSON.stringify(payload)
     });
     if (!res.ok) {
-      console.warn("crewai bridge returned", res.status);
+      console.warn("crewai bridge returned", res.status, String(await res.text().catch(() => "")).slice(0, 160));
       return null;
     }
     const data = await res.json().catch(() => null);
@@ -29465,7 +29498,9 @@ async function crewBridgeCall(env, { user: user2, thread, text, history }) {
         tools_used: tools,
         escalated: !!data.escalated,
         ticket_id: data.ticket_id || null,
-        source: data.source || "python-bridge"
+        source: data.source || "python-bridge",
+        provider: data.provider || null,
+        model: data.model || null
       }
     };
     if (data.escalated) meta.livechat = true;
@@ -32190,7 +32225,7 @@ I am here for the rest of it as well \u2014 just reply here.`
         const wd = await lastWithdrawalFor(env, user2.id);
         reply = { ...await withdrawalFactsReply(user2, wd), kind: "auto" };
       }
-      if (!reply && (crewEscalationIntent(msg2) || /\b(kyc|verif(y|ication)|email verified|pending (deposit|withdrawal|item|items|ticket|tickets)|open tickets|my tier|account status|account state)\b/i.test(msg2))) {
+      if (!reply && (crewEscalationIntent(msg2) || /\b(my (account|balance|balances|kyc|tier|verification|deposit|deposits|withdrawal|withdrawals|tickets?)|account (status|balance|state)|kyc status|verification status|email verified|pending (deposit|deposits|withdrawal|withdrawals|item|items|ticket|tickets)|open tickets|how much (do i|have i|is in))\b/i.test(msg2))) {
         const nativeBroad = await crewNativeTurn(env, { text: msg2, user: user2, thread, agentsOnline }).catch(() => null);
         if (nativeBroad) reply = nativeBroad;
       }

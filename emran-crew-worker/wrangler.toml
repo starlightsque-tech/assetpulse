@@ -22,6 +22,7 @@ binding = "AI"
 [vars]
 ASSETPULSE_API_URL = "https://app.assetpulse.workers.dev"
 OPENAI_MODEL = "gpt-4o-mini"
+CLOUDFLARE_AI_MODEL = "@cf/openai/gpt-oss-20b"
 
 [[rules]]
 type = "Text"
