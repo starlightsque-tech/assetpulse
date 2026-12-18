@@ -99,8 +99,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
    kept for them. */
 const IDENTITY_PATH = /^\/api\/(me|session|limits|upgrade|notifications)(\/|$)/;
 
+const INFLIGHT = new Map();
 export async function apFetch(path, opts = {}) {
   const method = String(opts.method || 'GET').toUpperCase();
+  /* Collapse concurrent identical GETs (chrome, view and admin console each
+     ask for /api/me on load) into one network request. */
+  if (method === 'GET' && /^\/api\/(me|public-config|content|admin\/overview)(\?|$)/.test(path) && !opts._noDedupe) {
+    const key = method + ' ' + path;
+    if (INFLIGHT.has(key)) return INFLIGHT.get(key);
+    const p = apFetch(path, { ...opts, _noDedupe: true }).finally(() => { INFLIGHT.delete(key); });
+    INFLIGHT.set(key, p);
+    return p;
+  }
   const isRead = method === 'GET' || method === 'HEAD';
   const identity = isRead && IDENTITY_PATH.test(path);
   const cacheable = !opts.fresh && !identity && isRead && WRITE_PATHS_OK.test(path) && !path.startsWith('/api/admin/');

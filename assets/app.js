@@ -1,7 +1,7 @@
 /* Assetpulse — shared runtime: i18n, chrome, helpers, marketing + auth views */
 
 import './video-controls.js?v=41';
-import { apFetch } from './resilience.js?v=3';
+import { apFetch } from './resilience.js?v=4';
 import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill } from './tier.js?v=1';
 

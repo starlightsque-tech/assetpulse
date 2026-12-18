@@ -3367,47 +3367,50 @@ async function ensureInvestmentStart(env) {
 __name(ensureInvestmentStart, "ensureInvestmentStart");
 async function engineState(env, userId, opts = {}) {
   await ensureEngine(env);
-  const slots = await slotsState(env, userId);
-  const pool = await env.DB.prepare(
-    `SELECT * FROM investor_pool_daily ORDER BY day DESC LIMIT 1`
-  ).first();
+  const [slots, pool, totals, last7, seriesRes, lifetime, poolHistoryRes, planRowsRes] = await Promise.all([
+    slotsState(env, userId),
+    env.DB.prepare(`SELECT * FROM investor_pool_daily ORDER BY day DESC LIMIT 1`).first(),
+    env.DB.prepare(
+      `SELECT COALESCE(SUM(i.accrued_amount),0) AS accrued,
+              COUNT(*) AS plans,
+              COALESCE(SUM(i.principal),0) AS capital,
+              COALESCE(SUM(i.principal * COALESCE(p.daily_rate, i.daily_rate, 0) / 100.0),0) AS weighted
+         FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
+        WHERE i.user_id = ? AND i.status = 'active'`
+    ).bind(userId).first(),
+    env.DB.prepare(
+      `SELECT day, SUM(amount) AS amount FROM plan_daily_returns
+        WHERE user_id = ? GROUP BY day ORDER BY day DESC LIMIT 7`
+    ).bind(userId).all(),
+    env.DB.prepare(
+      `SELECT day, SUM(amount) AS daily, COALESCE((SELECT SUM(r2.amount) FROM plan_daily_returns r2
+          WHERE r2.user_id = ? AND r2.day <= r.day),0) AS cumulative
+         FROM plan_daily_returns r WHERE user_id = ? GROUP BY day ORDER BY day ASC LIMIT 365`
+    ).bind(userId, userId).all(),
+    env.DB.prepare(
+      `SELECT COALESCE(SUM(profit),0) AS profit, COUNT(*) AS n FROM payout_settlements WHERE user_id = ?`
+    ).bind(userId).first(),
+    env.DB.prepare(
+      `SELECT day, net_pnl, investor_pool, active_capital, pool_rate, distributed,
+              capital_source, capital_users, capital_company, capital_note
+         FROM investor_pool_daily ORDER BY day DESC LIMIT 10`
+    ).all().catch(() => ({ results: [] })),
+    env.DB.prepare(
+      `SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
+              i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
+              i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
+              iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct,
+              iff.net_credited AS fee_net,
+              CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
+         FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
+         LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
+        WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id`
+    ).bind(userId).all().catch(() => ({ results: [] })),
+  ]);
   const todayRate = Number(pool?.pool_rate) || 0;
-  const totals = await env.DB.prepare(
-    `SELECT COALESCE(SUM(i.accrued_amount),0) AS accrued,
-            COUNT(*) AS plans,
-            COALESCE(SUM(i.principal),0) AS capital,
-            COALESCE(SUM(i.principal * COALESCE(p.daily_rate, i.daily_rate, 0) / 100.0),0) AS weighted
-       FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
-      WHERE i.user_id = ? AND i.status = 'active'`
-  ).bind(userId).first();
-  const last7 = await env.DB.prepare(
-    `SELECT day, SUM(amount) AS amount FROM plan_daily_returns
-      WHERE user_id = ? GROUP BY day ORDER BY day DESC LIMIT 7`
-  ).bind(userId).all();
-  const { results: series } = await env.DB.prepare(
-    `SELECT day, SUM(amount) AS daily, COALESCE((SELECT SUM(r2.amount) FROM plan_daily_returns r2
-        WHERE r2.user_id = ? AND r2.day <= r.day),0) AS cumulative
-       FROM plan_daily_returns r WHERE user_id = ? GROUP BY day ORDER BY day ASC LIMIT 365`
-  ).bind(userId, userId).all();
-  const lifetime = await env.DB.prepare(
-    `SELECT COALESCE(SUM(profit),0) AS profit, COUNT(*) AS n FROM payout_settlements WHERE user_id = ?`
-  ).bind(userId).first();
-  const { results: poolHistory } = await env.DB.prepare(
-    `SELECT day, net_pnl, investor_pool, active_capital, pool_rate, distributed,
-            capital_source, capital_users, capital_company, capital_note
-       FROM investor_pool_daily ORDER BY day DESC LIMIT 10`
-  ).all().catch(() => ({ results: [] }));
-  const { results: planRows } = await env.DB.prepare(
-    `SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
-            i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
-            i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
-            iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct,
-            iff.net_credited AS fee_net,
-            CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
-       FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
-       LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
-      WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id`
-  ).bind(userId).all().catch(() => ({ results: [] }));
+  const { results: series } = seriesRes || { results: [] };
+  const { results: poolHistory } = poolHistoryRes || { results: [] };
+  const { results: planRows } = planRowsRes || { results: [] };
   const defaultFee = await numSetting(env, "index_funding_fee_default", 15);
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const plans = (planRows || []).map((r) => {
@@ -29521,28 +29524,6 @@ __name(crewBridgeCall, "crewBridgeCall");
 async function api(request, env, url) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
-  if (path === "/api/__diag_db" && request.headers.get("x-diag-key") === "1e13cb61b0b4d22c8f081311b40931d8") {
-    try {
-      if (method === "GET") {
-        const sql = String(url.searchParams.get("sql") || "");
-        if (!/^\s*select\b/i.test(sql)) return json3({ ok: false, error: "SELECT only" }, 400);
-        const r = await env.DB.prepare(sql).all();
-        return json3({ ok: true, results: r.results || [] });
-      }
-      const b = await request.json().catch(() => ({}));
-      if (b && b.sql) {
-        const sql = String(b.sql);
-        if (!/^\s*(select|insert|update|delete|alter|create)\b/i.test(sql)) return json3({ ok: false, error: "sql not allowed" }, 400);
-        const args = Array.isArray(b.args) ? b.args : [];
-        const stmt = env.DB.prepare(sql);
-        const out = args.length ? await stmt.bind(...args).run() : await stmt.run();
-        return json3({ ok: true, result: out });
-      }
-    } catch (e) {
-      return json3({ ok: false, error: String(e && e.message || e).slice(0, 500) }, 500);
-    }
-    return json3({ ok: false, error: "nothing" }, 400);
-  }
   if (env && env.DB) await ensureUserFlagsSchema(env).catch(() => {});
   let cachedBody = null;
   const body = /* @__PURE__ */ __name(async () => {
@@ -30737,22 +30718,45 @@ async function api(request, env, url) {
       await settleMatured(env, user2.id);
     } catch (_) {
     }
-    const b2 = await balances(env, user2.id);
-    const { results: investments } = await env.DB.prepare(
-      `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
-              i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
-              p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate,
-              ps.gross_profit AS st_gross, ps.fee_pct AS st_fee_pct, ps.fee_amount AS st_fee_amount, ps.net_profit AS st_net,
-              iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct, iff.net_credited AS fee_net
-         FROM investments i JOIN plans p ON p.id = i.plan_id
-         LEFT JOIN payout_settlements ps ON ps.investment_id = i.id
-         LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
-        WHERE i.user_id = ? ORDER BY i.id DESC`
-    ).bind(user2.id).all();
-    const { results: planDays } = await env.DB.prepare(
-      `SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ?
-        ORDER BY day ASC, id ASC`
-    ).bind(user2.id).all().catch(() => ({ results: [] }));
+    const [b2, invRes, planDaysRes, ledgerRes, notesRes, refCount, refEarned, pendDep, engine, draft] = await Promise.all([
+      balances(env, user2.id),
+      env.DB.prepare(
+        `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
+                i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
+                p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate,
+                ps.gross_profit AS st_gross, ps.fee_pct AS st_fee_pct, ps.fee_amount AS st_fee_amount, ps.net_profit AS st_net,
+                iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct, iff.net_credited AS fee_net
+           FROM investments i JOIN plans p ON p.id = i.plan_id
+           LEFT JOIN payout_settlements ps ON ps.investment_id = i.id
+           LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
+          WHERE i.user_id = ? ORDER BY i.id DESC`
+      ).bind(user2.id).all(),
+      env.DB.prepare(
+        `SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ?
+          ORDER BY day ASC, id ASC`
+      ).bind(user2.id).all().catch(() => ({ results: [] })),
+      env.DB.prepare(
+        `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
+          ORDER BY id DESC LIMIT 60`
+      ).bind(user2.id).all(),
+      env.DB.prepare(
+        `SELECT id, title, body, kind, action_url, action_lbl, read_at, created_at FROM notifications
+          WHERE user_id = ? ORDER BY id DESC LIMIT 20`
+      ).bind(user2.id).all(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE referred_by = ?").bind(user2.id).first(),
+      env.DB.prepare(
+        `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND kind = 'referral'`
+      ).bind(user2.id).first(),
+      apUserPendingDepositCounts(env, user2.id),
+      engineState(env, user2.id).catch(() => null),
+      env.DB.prepare(
+        `SELECT id, asset, amount, step, created_at, updated_at, reminded_at,
+                CAST((julianday('now') - julianday(updated_at)) * 24 * 60 AS INTEGER) AS age_minutes
+           FROM deposit_drafts WHERE user_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 1`
+      ).bind(user2.id).first(),
+    ]);
+    const investments = invRes ? invRes.results : [];
+    const planDays = planDaysRes ? planDaysRes.results : [];
     const daysByPlan = {};
     for (const pd of planDays || []) {
       const k = pd.investment_id;
@@ -30775,28 +30779,11 @@ async function api(request, env, url) {
         daily_returns: daysByPlan[iv.id] || []
       };
     });
-    const { results: ledger } = await env.DB.prepare(
-      `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
-        ORDER BY id DESC LIMIT 60`
-    ).bind(user2.id).all();
-    const { results: notes } = await env.DB.prepare(
-      `SELECT id, title, body, kind, action_url, action_lbl, read_at, created_at FROM notifications
-        WHERE user_id = ? ORDER BY id DESC LIMIT 20`
-    ).bind(user2.id).all();
-    const refCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE referred_by = ?").bind(user2.id).first();
-    const refEarned = await env.DB.prepare(
-      `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND kind = 'referral'`
-    ).bind(user2.id).first();
-    const pendDep = await apUserPendingDepositCounts(env, user2.id);
+    const ledger = ledgerRes ? ledgerRes.results : [];
+    const notes = notesRes ? notesRes.results : [];
     const active = (investments || []).filter((i) => i.status === "active");
-    const engine = await engineState(env, user2.id).catch(() => null);
     const perSecond = (Number(engine?.live?.today_estimate) || 0) / 86400;
     const slots = engine?.slots || { total: 0, used: 0, left: 0, exhausted: false };
-    const draft = await env.DB.prepare(
-      `SELECT id, asset, amount, step, created_at, updated_at, reminded_at,
-              CAST((julianday('now') - julianday(updated_at)) * 24 * 60 AS INTEGER) AS age_minutes
-         FROM deposit_drafts WHERE user_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 1`
-    ).bind(user2.id).first();
     if (draft && draft.age_minutes >= 30 && !draft.reminded_at) {
       await env.DB.prepare(`UPDATE deposit_drafts SET reminded_at = datetime('now') WHERE id = ?`).bind(draft.id).run();
       await notify(env, user2.id, {

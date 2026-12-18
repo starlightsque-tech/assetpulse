@@ -494,6 +494,7 @@ export async function renderTrainEmran(panel) {
   /* ------------------------------------------------------------- paint */
 
   function paint() {
+    if (!panel || !document.body.contains(panel)) return;
     const list = filtered();
     const d = state.draft;
     const pct = accuracy();

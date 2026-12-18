@@ -9,7 +9,7 @@ import { verifiedMark } from './verified.js?v=1';
 import { applyTierTheme, tierPill, tierNameOf, TIER_LABELS } from './tier.js?v=1';
 import { renderBook } from './book.js?v=30';
 import { renderLedgerCard, injectLedgerStyles, renderMilestonePanel } from './ledger-card.js?v=37';
-import { renderTrainEmran } from './train-emran.js?v=6';
+import { renderTrainEmran } from './train-emran.js?v=7';
 import { PROVIDER_DEFAULTS, tDep, detectDepositLang, paymentMethodsForCountry, normalizeProviders, filterProviders, createProviderDropdown, providerLogoHtml, injectDepositStyles, copyToClipboard, openProviderInTab, closeProviderInTab } from './deposit-ui.js?v=20';
 import { CURRENCIES, findCurrencyForCountry, currencyRegion, createCurrencyDropdown } from './currencies.js?v=1';
 
@@ -2546,18 +2546,29 @@ VIEWS.admin = async () => {
       return sessionStorage.getItem(TAB_KEY) || 'overview';
     } catch (_) { return 'overview'; }
   };
+  let tabToken = 0;
   const setTab = async (id) => {
+    const token = ++tabToken;
     try { sessionStorage.setItem(TAB_KEY, id); } catch (_) {}
     clearInterval(window.__apAdminChatTimer);
     $$('[data-tabs] button').forEach((b) => (b.className = 'btn btn-ghost btn-sm'));
     $(`[data-tab="${id}"]`).className = 'btn btn-dark btn-sm';
-    panel.innerHTML = '<div class="h-40 skeleton"></div>';
-    try { await ADMIN_TABS[id](panel); } catch (err) {
+    /* Render into a fresh per-tab host. A slow earlier tab (Overview takes
+       several seconds on a cold database) can then never overwrite the tab
+       the operator just opened. */
+    const host = document.createElement('div');
+    host.innerHTML = '<div class="h-40 skeleton"></div>';
+    panel.innerHTML = '';
+    panel.appendChild(host);
+    try {
+      await ADMIN_TABS[id](host);
+    } catch (err) {
+      if (token !== tabToken) return;
       const msg = err && err.status === 503
         ? 'The admin service was briefly overloaded (503). Tap Retry.'
         : (err && err.message) || 'This panel could not load.';
-      panel.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(msg)}<div class="mt-2"><button class="btn btn-ghost btn-sm" type="button" data-panel-retry>Retry</button></div></div>`;
-      const retry = panel.querySelector('[data-panel-retry]');
+      host.innerHTML = `<div class="card p-4 text-[12px] text-red-600">${esc(msg)}<div class="mt-2"><button class="btn btn-ghost btn-sm" type="button" data-panel-retry>Retry</button></div></div>`;
+      const retry = host.querySelector('[data-panel-retry]');
       if (retry) retry.onclick = () => setTab(id);
     }
   };
@@ -4979,6 +4990,7 @@ ADMIN_TABS.brain = async (panel) => {
     <div class="display text-[19px] font-bold ${tone || 'text-ink'}">${esc(String(value))}</div></div>`;
 
   const paint = () => {
+    if (!panel || !document.body.contains(panel)) return;
     const s = data.stats || {};
     panel.innerHTML = `
     <div class="card p-4">
