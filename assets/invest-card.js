@@ -1,254 +1,106 @@
-/* =========================================================================
-   Assetpulse — "Activate a plan" card  (v9)
-   One card replaces the old grid of investment plan cards on the account:
-     · a single-select plan dropdown (checkbox-style list, Starter first)
-     · an amount field and one Activate button
-     · a live earning counter fed by the portal investor pool
-     · a portfolio performance chart (cumulative ROI of active plans)
-   The counter refreshes itself without ever rebuilding the form.
-   ========================================================================= */
-import { api, toast, esc, fmtUSD, pct, areaChart, ICONS } from './app.js?v=62';
-
-const money = (n, d = 2) => fmtUSD(Number(n) || 0, d);
-
-/* Pool and revenue rows carry a calendar day. Postgres can hand it back as a
-   full timestamp, so compare on YYYY-MM-DD only and always print the real
-   date the figure belongs to. */
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export const dayKey = (v) => String(v || '').slice(0, 10);
-export function fmtDay(v) {
-  const k = dayKey(v);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
-  if (!m) return String(v || '—');
-  return `${m[3]} ${MONTHS[Number(m[2]) - 1] || m[2]} ${m[1]}`;
-}
-
-/** A signed daily result: green for a profitable day, red for a loss. */
-const pnlClass = (v) => (Number(v) < 0 ? 'ap-neg' : Number(v) > 0 ? 'ap-pos' : '');
-const pnlText = (v) => {
-  const n = Number(v) || 0;
-  return `${n > 0 ? '+' : n < 0 ? '−' : ''}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-};
-
-/** The investor pool result of each day, newest first, each with its own date so
- *  a figure can never be mistaken for another day's cycle. */
-export function poolHistoryHtml(history, today) {
-  const rows = (history || []).slice(0, 6);
-  const todayStr = today || new Date().toISOString().slice(0, 10);
-  if (!rows.length) {
-    return `<div class="ap-pool-empty">The first pool result appears when the trade centre closes today's cycle.</div>`;
-  }
-  const hasToday = rows.some((r) => dayKey(r.day) === dayKey(todayStr));
-  return `
+import{api as g,toast as $,esc as f,fmtUSD as E,pct as C,areaChart as U,ICONS as R}from"./app.js?v=63";const l=(e,a=2)=>E(Number(e)||0,a),F=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];export const dayKey=e=>String(e||"").slice(0,10);export function fmtDay(e){const a=dayKey(e),t=/^(\d{4})-(\d{2})-(\d{2})$/.exec(a);return t?`${t[3]} ${F[Number(t[2])-1]||t[2]} ${t[1]}`:String(e||"\u2014")}const q=e=>Number(e)<0?"ap-neg":Number(e)>0?"ap-pos":"",A=e=>{const a=Number(e)||0;return`${a>0?"+":a<0?"\u2212":""}$${Math.abs(a).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})}`};export function poolHistoryHtml(e,a){const t=(e||[]).slice(0,6),i=a||new Date().toISOString().slice(0,10);if(!t.length)return`<div class="ap-pool-empty">The first pool result appears when the trade centre closes today's cycle.</div>`;const d=t.some(n=>dayKey(n.day)===dayKey(i));return`
     <div class="ap-pool-head">
       <span>Investor pool results by day</span>
-      <span class="ap-pool-today">${hasToday ? `today · ${fmtDay(todayStr)}` : `latest closed cycle · ${fmtDay(rows[0].day)}`}</span>
+      <span class="ap-pool-today">${d?`today \xB7 ${fmtDay(i)}`:`latest closed cycle \xB7 ${fmtDay(t[0].day)}`}</span>
     </div>
     <div class="ap-pool-list">
-      ${rows.map((r) => {
-        const isToday = dayKey(r.day) === dayKey(todayStr);
-        const live = isToday && Number(r.distributed) === 0;
-        const company = r.capital_source === 'company';
-        return `<div class="ap-pool-row${isToday ? ' is-today' : ''}">
-          <span class="ap-pool-day">${fmtDay(r.day)}${live ? ' · live' : isToday ? ' · today' : ''}${company ? '<span class="ap-pool-src">company desk</span>' : ''}</span>
-          <span class="ap-pool-amt numeric">${money(r.investor_pool)}</span>
-          <span class="ap-pool-active numeric">${money(r.active_capital)}</span>
-          <span class="ap-pool-pnl numeric ${pnlClass(r.net_pnl)}">${pnlText(r.net_pnl)}</span>
-          <span class="ap-pool-rate numeric">${pct((r.pool_rate || 0) * 100, 3)}</span>
-        </div>`;
-      }).join('')}
+      ${t.map(n=>{const p=dayKey(n.day)===dayKey(i),y=p&&Number(n.distributed)===0,r=n.capital_source==="company";return`<div class="ap-pool-row${p?" is-today":""}">
+          <span class="ap-pool-day">${fmtDay(n.day)}${y?" \xB7 live":p?" \xB7 today":""}${r?'<span class="ap-pool-src">company desk</span>':""}</span>
+          <span class="ap-pool-amt numeric">${l(n.investor_pool)}</span>
+          <span class="ap-pool-active numeric">${l(n.active_capital)}</span>
+          <span class="ap-pool-pnl numeric ${q(n.net_pnl)}">${A(n.net_pnl)}</span>
+          <span class="ap-pool-rate numeric">${C((n.pool_rate||0)*100,3)}</span>
+        </div>`}).join("")}
     </div>
     <div class="ap-pool-legend"><span>date</span><span>pool</span><span>active cap.</span><span>daily P&amp;L</span><span>rate</span></div>
-    <div class="ap-pool-formula">Daily profit = pool × (your capital ÷ total active capital) × plan %</div>
-    ${hasToday ? '' : `<div class="ap-pool-open">Today ${fmtDay(todayStr)} · cycle open — closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`;
-}
-
-/** The four tiles above the plan picker, rebuilt on refresh so the date, the
- *  day's P&L and the plan count always belong to the cycle on screen. */
-export function tilesHtml(state) {
-  const pool = (state && state.pool) || {};
-  const live = (state && state.live) || {};
-  const day = pool.day || (state && state.today) || null;
-  const todayStr = (state && state.today) || new Date().toISOString().slice(0, 10);
-  const isToday = !!day && dayKey(day) === dayKey(todayStr);
-  /* distributed = 1 means the desk has closed and posted that day's pool, so
-     today's figure is final, not "live" any more */
-  const closed = Number(pool.distributed) === 1;
-  return `
+    <div class="ap-pool-formula">Daily profit = pool \xD7 (your capital \xF7 total active capital) \xD7 plan %</div>
+    ${d?"":`<div class="ap-pool-open">Today ${fmtDay(i)} \xB7 cycle open \u2014 closes 23:00 UTC. Today's result posts here the moment the desk closes it.</div>`}`}export function tilesHtml(e){const a=e&&e.pool||{},t=e&&e.live||{},i=a.day||e&&e.today||null,d=e&&e.today||new Date().toISOString().slice(0,10),n=!!i&&dayKey(i)===dayKey(d),p=Number(a.distributed)===1;return`
       <div class="ap-live-tile">
         <div class="lbl">Live earnings</div>
-        <div class="val numeric" data-live-earnings>${money(live.accrued_total || 0, 4)}</div>
-        <div class="hint">counting now across your ${live.active_plans || 0} active plan${(live.active_plans || 0) === 1 ? '' : 's'}</div>
+        <div class="val numeric" data-live-earnings>${l(t.accrued_total||0,4)}</div>
+        <div class="hint">counting now across your ${t.active_plans||0} active plan${(t.active_plans||0)===1?"":"s"}</div>
       </div>
       <div class="ap-live-tile">
-        <div class="lbl">${isToday ? "Today's daily P&amp;L" : 'Latest daily P&amp;L'}</div>
-        <div class="val numeric ${pnlClass(pool.net_pnl)}" data-live-pnl>${pnlText(pool.net_pnl)}</div>
-        <div class="hint">${isToday ? (closed ? 'final result · ' : 'live result · ') : 'verified net result · '}${day ? fmtDay(day) : 'awaiting close'}</div>
+        <div class="lbl">${n?"Today's daily P&amp;L":"Latest daily P&amp;L"}</div>
+        <div class="val numeric ${q(a.net_pnl)}" data-live-pnl>${A(a.net_pnl)}</div>
+        <div class="hint">${n?p?"final result \xB7 ":"live result \xB7 ":"verified net result \xB7 "}${i?fmtDay(i):"awaiting close"}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">Investor pool</div>
-        <div class="val numeric" data-live-pool>${money(pool.investor_pool || 0)}</div>
-        <div class="hint">pool for ${day ? fmtDay(day) : 'today'} · rate ${pct((pool.pool_rate || 0) * 100, 3)}${isToday ? (closed ? ' · closed' : ' · live') : ''}</div>
+        <div class="val numeric" data-live-pool>${l(a.investor_pool||0)}</div>
+        <div class="hint">pool for ${i?fmtDay(i):"today"} \xB7 rate ${C((a.pool_rate||0)*100,3)}${n?p?" \xB7 closed":" \xB7 live":""}</div>
       </div>
       <div class="ap-live-tile">
         <div class="lbl">My active plans</div>
-        <div class="val numeric" data-live-plans>${live.active_plans || 0}</div>
-        <div class="hint">${money(live.active_capital || 0)} of your capital deployed</div>
-      </div>`;
-}
-
-/** Calendar day as DD-MM-YYYY, the way the cycle card talks about a day. */
-export function fmtNumDate(v) {
-  const k = dayKey(v);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(v || '—');
-}
-
-/** Today's cycle: the PnL run and the investor pool, live or recorded. */
-export function cycleHtml(cycle) {
-  const c = cycle || {};
-  const day = c.day || '';
-  const settled = !!c.settled;
-  const posted = !!c.pool_posted;
-  const pnl = Number(c.pnl) || 0;
-  const pool = Number(c.investor_pool) || 0;
-  const rate = Number(c.pool_rate) || 0;
-  const close = c.closes_utc || '23:00';
-  const rows = [];
-  if (settled) {
-    rows.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
-      <b>${fmtNumDate(day)} PnL cycle: closed &amp; recorded \u2713</b>
-      <span class="ap-cycle-sub">net result ${pnl >= 0 ? '+' : '\u2212'}${money(Math.abs(pnl))}${c.closed_at ? ` \u00b7 closed ${esc(String(c.closed_at).slice(11, 16))} UTC` : ''}</span>
-    </span></div>`);
-  } else {
-    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
-      <b>${fmtNumDate(day)} PnL cycle: open &amp; still running\u2026</b>
-      <span class="ap-cycle-sub">${money(pnl)} realised so far \u00b7 closes ${esc(close)} UTC</span>
-    </span></div>`);
-  }
-  if (settled && posted) {
-    rows.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
-      <b>${fmtNumDate(day)} investors pool: shared &amp; credited \u2713</b>
-      <span class="ap-cycle-sub">${money(pool)} shared across the active plans \u00b7 pool rate ${pct(rate * 100, 3)}</span>
-    </span></div>`);
-  } else if (posted) {
-    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
-      <b>${fmtNumDate(day)} investors pool: running\u2026</b>
-      <span class="ap-cycle-sub">${money(pool)} pooled \u00b7 shared when today's cycle closes at ${esc(close)} UTC</span>
-    </span></div>`);
-  } else {
-    rows.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
-      <b>${fmtNumDate(day)} investors pool: running\u2026</b>
-      <span class="ap-cycle-sub">posts the moment the desk closes today's cycle at ${esc(close)} UTC</span>
-    </span></div>`);
-  }
-  rows.push(`<div class="ap-cycle-next">Next: <b>${fmtNumDate(c.next_day || '')}</b> cycle starts automatically once this one closes and the funds are shared.</div>`);
-  return `<div class="ap-cycle-head">Cycle status \u00b7 today</div>${rows.join('')}`;
-}
-
-export function planSelectHtml(plans) {
-  if (!plans.length) return '<div class="text-[12px] text-muted">No plans are open right now.</div>';
-  const first = plans[0];
-  return `
+        <div class="val numeric" data-live-plans>${t.active_plans||0}</div>
+        <div class="hint">${l(t.active_capital||0)} of your capital deployed</div>
+      </div>`}export function fmtNumDate(e){const a=dayKey(e),t=/^(\d{4})-(\d{2})-(\d{2})$/.exec(a);return t?`${t[3]}-${t[2]}-${t[1]}`:String(e||"\u2014")}export function cycleHtml(e){const a=e||{},t=a.day||"",i=!!a.settled,d=!!a.pool_posted,n=Number(a.pnl)||0,p=Number(a.investor_pool)||0,y=Number(a.pool_rate)||0,r=a.closes_utc||"23:00",c=[];return i?c.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(t)} PnL cycle: closed &amp; recorded \u2713</b>
+      <span class="ap-cycle-sub">net result ${n>=0?"+":"\u2212"}${l(Math.abs(n))}${a.closed_at?` \xB7 closed ${f(String(a.closed_at).slice(11,16))} UTC`:""}</span>
+    </span></div>`):c.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(t)} PnL cycle: open &amp; still running\u2026</b>
+      <span class="ap-cycle-sub">${l(n)} realised so far \xB7 closes ${f(r)} UTC</span>
+    </span></div>`),i&&d?c.push(`<div class="ap-cycle-row done"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(t)} investors pool: shared &amp; credited \u2713</b>
+      <span class="ap-cycle-sub">${l(p)} shared across the active plans \xB7 pool rate ${C(y*100,3)}</span>
+    </span></div>`):d?c.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(t)} investors pool: running\u2026</b>
+      <span class="ap-cycle-sub">${l(p)} pooled \xB7 shared when today's cycle closes at ${f(r)} UTC</span>
+    </span></div>`):c.push(`<div class="ap-cycle-row live"><span class="ap-cycle-dot"></span><span class="ap-cycle-text">
+      <b>${fmtNumDate(t)} investors pool: running\u2026</b>
+      <span class="ap-cycle-sub">posts the moment the desk closes today's cycle at ${f(r)} UTC</span>
+    </span></div>`),c.push(`<div class="ap-cycle-next">Next: <b>${fmtNumDate(a.next_day||"")}</b> cycle starts automatically once this one closes and the funds are shared.</div>`),`<div class="ap-cycle-head">Cycle status \xB7 today</div>${c.join("")}`}export function planSelectHtml(e){if(!e.length)return'<div class="text-[12px] text-muted">No plans are open right now.</div>';const a=e[0];return`
   <div class="ap-select" data-select>
     <button type="button" class="ap-select-btn" data-select-toggle aria-haspopup="listbox" aria-expanded="false">
       <span class="ap-select-main">
-        <span class="ap-select-name" data-select-name>${esc(first.name)}</span>
-        <span class="ap-select-meta" data-select-meta>${planMeta(first)}</span>
+        <span class="ap-select-name" data-select-name>${f(a.name)}</span>
+        <span class="ap-select-meta" data-select-meta>${planMeta(a)}</span>
       </span>
-      <span class="ap-select-caret">${ICONS.chevron || '⌄'}</span>
+      <span class="ap-select-caret">${R.chevron||"\u2304"}</span>
     </button>
     <div class="ap-select-list" data-select-list role="listbox" hidden>
-      ${plans.map((p, i) => `
-        <button type="button" class="ap-opt${i === 0 ? ' on' : ''}" role="option" aria-selected="${i === 0 ? 'true' : 'false'}"
-                data-opt="${esc(p.slug)}" data-name="${esc(p.name)}" data-meta="${esc(planMeta(p))}"
-                data-min="${Number(p.min_deposit) || 0}" data-max="${Number(p.max_deposit) || 0}">
+      ${e.map((t,i)=>`
+        <button type="button" class="ap-opt${i===0?" on":""}" role="option" aria-selected="${i===0?"true":"false"}"
+                data-opt="${f(t.slug)}" data-name="${f(t.name)}" data-meta="${f(planMeta(t))}"
+                data-min="${Number(t.min_deposit)||0}" data-max="${Number(t.max_deposit)||0}">
           <span class="ap-check" aria-hidden="true"></span>
-          <span class="ap-opt-main"><span class="ap-opt-name">${esc(p.name)}</span>
-            <span class="ap-opt-meta">${planMeta(p)}</span></span>
-          <span class="ap-opt-range">${money(p.min_deposit, 0)}${p.max_deposit ? '–' + money(p.max_deposit, 0) : '+'}</span>
-        </button>`).join('')}
+          <span class="ap-opt-main"><span class="ap-opt-name">${f(t.name)}</span>
+            <span class="ap-opt-meta">${planMeta(t)}</span></span>
+          <span class="ap-opt-range">${l(t.min_deposit,0)}${t.max_deposit?"\u2013"+l(t.max_deposit,0):"+"}</span>
+        </button>`).join("")}
     </div>
-  </div>`;
-}
-
-export function planMeta(p) {
-  const days = Number(p.duration_days) || 0;
-  const fee = Number.isFinite(Number(p.index_funding_fee)) ? Number(p.index_funding_fee) : 15;
-  return `${days} day${days === 1 ? '' : 's'} · min ${money(p.min_deposit, 0)}${p.max_deposit ? ' · max ' + money(p.max_deposit, 0) : ''} · ${fee}% index funding fee on profit at maturity — capital returned in full`;
-}
-
-/**
- * The pool-results card on its own: mounted on the dashboard and on the active
- * plans page, with one 15-second refresh timer. Re-mounting clears the previous
- * timer, so leaving and returning to a view can never stack intervals.
- */
-export async function renderPoolResultsCard(host) {
-  if (!host) return;
-  if (host._apPoolTimer) clearInterval(host._apPoolTimer);
-  host.innerHTML = '<div class="card p-4"><div class="h-[120px] skeleton"></div></div>';
-  const paint = async () => {
-    if (!document.body.contains(host)) { clearInterval(host._apPoolTimer); return; }
-    try {
-      const s = await api('/api/invest/engine');
-      host.innerHTML = `<div class="card p-4"><div class="ap-pool-hist" data-pool-card-inner>${poolHistoryHtml(s.poolHistory, s.today)}</div></div>`;
-    } catch (e) {
-      host.innerHTML = `<div class="card p-4"><div class="ap-pool-hist"><div class="ap-pool-empty">Pool results are unavailable right now.</div></div></div>`;
-    }
-  };
-  await paint();
-  host._apPoolTimer = setInterval(paint, 15000);
-}
-
-/** The whole account investment screen. */
-export async function renderInvestCard(host, { onActivated } = {}) {
-  let state;
-  try {
-    state = await api('/api/invest/engine');
-  } catch (e) {
-    host.innerHTML = `<div class="card p-4 text-[12px] text-muted">Could not load the plan engine — ${esc(e.message)}</div>`;
-    return;
-  }
-  const plans = state.plans || [];
-  const slots = state.slots || { left: 0, total: 0, used: 0, exhausted: false };
-  const pool = state.pool || {};
-  const live = state.live || {};
-  const blocked = state.can_activate === false;
-
-  host.innerHTML = `
+  </div>`}export function planMeta(e){const a=Number(e.duration_days)||0,t=Number.isFinite(Number(e.index_funding_fee))?Number(e.index_funding_fee):15;return`${a} day${a===1?"":"s"} \xB7 min ${l(e.min_deposit,0)}${e.max_deposit?" \xB7 max "+l(e.max_deposit,0):""} \xB7 ${t}% index funding fee on profit at maturity \u2014 capital returned in full`}export async function renderPoolResultsCard(e){if(!e)return;e._apPoolTimer&&clearInterval(e._apPoolTimer),e.innerHTML='<div class="card p-4"><div class="h-[120px] skeleton"></div></div>';const a=async()=>{if(!document.body.contains(e)){clearInterval(e._apPoolTimer);return}try{const t=await g("/api/invest/engine");e.innerHTML=`<div class="card p-4"><div class="ap-pool-hist" data-pool-card-inner>${poolHistoryHtml(t.poolHistory,t.today)}</div></div>`}catch{e.innerHTML='<div class="card p-4"><div class="ap-pool-hist"><div class="ap-pool-empty">Pool results are unavailable right now.</div></div></div>'}};await a(),e._apPoolTimer=setInterval(a,15e3)}export async function renderInvestCard(e,{onActivated:a}={}){let t;try{t=await g("/api/invest/engine")}catch(o){e.innerHTML=`<div class="card p-4 text-[12px] text-muted">Could not load the plan engine \u2014 ${f(o.message)}</div>`;return}const i=t.plans||[],d=t.slots||{left:0,total:0,used:0,exhausted:!1},n=t.pool||{},p=t.live||{},y=t.can_activate===!1;e.innerHTML=`
   <div class="card p-4" data-activate-card>
     <div class="flex flex-wrap items-start justify-between gap-2">
       <div>
         <h2 class="display text-[15px] font-bold">Activate a plan</h2>
         <p class="mt-0.5 text-[11px] text-muted">Pick a plan, enter the amount and activate. Your capital starts working in the Assetpulse trade centre straight away.</p>
       </div>
-      <span class="badge-on">${slots.left} reinvestment slot${slots.left === 1 ? '' : 's'} left</span>
+      <span class="badge-on">${d.left} reinvestment slot${d.left===1?"":"s"} left</span>
     </div>
 
-    <div class="ap-live mt-3" data-live-tiles>${tilesHtml(state)}</div>
+    <div class="ap-live mt-3" data-live-tiles>${tilesHtml(t)}</div>
 
-    <div class="ap-cycle mt-3" data-cycle-status>${cycleHtml(state.cycle)}</div>
+    <div class="ap-cycle mt-3" data-cycle-status>${cycleHtml(t.cycle)}</div>
 
-    <div class="ap-pool-hist mt-3" data-pool-history>${poolHistoryHtml(state.poolHistory, state.today)}</div>
+    <div class="ap-pool-hist mt-3" data-pool-history>${poolHistoryHtml(t.poolHistory,t.today)}</div>
 
-    ${blocked ? `<div class="ap-note mt-3">${esc(state.reason === 'reinvest_slots_exhausted'
-      ? `Your ${slots.total} reinvestment slot${slots.total === 1 ? '' : 's'} are used up. Fund your account (deposit, transfer or an admin top-up) to renew them, then activate another plan.`
-      : 'Activation is paused on your account. Contact support.')}</div>` : ''}
+    ${y?`<div class="ap-note mt-3">${f(t.reason==="reinvest_slots_exhausted"?`Your ${d.total} reinvestment slot${d.total===1?"":"s"} are used up. Fund your account (deposit, transfer or an admin top-up) to renew them, then activate another plan.`:"Activation is paused on your account. Contact support.")}</div>`:""}
 
     <label class="field-label mt-4">Choose your plan</label>
-    <div data-plan-slot>${planSelectHtml(plans)}</div>
+    <div data-plan-slot>${planSelectHtml(i)}</div>
 
     <label class="field-label mt-3" for="ap-amount">Amount to activate (USD)</label>
     <div class="ap-amount-row">
       <span class="ap-cur">$</span>
       <input class="ap-amount numeric" id="ap-amount" type="number" inputmode="decimal" step="1"
-             min="${Number(plans[0]?.min_deposit) || 0}" value="${Number(plans[0]?.min_deposit) || ''}" />
-      <span class="ap-avail">available <b data-available>—</b></span>
+             min="${Number(i[0]?.min_deposit)||0}" value="${Number(i[0]?.min_deposit)||""}" />
+      <span class="ap-avail">available <b data-available>\u2014</b></span>
     </div>
     <div class="mt-2 flex flex-wrap gap-1.5" data-quick-row></div>
 
-    <button class="btn btn-dark mt-4 w-full" data-activate ${blocked ? 'disabled' : ''}>Activate plan</button>
-    <p class="mt-2 text-[10.5px] leading-relaxed text-muted">Returns are not fixed: every day the platform's verified profit is split 70% to investors (20% Safety Reserve, 10% Company Operations). The investor pool divided by total active capital gives the pool rate, and your daily profit is the plan's trade multiplier applied to your pro-rata share of that pool. Daily profits accumulate for the plan duration and are paid with your capital when it matures. A <b>15% index funding fee</b> (set per plan by the desk) is deducted from profit only at maturity \u2014 capital is returned in full${slots.total ? `, and auto-reinvest can use up to ${slots.total} slot${slots.total === 1 ? '' : 's'}` : ''}.</p>
+    <button class="btn btn-dark mt-4 w-full" data-activate ${y?"disabled":""}>Activate plan</button>
+    <p class="mt-2 text-[10.5px] leading-relaxed text-muted">Returns are not fixed: every day the platform's verified profit is split 70% to investors (20% Safety Reserve, 10% Company Operations). The investor pool divided by total active capital gives the pool rate, and your daily profit is the plan's trade multiplier applied to your pro-rata share of that pool. Daily profits accumulate for the plan duration and are paid with your capital when it matures. A <b>15% index funding fee</b> (set per plan by the desk) is deducted from profit only at maturity \u2014 capital is returned in full${d.total?`, and auto-reinvest can use up to ${d.total} slot${d.total===1?"":"s"}`:""}.</p>
   </div>
 
   <div class="card p-4 mt-3">
@@ -258,161 +110,18 @@ export async function renderInvestCard(host, { onActivated } = {}) {
         <div class="text-[11px] text-muted">Cumulative ROI credited by your active plans</div>
       </div>
       <div class="text-right">
-        <div class="display numeric text-[18px] font-bold text-blue" data-lifetime>${money(live.lifetime_profit || 0)}</div>
-        <div class="text-[10px] text-muted">lifetime (${live.settlements || 0} settled)</div>
+        <div class="display numeric text-[18px] font-bold text-blue" data-lifetime>${l(p.lifetime_profit||0)}</div>
+        <div class="text-[10px] text-muted">lifetime (${p.settlements||0} settled)</div>
       </div>
     </div>
-    <div class="mt-3" data-roi-chart>${roiChart(state.series)}</div>
+    <div class="mt-3" data-roi-chart>${roiChart(t.series)}</div>
     <div class="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4" data-last7>
-      ${(live.last7 || []).slice(-4).map((d) => `<div class="rounded-lg bg-page p-2">
-        <div class="text-[9.5px] uppercase tracking-wide text-muted">${esc(String(d.day).slice(5))}</div>
-        <div class="numeric text-[12.5px] font-semibold">${money(d.amount)}</div></div>`).join('') ||
-        '<div class="text-[11px] text-muted">No returns recorded yet — the first pool cycle after activation starts the counter.</div>'}
+      ${(p.last7||[]).slice(-4).map(o=>`<div class="rounded-lg bg-page p-2">
+        <div class="text-[9.5px] uppercase tracking-wide text-muted">${f(String(o.day).slice(5))}</div>
+        <div class="numeric text-[12.5px] font-semibold">${l(o.amount)}</div></div>`).join("")||'<div class="text-[11px] text-muted">No returns recorded yet \u2014 the first pool cycle after activation starts the counter.</div>'}
     </div>
-  </div>`;
-
-  /* ---------------------------------------------------------------- state */
-  let selected = plans[0] || null;
-  const $ = (sel) => host.querySelector(sel);
-  const list = $('[data-select-list]');
-  const toggle = $('[data-select-toggle]');
-  const amount = $('#ap-amount');
-  const availEl = $('[data-available]');
-
-  const setAvailable = (v) => { if (availEl) availEl.textContent = money(v || 0); };
-  try {
-    const me = await api('/api/me');
-    const b = me.balances || {};
-    setAvailable((b.capital || 0) + (b.depositUsd || 0));
-  } catch (_) {}
-
-  const quickRow = $('[data-quick-row]');
-  const paintQuick = () => {
-    if (!quickRow || !selected) return;
-    const min = Number(selected.min_deposit) || 0;
-    const max = Number(selected.max_deposit) || 0;
-    const values = [min, min * 2, min * 5, min * 10].filter((v, i, a) => v > 0 && a.indexOf(v) === i && (!max || v <= max));
-    quickRow.innerHTML = values.map((v) => `<button type="button" class="btn btn-ghost btn-sm" data-quick="${v}">${money(v, 0)}</button>`).join('');
-    quickRow.querySelectorAll('[data-quick]').forEach((b) => (b.onclick = () => { amount.value = b.dataset.quick; }));
-  };
-
-  const choose = (opt) => {
-    selected = {
-      slug: opt.dataset.opt, name: opt.dataset.name,
-      min_deposit: Number(opt.dataset.min), max_deposit: Number(opt.dataset.max),
-    };
-    $('[data-select-name]').textContent = opt.dataset.name;
-    $('[data-select-meta]').textContent = opt.dataset.meta;
-    list.querySelectorAll('.ap-opt').forEach((o) => {
-      const on = o === opt;
-      o.classList.toggle('on', on);
-      o.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    if (amount) {
-      amount.min = selected.min_deposit;
-      if (selected.max_deposit) amount.max = selected.max_deposit; else amount.removeAttribute('max');
-      amount.value = selected.min_deposit || '';
-    }
-    paintQuick();
-    close();
-  };
-  const open = () => { list.hidden = false; toggle.setAttribute('aria-expanded', 'true'); host.querySelector('[data-select]').classList.add('open'); };
-  const close = () => { list.hidden = true; toggle.setAttribute('aria-expanded', 'false'); host.querySelector('[data-select]').classList.remove('open'); };
-
-  toggle.onclick = () => (list.hidden ? open() : close());
-  list.querySelectorAll('.ap-opt').forEach((o) => (o.onclick = () => choose(o)));
-  document.addEventListener('click', (e) => { if (!e.target.closest('[data-select]')) close(); }, { once: false });
-  paintQuick();
-
-  /* ------------------------------------------------------------- activate */
-  $('[data-activate]').onclick = async (e) => {
-    const btn = e.currentTarget;
-    if (!selected) return toast('Choose a plan first.', 'err');
-    const value = Number(amount.value);
-    if (!(value > 0)) return toast('Enter the amount you want to activate.', 'err');
-    btn.disabled = true;
-    const label = btn.textContent;
-    btn.textContent = 'Activating…';
-    try {
-      const r = await api('/api/invest', { method: 'POST', body: JSON.stringify({ planSlug: selected.slug, amount: value }) });
-      toast(r.message || 'Plan activated.');
-      /* the manual activation banks exactly one lucky-wheel spin: pop it now,
-         and once spun the wheel stays locked until the next manual activation */
-      try {
-        const w = await api('/api/wheel');
-        if (w.paidTier && w.enabled && Number(w.spinsAvailable) > 0) {
-          const { openWheelModal } = await import('./extras.js');
-          openWheelModal(() => { if (typeof onActivated === 'function') onActivated(); });
-          return;
-        }
-      } catch (_) {}
-      setTimeout(() => { if (typeof onActivated === 'function') onActivated(); }, 600);
-    } catch (err) {
-      toast(err.message, 'err');
-      btn.disabled = false;
-      btn.textContent = label;
-    }
-  };
-
-  /* --------------------------------------- live earnings, second by second
-     The counter is anchored on the server figure and the engine's per-second
-     rate, so it ticks in real time without guessing, and re-anchors on a fresh
-     read every 15 s (a new cycle, a new plan, a settlement). */
-  let timer = null;
-  let anchorValue = Number(live.accrued_total) || 0;
-  let perSecond = Number(live.per_second) || (Number(live.today_estimate) || 0) / 86400;
-  let anchorAt = Date.now();
-
-  const paintEarnings = () => {
-    const el = host.querySelector('[data-live-earnings]');
-    if (!el) return;
-    el.textContent = money(anchorValue + perSecond * ((Date.now() - anchorAt) / 1000), 4);
-  };
-  const tickTimer = setInterval(() => {
-    if (!document.body.contains(host)) { clearInterval(tickTimer); return; }
-    paintEarnings();
-  }, 1000);
-  paintEarnings();
-
-  const refresh = async () => {
-    if (!document.body.contains(host)) { clearInterval(timer); clearInterval(tickTimer); return; }
-    const active = document.activeElement;
-    if (active && active.tagName === 'INPUT') return;      // never disturb typing
-    try {
-      const s = await api('/api/invest/engine');
-      anchorValue = Number(s.live.accrued_total) || 0;
-      perSecond = Number(s.live.per_second) || (Number(s.live.today_estimate) || 0) / 86400;
-      anchorAt = Date.now();
-      const tiles = host.querySelector('[data-live-tiles]');
-      if (tiles) tiles.innerHTML = tilesHtml(s);
-      const hist = host.querySelector('[data-pool-history]');
-      if (hist) hist.innerHTML = poolHistoryHtml(s.poolHistory, s.today);
-      const chart = host.querySelector('[data-roi-chart]');
-      if (chart) chart.innerHTML = roiChart(s.series);
-      const life = host.querySelector('[data-lifetime]');
-      if (life) life.textContent = money(s.live.lifetime_profit || 0);
-      paintEarnings();
-    } catch (_) { /* offline: keep the last numbers and the ticking counter */ }
-  };
-  timer = setInterval(refresh, 15000);
-  host._apInvestTimer = timer;
-  host._apInvestTick = tickTimer;
-}
-
-export function roiChart(series) {
-  if (!series || !series.length) {
-    return `<div class="ap-chart-empty"><div class="text-[12px] font-semibold">Your ROI curve starts with the first pool cycle</div>
-      <div class="mt-1 text-[11px] text-muted">Activate a plan — the counter and this chart fill in as the trade centre closes each day.</div></div>`;
-  }
-  const points = series.map((d, i) => ({ day: d.day, tvl: d.cumulative, i }));
-  return areaChart(points, { field: 'tvl', color: '#1a6def', label: 'Cumulative ROI from active plans' });
-}
-
-export function injectStyles() {
-  if (document.getElementById('ap-invest-style')) return;
-  const st = document.createElement('style');
-  st.id = 'ap-invest-style';
-  st.textContent = `
+  </div>`;let r=i[0]||null;const c=o=>e.querySelector(o),h=c("[data-select-list]"),w=c("[data-select-toggle]"),b=c("#ap-amount"),z=c("[data-available]"),M=o=>{z&&(z.textContent=l(o||0))};try{const s=(await g("/api/me")).balances||{};M((s.capital||0)+(s.depositUsd||0))}catch{}const _=c("[data-quick-row]"),I=()=>{if(!_||!r)return;const o=Number(r.min_deposit)||0,s=Number(r.max_deposit)||0,m=[o,o*2,o*5,o*10].filter((u,v,x)=>u>0&&x.indexOf(u)===v&&(!s||u<=s));_.innerHTML=m.map(u=>`<button type="button" class="btn btn-ghost btn-sm" data-quick="${u}">${l(u,0)}</button>`).join(""),_.querySelectorAll("[data-quick]").forEach(u=>u.onclick=()=>{b.value=u.dataset.quick})},D=o=>{r={slug:o.dataset.opt,name:o.dataset.name,min_deposit:Number(o.dataset.min),max_deposit:Number(o.dataset.max)},c("[data-select-name]").textContent=o.dataset.name,c("[data-select-meta]").textContent=o.dataset.meta,h.querySelectorAll(".ap-opt").forEach(s=>{const m=s===o;s.classList.toggle("on",m),s.setAttribute("aria-selected",m?"true":"false")}),b&&(b.min=r.min_deposit,r.max_deposit?b.max=r.max_deposit:b.removeAttribute("max"),b.value=r.min_deposit||""),I(),k()},O=()=>{h.hidden=!1,w.setAttribute("aria-expanded","true"),e.querySelector("[data-select]").classList.add("open")},k=()=>{h.hidden=!0,w.setAttribute("aria-expanded","false"),e.querySelector("[data-select]").classList.remove("open")};w.onclick=()=>h.hidden?O():k(),h.querySelectorAll(".ap-opt").forEach(o=>o.onclick=()=>D(o)),document.addEventListener("click",o=>{o.target.closest("[data-select]")||k()},{once:!1}),I(),c("[data-activate]").onclick=async o=>{const s=o.currentTarget;if(!r)return $("Choose a plan first.","err");const m=Number(b.value);if(!(m>0))return $("Enter the amount you want to activate.","err");s.disabled=!0;const u=s.textContent;s.textContent="Activating\u2026";try{const v=await g("/api/invest",{method:"POST",body:JSON.stringify({planSlug:r.slug,amount:m})});$(v.message||"Plan activated.");try{const x=await g("/api/wheel");if(x.paidTier&&x.enabled&&Number(x.spinsAvailable)>0){const{openWheelModal:j}=await import("./extras.js");j(()=>{typeof a=="function"&&a()});return}}catch{}setTimeout(()=>{typeof a=="function"&&a()},600)}catch(v){$(v.message,"err"),s.disabled=!1,s.textContent=u}};let N=null,L=Number(p.accrued_total)||0,H=Number(p.per_second)||(Number(p.today_estimate)||0)/86400,P=Date.now();const S=()=>{const o=e.querySelector("[data-live-earnings]");o&&(o.textContent=l(L+H*((Date.now()-P)/1e3),4))},T=setInterval(()=>{if(!document.body.contains(e)){clearInterval(T);return}S()},1e3);S(),N=setInterval(async()=>{if(!document.body.contains(e)){clearInterval(N),clearInterval(T);return}const o=document.activeElement;if(!(o&&o.tagName==="INPUT"))try{const s=await g("/api/invest/engine");L=Number(s.live.accrued_total)||0,H=Number(s.live.per_second)||(Number(s.live.today_estimate)||0)/86400,P=Date.now();const m=e.querySelector("[data-live-tiles]");m&&(m.innerHTML=tilesHtml(s));const u=e.querySelector("[data-pool-history]");u&&(u.innerHTML=poolHistoryHtml(s.poolHistory,s.today));const v=e.querySelector("[data-roi-chart]");v&&(v.innerHTML=roiChart(s.series));const x=e.querySelector("[data-lifetime]");x&&(x.textContent=l(s.live.lifetime_profit||0)),S()}catch{}},15e3),e._apInvestTimer=N,e._apInvestTick=T}export function roiChart(e){if(!e||!e.length)return`<div class="ap-chart-empty"><div class="text-[12px] font-semibold">Your ROI curve starts with the first pool cycle</div>
+      <div class="mt-1 text-[11px] text-muted">Activate a plan \u2014 the counter and this chart fill in as the trade centre closes each day.</div></div>`;const a=e.map((t,i)=>({day:t.day,tvl:t.cumulative,i}));return U(a,{field:"tvl",color:"#1a6def",label:"Cumulative ROI from active plans"})}export function injectStyles(){if(document.getElementById("ap-invest-style"))return;const e=document.createElement("style");e.id="ap-invest-style",e.textContent=`
   .ap-cycle{border:1px solid #e6e8ee;border-radius:12px;background:#fbfcfe;padding:11px 12px}
   .ap-cycle-head{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:#8b93a1;font-weight:700;margin-bottom:7px}
   .ap-cycle-row{display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px dashed #edf0f5}
@@ -479,6 +188,4 @@ export function injectStyles() {
   .ap-pool-src{display:block;font-size:7.5px;letter-spacing:.02em;color:#8a6d1f;background:#fdf3d7;border-radius:4px;padding:0 3px;margin-top:1px;font-weight:700;white-space:nowrap}
   .ap-pool-formula{margin-top:5px;font-size:8.5px;line-height:1.4;color:#8b93a1;border-top:1px dashed #edf0f5;padding-top:5px}
   .ap-pool-empty{border:1px dashed #dbe1ea;border-radius:10px;padding:10px 12px;font-size:11px;color:#6b7280;background:#fbfcfe}
-  `;
-  document.head.appendChild(st);
-}
+  `,document.head.appendChild(e)}

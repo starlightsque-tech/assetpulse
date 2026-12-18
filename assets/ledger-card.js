@@ -1,545 +1,116 @@
-/* =========================================================================
-   Assetpulse — company revenue ledger card  (v9.2)
-
-   One card, three things:
-     · the company revenue chart, coloured by the day's result
-         green  → revenue is up / the day is profitable
-         red    → the day is closing at a loss
-     · a live earnings counter that ticks every second
-     · the active investment plans, each with its own live ROI, a day
-       milestone (Day 3/7) and a countdown to maturity
-
-   Everything is computed from data the account already loads:
-     /api/me                 → balances, plans, todayEstimate, perSecond
-     /api/revenue/series     → daily company revenue series (perf_daily)
-   The card never rebuilds itself while it ticks, so it can sit on a page
-   that the user is reading without flicker.
-   ========================================================================= */
-
-import { api, esc, fmtUSD, compact } from './app.js?v=62';
-
-const NUM = (v) => Number(v) || 0;
-
-/** SQLite datetimes are UTC without a zone — parse them as UTC. */
-export function sqlTime(value) {
-  if (!value) return 0;
-  if (typeof value === 'number') return value;
-  const s = String(value).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return Date.parse(`${s}T00:00:00Z`);
-  const iso = s.includes('T') ? s : s.replace(' ', 'T');
-  return Date.parse(iso.endsWith('Z') || /[+-]\d\d:\d\d$/.test(iso) ? iso : `${iso}Z`);
-}
-
-/* ------------------------------------------------------------------ chart */
-
-/** Catmull-Rom → cubic bezier so the line moves like the design, not like a zig-zag. */
-function smoothPath(pts) {
-  if (!pts.length) return '';
-  if (pts.length < 3) return 'M' + pts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('L');
-  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] || pts[i];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[i + 2] || p2;
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
-    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
-    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
-    d += `C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
-  }
-  return d;
-}
-
-/**
- * The revenue chart.
- * @param {{day:string, cumulative:number, revenue:number, net_return:number}[]} series
- * @param {{up:boolean, target:number, label:string}} opts
- */
-export function revenueChartSvg(series, { up = true, target = 0, height = 208 } = {}) {
-  if (!series || series.length < 2) {
-    return `<div class="aprev-empty">The company revenue curve starts with the first closed trade cycle.</div>`;
-  }
-  const W = 640, H = height;
-  const pad = { t: 12, r: 66, b: 24, l: 6 };
-  const values = series.map((d) => NUM(d.cumulative));
-  const max = Math.max(...values, target || 0);
-  const min = Math.min(...values, 0);
-  const span = max - min || 1;
-  const x = (i) => pad.l + (i * (W - pad.l - pad.r)) / (series.length - 1);
-  const y = (v) => pad.t + (1 - (v - min) / span) * (H - pad.t - pad.b);
-  const pts = values.map((v, i) => [x(i), y(v)]);
-  const line = smoothPath(pts);
-  const area = `${line}L${x(series.length - 1).toFixed(1)},${H - pad.b}L${pad.l},${H - pad.b}Z`;
-  const color = up ? '#10b981' : '#ef4444';
-  const gid = 'rev' + Math.random().toString(36).slice(2, 8);
-  const last = pts[pts.length - 1];
-  const first = series[0], final = series[series.length - 1];
-
-  const targetLine = target > 0 && target < max + span
-    ? `<line x1="${pad.l}" x2="${W - pad.r}" y1="${y(target).toFixed(1)}" y2="${y(target).toFixed(1)}"
+import{api as E,esc as M,fmtUSD as $,compact as X}from"./app.js?v=63";const c=t=>Number(t)||0;export function sqlTime(t){if(!t)return 0;if(typeof t=="number")return t;const e=String(t).trim();if(/^\d{4}-\d{2}-\d{2}$/.test(e))return Date.parse(`${e}T00:00:00Z`);const a=e.includes("T")?e:e.replace(" ","T");return Date.parse(a.endsWith("Z")||/[+-]\d\d:\d\d$/.test(a)?a:`${a}Z`)}function tt(t){if(!t.length)return"";if(t.length<3)return"M"+t.map(a=>`${a[0].toFixed(1)},${a[1].toFixed(1)}`).join("L");let e=`M${t[0][0].toFixed(1)},${t[0][1].toFixed(1)}`;for(let a=0;a<t.length-1;a++){const o=t[a-1]||t[a],r=t[a],s=t[a+1],n=t[a+2]||s,d=r[0]+(s[0]-o[0])/6,m=r[1]+(s[1]-o[1])/6,h=s[0]-(n[0]-r[0])/6,v=s[1]-(n[1]-r[1])/6;e+=`C${d.toFixed(1)},${m.toFixed(1)} ${h.toFixed(1)},${v.toFixed(1)} ${s[0].toFixed(1)},${s[1].toFixed(1)}`}return e}export function revenueChartSvg(t,{up:e=!0,target:a=0,height:o=208}={}){if(!t||t.length<2)return'<div class="aprev-empty">The company revenue curve starts with the first closed trade cycle.</div>';const r=640,s=o,n={t:12,r:66,b:24,l:6},d=t.map(_=>c(_.cumulative)),m=Math.max(...d,a||0),h=Math.min(...d,0),v=m-h||1,w=_=>n.l+_*(r-n.l-n.r)/(t.length-1),f=_=>n.t+(1-(_-h)/v)*(s-n.t-n.b),b=d.map((_,S)=>[w(S),f(_)]),p=tt(b),l=`${p}L${w(t.length-1).toFixed(1)},${s-n.b}L${n.l},${s-n.b}Z`,x=e?"#10b981":"#ef4444",g="rev"+Math.random().toString(36).slice(2,8),y=b[b.length-1],L=t[0],D=t[t.length-1],F=a>0&&a<m+v?`<line x1="${n.l}" x2="${r-n.r}" y1="${f(a).toFixed(1)}" y2="${f(a).toFixed(1)}"
              stroke="#9ca3af" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="4 4" />
-       <text x="${W - pad.r + 6}" y="${y(target).toFixed(1)}" font-size="11" font-weight="600" fill="#6b7280">${esc(compact(target))}</text>
-       <text x="${W - pad.r + 6}" y="${(y(target) + 13).toFixed(1)}" font-size="9.5" fill="#9ca3af">target goal</text>`
-    : '';
-
-  return `<svg class="aprev-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
-      aria-label="Company revenue from ${esc(fmtDay(first.day))} to ${esc(fmtDay(final.day))}${up ? ', up for the day' : ', down for the day'}">
+       <text x="${r-n.r+6}" y="${f(a).toFixed(1)}" font-size="11" font-weight="600" fill="#6b7280">${M(X(a))}</text>
+       <text x="${r-n.r+6}" y="${(f(a)+13).toFixed(1)}" font-size="9.5" fill="#9ca3af">target goal</text>`:"";return`<svg class="aprev-svg" viewBox="0 0 ${r} ${s}" preserveAspectRatio="none" role="img"
+      aria-label="Company revenue from ${M(fmtDay(L.day))} to ${M(fmtDay(D.day))}${e?", up for the day":", down for the day"}">
     <defs>
-      <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="${color}" stop-opacity="0.28"/>
-        <stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+      <linearGradient id="${g}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="${x}" stop-opacity="0.28"/>
+        <stop offset="100%" stop-color="${x}" stop-opacity="0"/>
       </linearGradient>
     </defs>
-    ${targetLine}
-    <path d="${area}" fill="url(#${gid})"/>
-    <path d="${line}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
-    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="7" fill="${color}" opacity="0.16">
+    ${F}
+    <path d="${l}" fill="url(#${g})"/>
+    <path d="${p}" fill="none" stroke="${x}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${y[0].toFixed(1)}" cy="${y[1].toFixed(1)}" r="7" fill="${x}" opacity="0.16">
       <animate attributeName="r" values="5;11;5" dur="2.4s" repeatCount="indefinite"/>
       <animate attributeName="opacity" values="0.28;0;0.28" dur="2.4s" repeatCount="indefinite"/>
     </circle>
-    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3.6" fill="${color}"/>
-    <text x="${pad.l}" y="${H - 5}" font-size="10" fill="#9ca3af">${esc(fmtDay(first.day))}</text>
-    <text x="${W - pad.r}" y="${H - 5}" text-anchor="end" font-size="10" fill="#9ca3af">${esc(fmtDay(final.day))}</text>
-  </svg>`;
-}
-
-/* ------------------------------------------------------------- formatting */
-
-export function countdown(ms) {
-  if (ms <= 0) return 'Cycle completed';
-  const s = Math.floor(ms / 1000);
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  return `${String(d).padStart(2, '0')}d ${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(sec).padStart(2, '0')}s`;
-}
-
-const roiText = (v) => `+${fmtUSD(v, 4)}`;
-
-/* a cycle day is a calendar date; print it as one whatever shape it arrives in */
-const DAY_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export const dayKey = (v) => String(v || '').slice(0, 10);
-export function fmtDay(v) {
-  const k = dayKey(v);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(k);
-  if (!m) return String(v || '—');
-  return `${m[3]} ${DAY_MONTHS[Number(m[2]) - 1] || m[2]} ${m[1]}`;
-}
-
-/* ---------------------------------------------------------------- markup */
-
-function planRow(plan) {
-  const start = sqlTime(plan.started_at);
-  const end = sqlTime(plan.ends_at);
-  const days = Number(plan.duration_days) || 7;
-  return `<div class="aprev-plan" data-plan="${esc(plan.id)}"
-      data-principal="${NUM(plan.principal)}" data-daily="${NUM(plan.daily_rate)}"
-      data-start="${start}" data-end="${end}" data-days="${days}"
-      data-accrued="${NUM(plan.accrued_amount)}">
+    <circle cx="${y[0].toFixed(1)}" cy="${y[1].toFixed(1)}" r="3.6" fill="${x}"/>
+    <text x="${n.l}" y="${s-5}" font-size="10" fill="#9ca3af">${M(fmtDay(L.day))}</text>
+    <text x="${r-n.r}" y="${s-5}" text-anchor="end" font-size="10" fill="#9ca3af">${M(fmtDay(D.day))}</text>
+  </svg>`}export function countdown(t){if(t<=0)return"Cycle completed";const e=Math.floor(t/1e3),a=Math.floor(e/86400),o=Math.floor(e%86400/3600),r=Math.floor(e%3600/60),s=e%60;return`${String(a).padStart(2,"0")}d ${String(o).padStart(2,"0")}h ${String(r).padStart(2,"0")}m ${String(s).padStart(2,"0")}s`}const J=t=>`+${$(t,4)}`,et=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];export const dayKey=t=>String(t||"").slice(0,10);export function fmtDay(t){const e=dayKey(t),a=/^(\d{4})-(\d{2})-(\d{2})$/.exec(e);return a?`${a[3]} ${et[Number(a[2])-1]||a[2]} ${a[1]}`:String(t||"\u2014")}function at(t){const e=sqlTime(t.started_at),a=sqlTime(t.ends_at),o=Number(t.duration_days)||7;return`<div class="aprev-plan" data-plan="${M(t.id)}"
+      data-principal="${c(t.principal)}" data-daily="${c(t.daily_rate)}"
+      data-start="${e}" data-end="${a}" data-days="${o}"
+      data-accrued="${c(t.accrued_amount)}">
     <div class="aprev-plan-main">
       <div class="aprev-plan-h">
         <span class="aprev-dot"></span>
-        <span class="aprev-plan-name">${esc(plan.plan || 'Plan')}</span>
-        <span class="aprev-milestone" data-milestone>Day 0/${days}</span>
+        <span class="aprev-plan-name">${M(t.plan||"Plan")}</span>
+        <span class="aprev-milestone" data-milestone>Day 0/${o}</span>
       </div>
       <div class="aprev-bar"><i data-bar style="width:0%"></i></div>
       <div class="aprev-plan-meta">
-        Principal ${fmtUSD(NUM(plan.principal), 0)} · ${Number((NUM(plan.daily_rate) || 0).toFixed(2))}% daily ·
-        <span data-timer class="aprev-timer">—</span>
+        Principal ${$(c(t.principal),0)} \xB7 ${Number((c(t.daily_rate)||0).toFixed(2))}% daily \xB7
+        <span data-timer class="aprev-timer">\u2014</span>
       </div>
     </div>
     <div class="aprev-roi">
       <span class="aprev-roi-lbl">Live ROI</span>
-      <b data-roi>${roiText(NUM(plan.accrued_amount))}</b>
+      <b data-roi>${J(c(t.accrued_amount))}</b>
     </div>
-  </div>`;
-}
-
-/* ------------------------------------------------------- 7-day milestones */
-
-function ordinal(n) {
-  const s = ['th', 'st', 'nd', 'rd'];
-  const v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
-}
-
-/** "Mon 23rd Nov · 12:00:00 PM" in the reader's own timezone. */
-export function fmtStamp(ms) {
-  const d = new Date(ms);
-  const wd = d.toLocaleDateString('en-GB', { weekday: 'short' });
-  const mon = d.toLocaleDateString('en-GB', { month: 'short' });
-  const ap = d.getHours() >= 12 ? 'PM' : 'AM';
-  const h = d.getHours() % 12 || 12;
-  const p = (x) => String(x).padStart(2, '0');
-  return `${wd} ${ordinal(d.getDate())} ${mon} · ${p(h)}:${p(d.getMinutes())}:${p(d.getSeconds())} ${ap}`;
-}
-
-/** Short clock for the "next milestone in" line. */
-function shortClock(ms) {
-  if (ms <= 0) return 'now';
-  const s = Math.floor(ms / 1000);
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  return d > 0 ? `${d}d ${String(h).padStart(2, '0')}h` : `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(sec).padStart(2, '0')}s`;
-}
-
-/**
- * The milestone ladder for one plan: 0/N → N/N in exact 86,400-second steps.
- * Step i lands at started_at + i × 86,400 s, which is why step 7 of a 7-day
- * Starter plan is exactly 604,800 s (168 h) after activation.
- */
-export function milestoneSteps(plan, now = Date.now()) {
-  const start = sqlTime(plan.started_at);
-  const end = sqlTime(plan.ends_at);
-  const days = Math.max(1, Number(plan.duration_days) || 7);
-  const dayMs = 86400000;
-  // a whole-day cycle is stepped in exact 86,400 s units; anything else is divided evenly
-  const stepMs = Math.abs(end - start - days * dayMs) < 3600000 ? dayMs : Math.max(1, (end - start) / days);
-  const steps = [];
-  for (let i = 0; i <= days; i++) {
-    const at = start + i * stepMs;
-    steps.push({
-      step: i,
-      total: days,
-      at,
-      pct: (i / days) * 100,
-      seconds: Math.round((i * stepMs) / 1000),
-      done: now >= at,
-    });
-  }
-  return { steps, start, end, days, stepMs, matured: now >= end };
-}
-
-/** The recorded result for the cycle day a milestone closes, if any.
-    Day N of a plan is the pool day the cycle started on + (N-1), so a row is
-    matched by date — never by array position, which silently mislabels a day
-    whenever an earlier cycle day has no row. */
-export function creditedForStep(plan, step, stepMs, start) {
-  const credited = Array.isArray(plan.daily_returns) ? plan.daily_returns : [];
-  if (!(step > 0)) return null;
-  const at = new Date(start + (step - 1) * stepMs).toISOString().slice(0, 10);
-  return credited.find((r) => dayKey(r.day) === at) || null;
-}
-
-/** State of one milestone: completed only when its 24 h window has elapsed AND
-    a result is recorded. A future step is pending and never carries a figure. */
-export function milestoneState(plan, step, now = Date.now()) {
-  const { steps, days, stepMs, start, end, matured } = milestoneSteps(plan, now);
-  const st = steps[Math.max(0, Math.min(days, Number(step) || 0))];
-  const final = step === days;
-  const elapsed = now >= st.at;
-  const row = creditedForStep(plan, step, stepMs, start);
-  const settled = final && (plan.net_profit !== null && plan.net_profit !== void 0 || plan.status === 'completed');
-  let status;
-  if (final) status = matured ? (settled ? 'matured' : 'payout_pending') : 'pending';
-  else if (step === 0) status = 'completed';
-  else if (elapsed && row) status = 'completed';
-  else if (elapsed) status = 'in_progress';
-  else status = 'pending';
-  let desc;
-  if (step === 0) desc = 'Plan activated — counter starts at 0.00 profit';
-  else if (final) {
-    desc = status === 'matured' ? 'Plan matured — capital + net profit paid'
-      : status === 'payout_pending' ? 'Plan matured — payout being prepared'
-        : 'Plan matures — capital + profit ready for payout';
-  } else desc = `Day ${step} ${status === 'completed' ? 'completed' : status === 'in_progress' ? 'in progress' : 'pending'}`;
-  return {
-    step, days, at: st.at, end, status, desc, final, matured,
-    amount: status === 'completed' && row ? Number(row.amount) || 0 : null,
-    day: row ? dayKey(row.day) : null,
-    net: final && settled ? Number(plan.net_profit) || 0 : null,
-    gross: final && settled && plan.gross_profit != null ? Number(plan.gross_profit) || 0 : null,
-    fee: final && settled && plan.fee_amount != null ? Number(plan.fee_amount) || 0 : null,
-    feePct: plan.fee_pct != null ? Number(plan.fee_pct) : null
-  };
-}
-
-function roiCellHtml(s) {
-  if (s.status === 'completed' && s.amount !== null) {
-    return `<span class="apms-step-roi${s.amount < 0 ? ' is-neg' : ''}" title="Credited for ${esc(fmtDay(s.day))}">${s.amount < 0 ? '−' : '+'}${fmtUSD(Math.abs(s.amount))}</span>`;
-  }
-  if (s.status === 'matured' && s.net !== null) {
-    const fee = s.fee ? ` · fee ${fmtUSD(s.fee, 2)}${s.feePct != null ? ` (${s.feePct}%)` : ''}` : '';
-    return `<span class="apms-step-roi" title="Gross ${s.gross !== null ? fmtUSD(s.gross, 2) : '—'}${fee}">net +${fmtUSD(s.net)}</span>`;
-  }
-  return '';
-}
-
-export function milestonePanelHtml(plan, now = Date.now()) {
-  const { steps, days } = milestoneSteps(plan, now);
-  const rows = steps.map((st) => {
-    const state = milestoneState(plan, st.step, now);
-    const final = st.step === days;
-    return `<li class="apms-step${final ? ' apms-final' : ''}${state.status === 'in_progress' ? ' current' : ''}" data-step="${st.step}" data-state="${state.status}">
+  </div>`}function nt(t){const e=["th","st","nd","rd"],a=t%100;return t+(e[(a-20)%10]||e[a]||e[0])}export function fmtStamp(t){const e=new Date(t),a=e.toLocaleDateString("en-GB",{weekday:"short"}),o=e.toLocaleDateString("en-GB",{month:"short"}),r=e.getHours()>=12?"PM":"AM",s=e.getHours()%12||12,n=d=>String(d).padStart(2,"0");return`${a} ${nt(e.getDate())} ${o} \xB7 ${n(s)}:${n(e.getMinutes())}:${n(e.getSeconds())} ${r}`}function st(t){if(t<=0)return"now";const e=Math.floor(t/1e3),a=Math.floor(e/86400),o=Math.floor(e%86400/3600),r=Math.floor(e%3600/60),s=e%60;return a>0?`${a}d ${String(o).padStart(2,"0")}h`:`${String(o).padStart(2,"0")}h ${String(r).padStart(2,"0")}m ${String(s).padStart(2,"0")}s`}export function milestoneSteps(t,e=Date.now()){const a=sqlTime(t.started_at),o=sqlTime(t.ends_at),r=Math.max(1,Number(t.duration_days)||7),s=864e5,n=Math.abs(o-a-r*s)<36e5?s:Math.max(1,(o-a)/r),d=[];for(let m=0;m<=r;m++){const h=a+m*n;d.push({step:m,total:r,at:h,pct:m/r*100,seconds:Math.round(m*n/1e3),done:e>=h})}return{steps:d,start:a,end:o,days:r,stepMs:n,matured:e>=o}}export function creditedForStep(t,e,a,o){const r=Array.isArray(t.daily_returns)?t.daily_returns:[];if(!(e>0))return null;const s=new Date(o+(e-1)*a).toISOString().slice(0,10);return r.find(n=>dayKey(n.day)===s)||null}export function milestoneState(t,e,a=Date.now()){const{steps:o,days:r,stepMs:s,start:n,end:d,matured:m}=milestoneSteps(t,a),h=o[Math.max(0,Math.min(r,Number(e)||0))],v=e===r,w=a>=h.at,f=creditedForStep(t,e,s,n),b=v&&(t.net_profit!==null&&t.net_profit!==void 0||t.status==="completed");let p;v?p=m?b?"matured":"payout_pending":"pending":e===0||w&&f?p="completed":w?p="in_progress":p="pending";let l;return e===0?l="Plan activated \u2014 counter starts at 0.00 profit":v?l=p==="matured"?"Plan matured \u2014 capital + net profit paid":p==="payout_pending"?"Plan matured \u2014 payout being prepared":"Plan matures \u2014 capital + profit ready for payout":l=`Day ${e} ${p==="completed"?"completed":p==="in_progress"?"in progress":"pending"}`,{step:e,days:r,at:h.at,end:d,status:p,desc:l,final:v,matured:m,amount:p==="completed"&&f?Number(f.amount)||0:null,day:f?dayKey(f.day):null,net:v&&b?Number(t.net_profit)||0:null,gross:v&&b&&t.gross_profit!=null?Number(t.gross_profit)||0:null,fee:v&&b&&t.fee_amount!=null?Number(t.fee_amount)||0:null,feePct:t.fee_pct!=null?Number(t.fee_pct):null}}function W(t){if(t.status==="completed"&&t.amount!==null)return`<span class="apms-step-roi${t.amount<0?" is-neg":""}" title="Credited for ${M(fmtDay(t.day))}">${t.amount<0?"\u2212":"+"}${$(Math.abs(t.amount))}</span>`;if(t.status==="matured"&&t.net!==null){const e=t.fee?` \xB7 fee ${$(t.fee,2)}${t.feePct!=null?` (${t.feePct}%)`:""}`:"";return`<span class="apms-step-roi" title="Gross ${t.gross!==null?$(t.gross,2):"\u2014"}${e}">net +${$(t.net)}</span>`}return""}export function milestonePanelHtml(t,e=Date.now()){const{steps:a,days:o}=milestoneSteps(t,e),r=a.map(s=>{const n=milestoneState(t,s.step,e);return`<li class="apms-step${s.step===o?" apms-final":""}${n.status==="in_progress"?" current":""}" data-step="${s.step}" data-state="${n.status}">
       <span class="apms-dot"></span>
       <div class="apms-step-main">
-        <div class="apms-step-h"><b>${st.step}/${days}</b><span data-desc>${esc(state.desc)}</span></div>
-        <div class="apms-step-meta">${st.seconds.toLocaleString('en-US')} s counted${st.step ? ` · ${Math.round(st.seconds / 3600)} h` : ''}</div>
+        <div class="apms-step-h"><b>${s.step}/${o}</b><span data-desc>${M(n.desc)}</span></div>
+        <div class="apms-step-meta">${s.seconds.toLocaleString("en-US")} s counted${s.step?` \xB7 ${Math.round(s.seconds/3600)} h`:""}</div>
       </div>
-      <span data-roi-cell>${roiCellHtml(state)}</span>
-      <time class="apms-step-t" datetime="${new Date(st.at).toISOString()}">${fmtStamp(st.at)}</time>
-    </li>`;
-  }).join('');
-
-  return `<div class="apms-head">
+      <span data-roi-cell>${W(n)}</span>
+      <time class="apms-step-t" datetime="${new Date(s.at).toISOString()}">${fmtStamp(s.at)}</time>
+    </li>`}).join("");return`<div class="apms-head">
       <div>
-        <div class="apms-title">Day milestones · ${esc(plan.plan || 'Plan')}</div>
-        <div class="apms-sub" data-ms-sub>Day 0/${days} · 0% complete</div>
+        <div class="apms-title">Day milestones \xB7 ${M(t.plan||"Plan")}</div>
+        <div class="apms-sub" data-ms-sub>Day 0/${o} \xB7 0% complete</div>
       </div>
       <span class="apms-badge" data-ms-badge>Running</span>
     </div>
     <div class="apms-progress"><i data-ms-bar style="width:0%"></i></div>
-    <div class="apms-next" data-ms-next>Next milestone in —</div>
-    <ol class="apms-list">${rows}</ol>`;
-}
-
-/** Mount a live milestone panel. A step becomes "completed" only when its
-    ‎86,400 s block has elapsed AND a result is recorded; future steps stay
-    pending with no figure, and an elapsed-but-unclosed day reads "in progress". */
-export function renderMilestonePanel(host, plan) {
-  if (!host) return null;
-  const bounds = milestoneSteps(plan, Date.now());
-  if (!bounds.start || !bounds.end || bounds.end <= bounds.start) {
-    host.innerHTML = '';
-    return null;
-  }
-  host.classList.add('apms');
-  host.innerHTML = milestonePanelHtml(plan, Date.now());
-
-  const sub = host.querySelector('[data-ms-sub]');
-  const badge = host.querySelector('[data-ms-badge]');
-  const bar = host.querySelector('[data-ms-bar]');
-  const next = host.querySelector('[data-ms-next]');
-  const rows = [...host.querySelectorAll('[data-step]')];
-
-  const paintRow = (row, step, now) => {
-    const s = milestoneState(plan, step, now);
-    row.dataset.state = s.status;
-    row.classList.toggle('done', s.status === 'completed' || s.status === 'matured');
-    row.classList.toggle('current', s.status === 'in_progress' || s.status === 'payout_pending');
-    row.classList.toggle('final-done', s.status === 'matured');
-    const desc = row.querySelector('[data-desc]');
-    if (desc) desc.textContent = s.desc;
-    const cell = row.querySelector('[data-roi-cell]');
-    if (!cell) return;
-    cell.innerHTML = roiCellHtml(s);
-  };
-
-  let painted = -1;
-  const tick = () => {
-    if (!document.body.contains(host)) { clearInterval(timer); return; }
-    const now = Date.now();
-    const { steps, days, matured } = milestoneSteps(plan, now);
-    const doneIndex = steps.filter((s) => s.done).length - 1;
-
-    if (doneIndex !== painted) {
-      painted = doneIndex;
-      const pctDone = Math.min(100, (doneIndex / days) * 100);
-      if (bar) bar.style.width = `${pctDone.toFixed(2)}%`;
-      if (sub) {
-        sub.textContent = matured
-          ? `${days}/${days} · 100% complete`
-          : `Day ${Math.max(0, doneIndex)}/${days} · ${pctDone.toFixed(2)}% complete`;
-      }
-      if (badge) {
-        const settled = plan.net_profit !== null && plan.net_profit !== void 0 || plan.status === 'completed';
-        badge.textContent = matured ? (settled ? 'Completed · paid' : 'Matured · payout pending') : 'Running';
-        badge.className = `apms-badge${matured && settled ? ' apms-badge-done' : ''}`;
-      }
-    }
-    rows.forEach((row, i) => paintRow(row, i, now));
-
-    if (next) {
-      if (matured) next.textContent = 'Cycle complete — 100% reached, profit locked and queued for payout.';
-      else {
-        const upcoming = steps.find((s) => !s.done);
-        next.textContent = upcoming
-          ? `Next milestone ${upcoming.step}/${days} in ${shortClock(upcoming.at - now)}`
-          : '';
-      }
-    }
-  };
-
-  tick();
-  const timer = setInterval(tick, 1000);
-  host._apMsStop = () => clearInterval(timer);
-  return { stop: () => clearInterval(timer) };
-}
-
-/* ------------------------------------------------------------------ card */
-
-export async function renderLedgerCard(host, { days = 30, showPlans = true, height = 208, publicView = false } = {}) {
-  if (!host) return null;
-  const [revenue, me] = await Promise.all([
-    api(`/api/revenue/series?days=${days}`).catch(() => null),
-    api('/api/me').catch(() => ({ user: null })),
-  ]);
-  const rev = revenue || { series: [], up: true, total: 0, target: 0, today: null };
-  const up = rev.up !== false;
-  const series = rev.series || [];
-  const upDays = series.filter((d) => NUM(d.net_return) >= 0).length;
-  const bestDay = series.reduce((best, d) => (!best || NUM(d.net_return) > NUM(best.net_return) ? d : best), null);
-  /* only the signed-in investor's own plans — never another account's */
-  const uid = me && me.user && me.user.id;
-  const plans = ((me && me.investments) || []).filter((i) => i.status === 'active' && (i.user_id == null || uid == null || Number(i.user_id) === Number(uid)));
-  const latest = rev.latest || rev.today || null;
-  const today = rev.today || null;
-  const shown = today || latest;
-  const cycleSettled = !!(rev.cycle && rev.cycle.settled);
-  const cycleState = today ? (cycleSettled ? 'closed' : 'live') : '';
-  const dayLabel = today ? "Today's revenue" : (latest ? `Latest revenue · ${fmtDay(latest.day)}` : 'Latest revenue');
-
-  const total = NUM(me && me.todayEstimate);
-  const perSecond = NUM(me && me.perSecond);
-  const liveBase = NUM(me && me.liveEarnings);
-
-  host.innerHTML = `
-  <div class="aprev${up ? '' : ' down'}" data-aprev>
+    <div class="apms-next" data-ms-next>Next milestone in \u2014</div>
+    <ol class="apms-list">${r}</ol>`}export function renderMilestonePanel(t,e){if(!t)return null;const a=milestoneSteps(e,Date.now());if(!a.start||!a.end||a.end<=a.start)return t.innerHTML="",null;t.classList.add("apms"),t.innerHTML=milestonePanelHtml(e,Date.now());const o=t.querySelector("[data-ms-sub]"),r=t.querySelector("[data-ms-badge]"),s=t.querySelector("[data-ms-bar]"),n=t.querySelector("[data-ms-next]"),d=[...t.querySelectorAll("[data-step]")],m=(f,b,p)=>{const l=milestoneState(e,b,p);f.dataset.state=l.status,f.classList.toggle("done",l.status==="completed"||l.status==="matured"),f.classList.toggle("current",l.status==="in_progress"||l.status==="payout_pending"),f.classList.toggle("final-done",l.status==="matured");const x=f.querySelector("[data-desc]");x&&(x.textContent=l.desc);const g=f.querySelector("[data-roi-cell]");g&&(g.innerHTML=W(l))};let h=-1;const v=()=>{if(!document.body.contains(t)){clearInterval(w);return}const f=Date.now(),{steps:b,days:p,matured:l}=milestoneSteps(e,f),x=b.filter(g=>g.done).length-1;if(x!==h){h=x;const g=Math.min(100,x/p*100);if(s&&(s.style.width=`${g.toFixed(2)}%`),o&&(o.textContent=l?`${p}/${p} \xB7 100% complete`:`Day ${Math.max(0,x)}/${p} \xB7 ${g.toFixed(2)}% complete`),r){const y=e.net_profit!==null&&e.net_profit!==void 0||e.status==="completed";r.textContent=l?y?"Completed \xB7 paid":"Matured \xB7 payout pending":"Running",r.className=`apms-badge${l&&y?" apms-badge-done":""}`}}if(d.forEach((g,y)=>m(g,y,f)),n)if(l)n.textContent="Cycle complete \u2014 100% reached, profit locked and queued for payout.";else{const g=b.find(y=>!y.done);n.textContent=g?`Next milestone ${g.step}/${p} in ${st(g.at-f)}`:""}};v();const w=setInterval(v,1e3);return t._apMsStop=()=>clearInterval(w),{stop:()=>clearInterval(w)}}export async function renderLedgerCard(t,{days:e=30,showPlans:a=!0,height:o=208,publicView:r=!1}={}){if(!t)return null;const[s,n]=await Promise.all([E(`/api/revenue/series?days=${e}`).catch(()=>null),E("/api/me").catch(()=>({user:null}))]),d=s||{series:[],up:!0,total:0,target:0,today:null},m=d.up!==!1,h=d.series||[],v=h.filter(i=>c(i.net_return)>=0).length,w=h.reduce((i,u)=>!i||c(u.net_return)>c(i.net_return)?u:i,null),f=n&&n.user&&n.user.id,b=(n&&n.investments||[]).filter(i=>i.status==="active"&&(i.user_id==null||f==null||Number(i.user_id)===Number(f))),p=d.latest||d.today||null,l=d.today||null,x=l||p,g=!!(d.cycle&&d.cycle.settled),y=l?g?"closed":"live":"",L=l?"Today's revenue":p?`Latest revenue \xB7 ${fmtDay(p.day)}`:"Latest revenue",D=c(n&&n.todayEstimate),F=c(n&&n.perSecond),_=c(n&&n.liveEarnings);t.innerHTML=`
+  <div class="aprev${m?"":" down"}" data-aprev>
     <div class="aprev-head">
       <div class="aprev-total-wrap">
-        <div class="aprev-total numeric" data-rev-total>${fmtUSD(rev.total, 2)}</div>
-        <div class="aprev-total-lbl">cumulative revenue · last ${rev.series.length || days} days</div>
+        <div class="aprev-total numeric" data-rev-total>${$(d.total,2)}</div>
+        <div class="aprev-total-lbl">cumulative revenue \xB7 last ${d.series.length||e} days</div>
       </div>
-      <span class="aprev-badge" title="${today ? `${cycleSettled ? "Today's cycle has closed (23:00 UTC)" : "Today's cycle is live — the desk settles at 23:00 UTC"}` : (latest ? `Latest closed cycle · ${fmtDay(latest.day)}` : 'No cycle has closed yet')}">
-        <i class="aprev-live-dot"></i>${today ? `${up ? 'Profit today' : 'Loss today'} · ${cycleState}` : (latest ? (up ? 'Latest cycle in profit' : 'Latest cycle at a loss') : 'Awaiting cycle')}
+      <span class="aprev-badge" title="${l?`${g?"Today's cycle has closed (23:00 UTC)":"Today's cycle is live \u2014 the desk settles at 23:00 UTC"}`:p?`Latest closed cycle \xB7 ${fmtDay(p.day)}`:"No cycle has closed yet"}">
+        <i class="aprev-live-dot"></i>${l?`${m?"Profit today":"Loss today"} \xB7 ${y}`:p?m?"Latest cycle in profit":"Latest cycle at a loss":"Awaiting cycle"}
       </span>
     </div>
 
-    <div class="aprev-chart" data-rev-chart>${revenueChartSvg(rev.series, { up, target: NUM(rev.target), height })}</div>
+    <div class="aprev-chart" data-rev-chart>${revenueChartSvg(d.series,{up:m,target:c(d.target),height:o})}</div>
 
     <div class="aprev-strip">
       <div class="aprev-strip-tile">
-        <span class="aprev-strip-lbl">${dayLabel}</span>
-        <b class="numeric">${shown ? fmtUSD(shown.revenue, 0) : '—'}</b>
+        <span class="aprev-strip-lbl">${L}</span>
+        <b class="numeric">${x?$(x.revenue,0):"\u2014"}</b>
       </div>
       <div class="aprev-strip-tile">
-        <span class="aprev-strip-lbl">${today ? `Day result · ${cycleState}` : 'Latest day result'}</span>
-        <b class="numeric ${shown && NUM(shown.net_return) < 0 ? 'aprev-neg' : 'aprev-pos'}">${shown ? `${NUM(shown.net_return) >= 0 ? '+' : ''}${NUM(shown.net_return).toFixed(2)}%` : '—'}</b>
+        <span class="aprev-strip-lbl">${l?`Day result \xB7 ${y}`:"Latest day result"}</span>
+        <b class="numeric ${x&&c(x.net_return)<0?"aprev-neg":"aprev-pos"}">${x?`${c(x.net_return)>=0?"+":""}${c(x.net_return).toFixed(2)}%`:"\u2014"}</b>
       </div>
-      ${publicView ? `<div class="aprev-strip-tile">
+      ${r?`<div class="aprev-strip-tile">
         <span class="aprev-strip-lbl">Best day</span>
-        <b class="numeric aprev-pos">${bestDay ? `+${NUM(bestDay.net_return).toFixed(2)}%` : '—'}</b>
+        <b class="numeric aprev-pos">${w?`+${c(w.net_return).toFixed(2)}%`:"\u2014"}</b>
       </div>
       <div class="aprev-strip-tile">
         <span class="aprev-strip-lbl">Days in profit</span>
-        <b class="numeric">${upDays}/${rev.series.length || days}</b>
-      </div>` : `<div class="aprev-strip-tile">
+        <b class="numeric">${v}/${d.series.length||e}</b>
+      </div>`:`<div class="aprev-strip-tile">
         <span class="aprev-strip-lbl">Your live earnings</span>
-        <b class="numeric" data-live-total>${fmtUSD(liveBase, 4)}</b>
+        <b class="numeric" data-live-total>${$(_,4)}</b>
       </div>
       <div class="aprev-strip-tile">
         <span class="aprev-strip-lbl">Today's estimate</span>
-        <b class="numeric" data-today-live>${fmtUSD(total, 2)}</b>
+        <b class="numeric" data-today-live>${$(D,2)}</b>
       </div>`}
     </div>
 
-    ${showPlans ? `
+    ${a?`
     <div class="aprev-plans">
       <div class="aprev-plans-h">
-        <span>My active investment plans (<b data-plan-count>${plans.length}</b>)</span>
+        <span>My active investment plans (<b data-plan-count>${b.length}</b>)</span>
         <a href="/active-plans">Manage</a>
       </div>
       <div data-plan-list>
-        ${plans.length ? plans.map(planRow).join('')
-          : `<div class="aprev-no-plans">
+        ${b.length?b.map(at).join(""):`<div class="aprev-no-plans">
                <b>No plan is running yet.</b>
                <span>Activate a strategy and this card starts counting your profit, second by second.</span>
                <a class="aprev-cta" href="/invest">Open a plan</a>
              </div>`}
       </div>
-    </div>` : ''}
-  </div>`;
-
-  /* ------------------------------------------------------------- live tick */
-  const card = host.querySelector('[data-aprev]');
-  if (!card) return null;
-  const rows = [...card.querySelectorAll('[data-plan]')];
-  const totalActive = rows.reduce((s, r) => s + NUM(r.dataset.principal), 0);
-  const liveTotalEl = card.querySelector('[data-live-total]');
-  const todayEl = card.querySelector('[data-today-live]');
-  const startedAt = Date.now();
-
-  /* each plan earns its share of the day's pool: pool ÷ 86400 × (capital ÷ total capital),
-     and falls back to the plan's own daily rate before the first pool cycle lands */
-  rows.forEach((row) => {
-    const principal = NUM(row.dataset.principal);
-    const dailyPct = NUM(row.dataset.daily);
-    const share = totalActive > 0 ? principal / totalActive : 0;
-    const fromPool = (total / 86400) * share;
-    row._ratePerSecond = fromPool > 0 ? fromPool : (principal * (dailyPct / 100)) / 86400;
-    row._accrued = NUM(row.dataset.accrued);
-  });
-
-  const tick = () => {
-    if (!document.body.contains(card)) { stop(); return; }
-    const now = Date.now();
-
-    if (liveTotalEl) liveTotalEl.textContent = fmtUSD(liveBase + perSecond * ((now - startedAt) / 1000), 4);
-    if (todayEl) todayEl.textContent = fmtUSD(total + perSecond * ((now - startedAt) / 1000), 2);
-
-    rows.forEach((row) => {
-      const start = NUM(row.dataset.start);
-      const end = NUM(row.dataset.end);
-      const days = NUM(row.dataset.days) || 7;
-      const totalSecs = Math.max(1, (end - start) / 1000);
-      const doneSecs = Math.min(totalSecs, Math.max(0, (now - start) / 1000));
-      const mature = now >= end;
-
-      /* the counter runs off the wall clock (no drift when the tab sleeps)
-         and locks at maturity, exactly like the payout engine */
-      if (!mature) row._shown = row._accrued + row._ratePerSecond * ((now - startedAt) / 1000);
-      else if (row._shown == null) row._shown = row._accrued;
-      const shown = row._shown;
-
-      const roiEl = row.querySelector('[data-roi]');
-      const timerEl = row.querySelector('[data-timer]');
-      const milestoneEl = row.querySelector('[data-milestone]');
-      const barEl = row.querySelector('[data-bar]');
-
-      if (roiEl) roiEl.textContent = roiText(shown);
-      if (timerEl) timerEl.textContent = mature ? 'Cycle completed' : `⏱ ${countdown(end - now)} left`;
-      if (milestoneEl) {
-        /* a row with no start date must read Day 1, never a bogus Day 7/7 */
-        const dayNow = start > 0 ? Math.min(days, Math.floor(doneSecs / 86400)) : 0;
-        milestoneEl.textContent = `Day ${Math.max(1, dayNow || 1)}/${days}`;
-      }
-      if (barEl) barEl.style.width = `${Math.min(100, (doneSecs / totalSecs) * 100).toFixed(2)}%`;
-    });
-  };
-
-  tick();
-  const timer = setInterval(tick, 1000);
-
-  /* the revenue series only needs refreshing once in a while */
-  const refresh = setInterval(async () => {
-    if (!document.body.contains(card)) return;
-    try {
-      const fresh = await api(`/api/revenue/series?days=${days}`);
-      if (!fresh || !fresh.series) return;
-      const chartEl = card.querySelector('[data-rev-chart]');
-      const totalEl = card.querySelector('[data-rev-total]');
-      if (chartEl) chartEl.innerHTML = revenueChartSvg(fresh.series, { up: fresh.up !== false, target: NUM(fresh.target), height });
-      if (totalEl) totalEl.textContent = fmtUSD(fresh.total, 2);
-      card.classList.toggle('down', fresh.up === false);
-    } catch (_) { /* offline: keep the last curve */ }
-  }, 5 * 60000);
-
-  const stop = () => { clearInterval(timer); clearInterval(refresh); };
-  host._apLedgerStop = stop;
-  return { stop, refresh: tick };
-}
-
-/* ----------------------------------------------------------------- styles */
-
-export function injectLedgerStyles() {
-  if (document.getElementById('ap-ledger-style')) return;
-  const st = document.createElement('style');
-  st.id = 'ap-ledger-style';
-  st.textContent = `
+    </div>`:""}
+  </div>`;const S=t.querySelector("[data-aprev]");if(!S)return null;const N=[...S.querySelectorAll("[data-plan]")],A=N.reduce((i,u)=>i+c(u.dataset.principal),0),I=S.querySelector("[data-live-total]"),H=S.querySelector("[data-today-live]"),P=Date.now();N.forEach(i=>{const u=c(i.dataset.principal),k=c(i.dataset.daily),z=A>0?u/A:0,C=D/86400*z;i._ratePerSecond=C>0?C:u*(k/100)/86400,i._accrued=c(i.dataset.accrued)});const q=()=>{if(!document.body.contains(S)){T();return}const i=Date.now();I&&(I.textContent=$(_+F*((i-P)/1e3),4)),H&&(H.textContent=$(D+F*((i-P)/1e3),2)),N.forEach(u=>{const k=c(u.dataset.start),z=c(u.dataset.end),C=c(u.dataset.days)||7,j=Math.max(1,(z-k)/1e3),B=Math.min(j,Math.max(0,(i-k)/1e3)),O=i>=z;O?u._shown==null&&(u._shown=u._accrued):u._shown=u._accrued+u._ratePerSecond*((i-P)/1e3);const Q=u._shown,R=u.querySelector("[data-roi]"),G=u.querySelector("[data-timer]"),U=u.querySelector("[data-milestone]"),Z=u.querySelector("[data-bar]");if(R&&(R.textContent=J(Q)),G&&(G.textContent=O?"Cycle completed":`\u23F1 ${countdown(z-i)} left`),U){const V=k>0?Math.min(C,Math.floor(B/86400)):0;U.textContent=`Day ${Math.max(1,V||1)}/${C}`}Z&&(Z.style.width=`${Math.min(100,B/j*100).toFixed(2)}%`)})};q();const Y=setInterval(q,1e3),K=setInterval(async()=>{if(document.body.contains(S))try{const i=await E(`/api/revenue/series?days=${e}`);if(!i||!i.series)return;const u=S.querySelector("[data-rev-chart]"),k=S.querySelector("[data-rev-total]");u&&(u.innerHTML=revenueChartSvg(i.series,{up:i.up!==!1,target:c(i.target),height:o})),k&&(k.textContent=$(i.total,2)),S.classList.toggle("down",i.up===!1)}catch{}},5*6e4),T=()=>{clearInterval(Y),clearInterval(K)};return t._apLedgerStop=T,{stop:T,refresh:q}}export function injectLedgerStyles(){if(document.getElementById("ap-ledger-style"))return;const t=document.createElement("style");t.id="ap-ledger-style",t.textContent=`
   .aprev{border:1px solid #e6e8ee;border-radius:16px;background:#fff;padding:16px 16px 6px;box-shadow:0 1px 2px #1018280a,0 18px 40px -34px #10182859}
   .aprev-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
   .aprev-total{font-family:var(--font-display);font-size:24px;font-weight:700;letter-spacing:-.02em;line-height:1.1;color:#0f172a}
@@ -620,6 +191,4 @@ export function injectLedgerStyles() {
     .apms-step-t{width:100%;text-align:left;padding-left:22px;margin-top:-2px}
   }
   @media(prefers-reduced-motion:reduce){.apms-step.current .apms-dot:after{animation:none}.apms-progress i{transition:none}}
-  `;
-  document.head.appendChild(st);
-}
+  `,document.head.appendChild(t)}
