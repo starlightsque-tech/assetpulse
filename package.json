@@ -1,7 +1,7 @@
 {
   "name": "assetpulse-site",
   "private": true,
-  "version": "2026.12.18-2347",
+  "version": "2026.12.18-2358",
   "description": "AssetPulse static site — no build step. Plain HTML + committed CSS/JS; the on-ramp pages talk to the API Worker.",
   "scripts": {
     "test:direct-pg": "node tools/test-direct-pg.mjs"
