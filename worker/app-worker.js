@@ -28679,13 +28679,15 @@ function apSlipAmountFromText(text) {
   const badLine = /\b(fee|fees|gas|network fee|balance|available|limit|rate|price|total fee|wallet balance)\b/i;
   const strongLine = /\b(amount sent|sent amount|you sent|amount paid|paid amount|amount transferred|transferred amount|deposit amount|amount deposited|total amount|total paid|total sent|amount)\b/i;
   const goodLine = /\b(amount|sent|send|paid|pay|transferred|transfer|deposit|deposited|received|value|total)\b/i;
+  const walletLine = /^\s*[-+]?\s*\d[\d,]*(?:\.\d+)?\s*(?:USDT|USDC|USD|Tether)/i;
   const found = [];
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const prev = i > 0 ? lines[i - 1] : "";
     if (badLine.test(line)) continue;
     const contextual = strongLine.test(line) || strongLine.test(prev) && !badLine.test(prev);
-    if (!goodLine.test(line) && !contextual) continue;
+    const isWallet = walletLine.test(line);
+    if (!goodLine.test(line) && !contextual && !isWallet) continue;
     if (/\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}:\d{2}|0x[0-9a-f]{8,}|[T1-9A-HJ-NP-Za-km-z]{34,}|bc1[a-z0-9]{20,})\b/i.test(line)) continue;
     const m = line.match(/(?:^|[^0-9a-zA-Z])(\d[\d,]*(?:\.\d+)?)/);
     if (!m) continue;
@@ -28696,6 +28698,7 @@ function apSlipAmountFromText(text) {
       if (contextual) score += 2;
       if (/(amount sent|you sent|amount paid|total amount|total paid|total sent|deposit amount)/i.test(line + " " + prev)) score += 2;
       if (/(USDT|USDC|USD|Tether|\$|₮)/i.test(line)) score += 1;
+      if (isWallet) score += 2;
       if (/(received|value)/i.test(line)) score -= 1;
       found.push({ n: n4, line, score });
     }
