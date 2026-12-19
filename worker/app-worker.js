@@ -19535,6 +19535,7 @@ function pageArticles(data) {
     const title = String(a.title || "").trim();
     if (!link || !title) continue;
     const id = String(a.article_id || link);
+    const blob = `${title} ${String(a.description || "")}`;
     out.push({
       id,
       title,
@@ -19544,14 +19545,68 @@ function pageArticles(data) {
       source: String(a.source_name || a.source_id || "Newsdata.io"),
       published_at: String(a.pubDate || "").trim(),
       published_ms: Date.parse(String(a.pubDate || "").replace(" ", "T") + "Z") || Date.now(),
-      sentiment: ["positive", "negative", "neutral"].includes(a.sentiment) ? a.sentiment : "neutral",
-      coins: Array.isArray(a.coin) ? a.coin.slice(0, 4).map((c) => String(c).toUpperCase()) : [],
+      sentiment: ["positive", "negative", "neutral"].includes(a.sentiment) ? a.sentiment : apSentimentFor(blob),
+      coins: Array.isArray(a.coin) && a.coin.length ? a.coin.slice(0, 4).map((c) => String(c).toUpperCase()) : apExtractCoins(blob),
       category: Array.isArray(a.category) ? a.category.slice(0, 3).map((c) => String(c)) : []
     });
   }
   return out;
 }
 __name(pageArticles, "pageArticles");
+var AP_COIN_PATTERNS = [
+  ["BTC", /\b(bitcoin|btc)\b/i],
+  ["ETH", /\b(ethereum|ether)\b/i],
+  ["USDT", /\b(tether|usdt)\b/i],
+  ["USDC", /\b(usdc|usd coin)\b/i],
+  ["SOL", /\b(solana)\b/i],
+  ["XRP", /\b(xrp|ripple)\b/i],
+  ["BNB", /\b(bnb|binance coin)\b/i],
+  ["ADA", /\b(cardano)\b/i],
+  ["DOGE", /\b(dogecoin|doge)\b/i],
+  ["TRX", /\b(tron)\b/i],
+  ["AVAX", /\b(avalanche)\b/i],
+  ["LINK", /\bchainlink\b/i],
+  ["DOT", /\bpolkadot\b/i],
+  ["MATIC", /\bpolygon\b/i],
+  ["LTC", /\blitecoin\b/i],
+  ["SHIB", /\bshiba inu\b/i],
+  ["UNI", /\buniswap\b/i],
+  ["AAVE", /\baave\b/i],
+  ["MKR", /\bmakerdao\b/i],
+  ["SNT", /\bstatus network\b/i],
+  ["TON", /\btoncoin\b/i],
+  ["SUI", /\bsui network\b/i],
+  ["ARB", /\barbitrum\b/i],
+  ["OP", /\boptimism\b/i],
+  ["PEPE", /\bpepe\b/i],
+  ["ATOM", /\bcosmos\b/i]
+];
+function apExtractCoins(text) {
+  const s2 = String(text || "");
+  const out = [];
+  for (const [sym, re] of AP_COIN_PATTERNS) if (re.test(s2) && !out.includes(sym)) out.push(sym);
+  const tick = /\$([A-Z]{2,6})\b/g;
+  let m;
+  while (m = tick.exec(s2)) {
+    const sym = m[1];
+    if (!out.includes(sym) && !["USD", "USDT", "USDC", "CEO", "ETF", "SEC", "FED"].includes(sym)) out.push(sym);
+  }
+  return out.slice(0, 6);
+}
+__name(apExtractCoins, "apExtractCoins");
+function apCryptoRelevant(text) {
+  const s2 = String(text || "").toLowerCase();
+  if (/\b(bitcoin|btc|ethereum|ether|eth|crypto|cryptocurrency|blockchain|defi|web3|altcoin|stablecoin|solana|xrp|ripple|cardano|dogecoin|tether|usdt|usdc|binance|coinbase|tokeniz\w*|nft|halving|on-chain|onchain|digital asset)\b/.test(s2)) return true;
+  return /\b(etf|mining|wallet|exchange|token|ledger|staking)\b/.test(s2) && /\b(coin|digital|chain|market|fund|price)\b/.test(s2);
+}
+__name(apCryptoRelevant, "apCryptoRelevant");
+function apSentimentFor(text) {
+  const s2 = String(text || "").toLowerCase();
+  if (/\b(crash|plunge|hack|exploit|lawsuit|ban|fraud|sue|sues|decline|falls?|drops?|slump|bearish|selloff|loss|losses|warning|warns?|risk|liquidat\w*)\b/.test(s2)) return "negative";
+  if (/\b(surge|soar|rally|gain|gains|jump|jumps|record|bullish|adopt\w*|approv\w*|partnership|launch\w*|rise|rises|high|inflow|inflows|buy|buys|etf approval)\b/.test(s2)) return "positive";
+  return "neutral";
+}
+__name(apSentimentFor, "apSentimentFor");
 function mergeArticles(...lists) {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
@@ -19574,13 +19629,14 @@ function insightsFor(articles) {
   const sourceCount = /* @__PURE__ */ new Map();
   for (const a of articles) {
     tally[a.sentiment] = (tally[a.sentiment] || 0) + 1;
-    for (const c of a.coins) coinCount.set(c, (coinCount.get(c) || 0) + 1);
+    const coins = Array.isArray(a.coins) && a.coins.length ? a.coins : apExtractCoins(`${a.title || ""} ${a.description || ""}`);
+    for (const c of coins) coinCount.set(c, (coinCount.get(c) || 0) + 1);
     if (a.source) sourceCount.set(a.source, (sourceCount.get(a.source) || 0) + 1);
   }
   const total = articles.length || 1;
   const top_coins = [...coinCount.entries()].sort((x, y) => y[1] - x[1]).slice(0, 8).map(([coin, count]) => ({ coin, count }));
   const top_sources = [...sourceCount.entries()].sort((x, y) => y[1] - x[1]).slice(0, 6).map(([source, count]) => ({ source, count }));
-  const price = articles.filter((a) => a.category.includes("top") || a.category.includes("business")).length;
+  const price = articles.filter((a) => (a.category || []).includes("top") || (a.category || []).includes("business")).length;
   return {
     total: articles.length,
     positive: Math.round(tally.positive / total * 100),
@@ -19628,28 +19684,58 @@ async function fetchPages(key, maxPages = MAX_PAGES) {
   return { collected, pages, lastError };
 }
 __name(fetchPages, "fetchPages");
-async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
-  const key = env.NEWS_API_KEY || env.NEWSDATA || env.NEWS;
-  if (!key) return { ok: false, error: "news_feed_not_configured" };
-  const { collected, pages, lastError } = await fetchPages(key, maxPages);
-  if (!collected.length) {
-    return { ok: false, error: String(lastError || "empty_feed").slice(0, 200) };
-  }
-  const previous = (await readCache(env))?.payload?.articles || [];
-  const articles = mergeArticles(collected, previous);
-  const payload = {
-    articles,
-    insights: insightsFor(articles),
-    source: "newsdata.io \xB7 crypto wire",
-    pages_fetched: pages,
-    updated_at: (/* @__PURE__ */ new Date()).toISOString()
-  };
+async function writeNewsCache(env, payload) {
   try {
     await ensureNewsLive(env.DB);
     await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(JSON.stringify(payload), Date.now()).run();
   } catch (_) {
   }
+}
+__name(writeNewsCache, "writeNewsCache");
+async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
+  const previous = (await readCache(env))?.payload?.articles || [];
+  const errors = [];
+  let collected = [];
+  let pages = 0;
+  let source = "";
+  const apiKey = newsApiKey(env);
+  if (apiKey) {
+    const viaApi = await fetchNewsApi(env, { pageSize: 100 }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+    if (viaApi.ok && viaApi.articles.length) {
+      collected = viaApi.articles;
+      pages = 1;
+      source = "newsapi.org \xB7 crypto wire";
+    } else {
+      errors.push(String(viaApi.error || "newsapi_empty").slice(0, 120));
+    }
+  }
+  if (!collected.length) {
+    const altKeys = [env && env.NEWS_API_KEY, env && env.NEWS_KEY_].map((k) => String(k || "").trim()).filter((k) => k && k !== apiKey);
+    const ndKey = String(env && env.NEWSDATA || altKeys[0] || "").trim();
+    if (ndKey) {
+      const out = await fetchPages(ndKey, maxPages);
+      if (out.collected.length) {
+        collected = out.collected;
+        pages = out.pages;
+        source = "newsdata.io \xB7 crypto wire";
+      } else {
+        errors.push(String(out.lastError || "newsdata_empty").slice(0, 120));
+      }
+    }
+  }
+  if (!collected.length) {
+    return { ok: false, error: errors.join("; ") || "news_feed_not_configured" };
+  }
+  const articles = mergeArticles(collected, previous);
+  const payload = {
+    articles,
+    insights: insightsFor(articles),
+    source,
+    pages_fetched: pages,
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await writeNewsCache(env, payload);
   return { ok: true, payload };
 }
 __name(refreshNewsLive, "refreshNewsLive");
@@ -19667,11 +19753,12 @@ __name(readCache, "readCache");
 function newsApiKey(env) {
   return String(env && (env.NEWS_KEY_ || env.NEWS_API_KEY || env.NEWSDATA || env.NEWS) || "").trim();
 }
+__name(newsApiKey, "newsApiKey");
 async function fetchNewsApi(env, { q, pageSize = 30 } = {}) {
   const key = newsApiKey(env);
   if (!key) return { ok: false, error: "newsapi_key_missing", articles: [] };
   const u = new URL("https://newsapi.org/v2/everything");
-  u.searchParams.set("q", q || "crypto OR bitcoin OR ethereum OR blockchain OR solana");
+  u.searchParams.set("q", q || "bitcoin OR ethereum OR cryptocurrency OR crypto OR blockchain OR solana OR XRP OR altcoin");
   u.searchParams.set("language", "en");
   u.searchParams.set("sortBy", "publishedAt");
   u.searchParams.set("pageSize", String(Math.min(100, Math.max(1, Number(pageSize) || 30))));
@@ -19694,28 +19781,31 @@ async function fetchNewsApi(env, { q, pageSize = 30 } = {}) {
     const title = clean(a.title);
     const url = String(a.url || "").trim();
     if (!title || !url || title === "[Removed]") continue;
-    const txt = `${title} ${a.description || ""}`.toLowerCase();
-    const sentiment = /(surge|soar|rally|gain|jump|record|bull|adopt|approve|partnership|launch|rise|high|up )/.test(txt) ? "positive"
-      : /(fall|drop|crash|plunge|hack|loss|lawsuit|ban|fraud|sue|decline|low|risk|warn|down )/.test(txt) ? "negative" : "neutral";
+    const desc = clean(a.description).slice(0, 300);
+    const blob = `${title} ${desc}`;
+    if (!apCryptoRelevant(blob)) continue;
+    const coins = apExtractCoins(blob);
+    const pub = String(a.publishedAt || "").replace("T", " ").slice(0, 19);
     out.push({
       id: String(a.url || i),
       title,
-      description: clean(a.description).slice(0, 300),
+      description: desc,
       link: url,
       image: String(a.urlToImage || ""),
       source: clean(a.source && a.source.name) || "NewsAPI",
       source_name: clean(a.source && a.source.name) || "NewsAPI",
-      published_at: a.publishedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      published_at: pub,
       published_ms: Date.parse(a.publishedAt || "") || Date.now(),
-      sentiment,
-      coins: [],
+      sentiment: apSentimentFor(blob),
+      coins,
       category: []
     });
   }
   return { ok: out.length > 0, articles: out, total: Number(d.totalResults) || out.length };
 }
+__name(fetchNewsApi, "fetchNewsApi");
 async function newsApiLivePayload(env) {
-  const res = await fetchNewsApi(env, { pageSize: 60 });
+  const res = await fetchNewsApi(env, { pageSize: 100 });
   if (!res.ok || !res.articles.length) return null;
   const articles = res.articles.map((a) => ({
     id: a.id,
@@ -19727,12 +19817,13 @@ async function newsApiLivePayload(env) {
     published_at: String(a.published_at || "").replace("T", " ").slice(0, 19),
     published_ms: a.published_ms,
     sentiment: a.sentiment,
-    coins: [],
-    category: []
+    coins: a.coins || [],
+    category: a.category || []
   }));
   articles.sort((x, y) => (y.published_ms || 0) - (x.published_ms || 0));
   return { articles, insights: insightsFor(articles), source: "newsapi.org \xB7 crypto wire", updated_at: (/* @__PURE__ */ new Date()).toISOString() };
 }
+__name(newsApiLivePayload, "newsApiLivePayload");
 async function liveNews(env) {
   const cached = await readCache(env);
   const enough = cached && (cached.payload?.articles || []).length >= MIN_ARTICLES;
@@ -19746,12 +19837,7 @@ async function liveNews(env) {
     }
     const viaNewsApi = await newsApiLivePayload(env).catch(() => null);
     if (viaNewsApi && viaNewsApi.articles.length) {
-      try {
-        await ensureNewsLive(env.DB);
-        await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(JSON.stringify(viaNewsApi), Date.now()).run();
-      } catch (_) {
-      }
+      await writeNewsCache(env, viaNewsApi);
       return json({ ok: true, ...viaNewsApi, cached: false, fetched_at: Date.now() });
     }
     if (cached) {
@@ -20732,7 +20818,7 @@ async function buildPoolPost(env, params = {}) {
   const plans = st5.plans;
   const lines = [
     `\u26A1 <b>ASSETPULSE | INVESTOR POOL RESULT</b>`,
-    `<i>${esc(niceDate(day))} \xB7 settled and distributed</i>`,
+    `<i>${esc(niceDate(day))} \xB7 ${distributed ? "settled and distributed" : "settled \xB7 distribution pending"}</i>`,
     ``,
     `\u{1F4CA} <b>THE DAY'S POOL</b>`,
     `\u2022 Pool rate: <b>${pct(rate)}</b> of working capital`,
@@ -20793,7 +20879,9 @@ async function buildNewsPost(env, params = {}) {
       error: params.refresh ? "The news wire returned nothing \u2014 the newsdata.io key may be missing or rate-limited. Try again in a few minutes." : "No cached stories yet. Set the news key (NEWS_API_KEY) and refresh, or try again shortly."
     };
   }
-  const ins = batch && batch.insights || {};
+  const derived = insightsFor(batch && Array.isArray(batch.articles) ? batch.articles : []);
+  const ins = { ...derived, ...(batch && batch.insights || {}) };
+  if (!Array.isArray(ins.top_coins) || !ins.top_coins.length) ins.top_coins = derived.top_coins;
   const lines = [
     `\u{1F4F0} <b>ASSETPULSE | LIVE CRYPTO NEWS</b>`,
     `<i>${esc(niceDate(today2()))} \xB7 ${esc(String(ins.tone || "mixed"))} market tone</i>`,
@@ -20816,7 +20904,7 @@ async function buildNewsPost(env, params = {}) {
     ok: true,
     kind: "news",
     day: today2(),
-    image: { type: "news", link: articles[0] && articles[0].link || null, title: articles[0] && articles[0].title || "Live crypto news", source: articles[0] && articles[0].source || "Assetpulse Newsroom" },
+    image: { type: "news", link: articles[0] && articles[0].link || null, url: articles[0] && articles[0].image || null, title: articles[0] && articles[0].title || "Live crypto news", source: articles[0] && articles[0].source || "Assetpulse Newsroom" },
     text: clip(lines.join("\n") + await footer(env, cfg))
   };
 }
@@ -20872,12 +20960,16 @@ async function telegramLiveDesk(env) {
   if (!cfg.enabled) return { ok: true, skipped: "disabled" };
   const slot = slotNow();
   const out = { slot, sent: [], failed: [], news: null, video: null, pool: null };
-  if (cfg.pool_on && (/* @__PURE__ */ new Date()).getUTCHours() >= cfg.pool_hour && !await postedToday(env, "pool", today2())) {
-    const r = await postToChannel(env, { kind: "pool", by: "cron", day: today2(), mirror: false });
-    if (r.ok) {
+  if (cfg.pool_on) {
+    const pr = await postPoolIfDue(env, cfg);
+    if (pr.ok && pr.message_id) {
       out.sent.push("pool");
-      out.pool = r.message_id;
-    } else out.failed.push({ kind: "pool", error: r.error });
+      out.pool = pr.message_id;
+    } else if (pr.skipped) {
+      out.pool = pr.skipped;
+    } else if (!pr.ok) {
+      out.failed.push({ kind: "pool", error: pr.error });
+    }
   }
   if (cfg.news_on && !await postedSlot(env, "news", slot)) {
     try {
@@ -21424,7 +21516,20 @@ function apZlibStore(raw) {
   out[o++] = ad & 255;
   return out.subarray(0, o);
 }
-function apPngEncode(w, h, rgba) {
+async function apZlibDeflate(raw) {
+  if (typeof CompressionStream === "function") {
+    try {
+      const cs = new CompressionStream("deflate");
+      const stream = new Blob([raw]).stream().pipeThrough(cs);
+      const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+      if (buf.length) return buf;
+    } catch (_) {
+    }
+  }
+  return apZlibStore(raw);
+}
+__name(apZlibDeflate, "apZlibDeflate");
+async function apPngEncode(w, h, rgba) {
   const stride = w * 4;
   const raw = new Uint8Array((stride + 1) * h);
   for (let y = 0; y < h; y++) {
@@ -21443,7 +21548,7 @@ function apPngEncode(w, h, rgba) {
   const parts = [
     Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]),
     apPngChunk("IHDR", ihdr),
-    apPngChunk("IDAT", apZlibStore(raw)),
+    apPngChunk("IDAT", await apZlibDeflate(raw)),
     apPngChunk("IEND", new Uint8Array(0))
   ];
   const total = parts.reduce((a, p) => a + p.length, 0);
@@ -21594,7 +21699,7 @@ function apChartRate(v) {
   const p = Math.abs(n4) <= 1 ? n4 * 100 : n4;
   return (p >= 0 ? "" : "-") + Math.abs(p).toFixed(2) + "%";
 }
-function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netPnl, reserve, treasury, investors, plans, distributed }) {
+async function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netPnl, reserve, treasury, investors, plans, distributed }) {
   const W = 1e3, H = 620;
   const c = apCanvas(W, H, [11, 18, 32]);
   const PANEL = [17, 26, 43], GRID = [38, 50, 72], TEXT = [232, 238, 248], DIM = [139, 154, 178];
@@ -21674,9 +21779,10 @@ function apPoolChartPng({ day, rows, rate, investorPool, capital, credited, netP
   c.text(48, 540, "SETTLED FROM INVESTOR_POOL_DAILY  \xB7  ASSETPULSE-APP.PAGES.DEV", 2, DIM);
   const footNote = capped ? series.filter((s2) => s2.rate > maxRate).map((s2) => s2.day.slice(5) + " AT " + s2.rate.toFixed(2) + "% IS CLIPPED TO THE SCALE ABOVE (MARKED *).").join(" ") : "EVERY FIGURE IS THE SAME SETTLEMENT ROW THE INVEST PAGE READS.";
   c.text(48, 570, footNote, 2, capped ? AMBER : [90, 105, 130]);
-  return apPngEncode(W, H, c.px);
+  return await apPngEncode(W, H, c.px);
 }
-function apNewsCardPng({ title, source, day, index }) {
+__name(apPoolChartPng, "apPoolChartPng");
+async function apNewsCardPng({ title, source, day, index }) {
   const W = 1e3, H = 560;
   const c = apCanvas(W, H, [9, 15, 28]);
   const TEXT = [236, 242, 250], DIM = [148, 163, 186], GREEN = [16, 185, 129], BLUE = [56, 189, 248];
@@ -21700,8 +21806,27 @@ function apNewsCardPng({ title, source, day, index }) {
   c.rect(48, y, 90, 5, GREEN);
   c.text(48, y + 26, source ? "SOURCE: " + String(source).toUpperCase() : "ASSETPULSE NEWSROOM", 2, DIM);
   c.text(48, H - 56, "READ THE FULL STORY AT ASSETPULSE-APP.PAGES.DEV/NEWS", 2, BLUE);
-  return apPngEncode(W, H, c.px);
+  return await apPngEncode(W, H, c.px);
 }
+__name(apNewsCardPng, "apNewsCardPng");
+async function apImageBytesFromUrl(url) {
+  if (!/^https?:\/\//i.test(String(url || ""))) return null;
+  try {
+    const r = await fetch(String(url), {
+      headers: { "user-agent": "Mozilla/5.0 (compatible; AssetpulseBot/1.0; +https://assetpulse-app.pages.dev)" },
+      signal: AbortSignal.timeout(8e3)
+    });
+    if (!r.ok) return null;
+    const type = String(r.headers.get("content-type") || "").toLowerCase();
+    if (!/image\/(png|jpe?g|webp)/.test(type)) return null;
+    const buf = new Uint8Array(await r.arrayBuffer());
+    if (buf.length < 2048 || buf.length > 45e5) return null;
+    return { bytes: buf, mime: type.split(";")[0] };
+  } catch (_) {
+    return null;
+  }
+}
+__name(apImageBytesFromUrl, "apImageBytesFromUrl");
 async function apNewsImageBytes(link) {
   if (!/^https?:\/\//i.test(String(link || ""))) return null;
   try {
@@ -21787,7 +21912,7 @@ async function apNewsPhotoFor(env) {
     }
   }
   const a0 = articles[0] || {};
-  const png = apNewsCardPng({
+  const png = await apNewsCardPng({
     title: a0.title || "Live crypto news",
     source: a0.source || "Assetpulse Newsroom",
     day: niceDate(today2()),
@@ -21910,7 +22035,7 @@ function apCardMoney(v) {
   const s2 = Math.abs(n4).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return (n4 < 0 ? "-$" : "$") + s2;
 }
-function apPayoutCardPng({ days, capOn, capRate, signature }) {
+async function apPayoutCardPng({ days, capOn, capRate, signature }) {
   const W = 1e3;
   const BG = [11, 18, 32], PANEL = [15, 23, 42], ROW = [13, 21, 36], LINE = [35, 48, 65];
   const TEXT = [241, 245, 249], MUTED = [148, 163, 184], BLUE = [59, 130, 246], GREEN = [34, 197, 94], AMBER = [200, 162, 74];
@@ -21972,8 +22097,9 @@ function apPayoutCardPng({ days, capOn, capRate, signature }) {
     y += 160;
   }
   c.text(x, H - 62, signature || "ASSETPULSE \xB7 PAYOUT POOL SETTLED DAILY \xB7 ASSETPULSE-APP.PAGES.DEV", 2, [88, 104, 128]);
-  return apPngEncode(W, H, c.px);
+  return await apPngEncode(W, H, c.px);
 }
+__name(apPayoutCardPng, "apPayoutCardPng");
 function apPlainText(html) {
   return String(html || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -22031,7 +22157,7 @@ async function apPayoutCardFor(env) {
   } catch (_) {
     cap = 0;
   }
-  return apPayoutCardPng({ days, capOn: cap > 0, capRate: cap });
+  return await apPayoutCardPng({ days, capOn: cap > 0, capRate: cap });
 }
 async function apPoolChartFor(env, day) {
   const pool = await poolRow(env, day);
@@ -22047,7 +22173,7 @@ async function apPoolChartFor(env, day) {
     rows = [];
   }
   const st5 = await poolStats(env, d);
-  return apPoolChartPng({
+  return await apPoolChartPng({
     day: d,
     rows,
     rate: num2(pool.pool_rate),
@@ -22116,12 +22242,13 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
         const png = await apPoolChartFor(env, built.image.day);
         if (png) photo = { bytes: png, mime: "image/png", filename: `assetpulse-investor-pool-${built.image.day || today2()}.png` };
       } else if (built.image.type === "news") {
-        const got = await apNewsImageBytes(built.image.link);
+        let got = await apImageBytesFromUrl(built.image.url);
+        if (!got) got = await apNewsImageBytes(built.image.link);
         if (got) {
           const ext = /png/.test(got.mime) ? "png" : /webp/.test(got.mime) ? "webp" : "jpg";
           photo = { bytes: got.bytes, mime: got.mime, filename: `assetpulse-news.${ext}` };
         } else {
-          const png = apNewsCardPng({ title: built.image.title, source: built.image.source, day: niceDate(today2()), index: 1 });
+          const png = await apNewsCardPng({ title: built.image.title, source: built.image.source, day: niceDate(today2()), index: 1 });
           photo = { bytes: png, mime: "image/png", filename: "assetpulse-news-card.png" };
         }
       }
@@ -22130,13 +22257,6 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
     }
   }
   const extraPhotos = [];
-  if (built && built.image && built.image.type === "pool-card") {
-    try {
-      const newsPhoto = await apNewsPhotoFor(env);
-      if (newsPhoto) extraPhotos.push(newsPhoto);
-    } catch (_) {
-    }
-  }
   const out = await send(env, {
     text: body,
     kind: built ? built.kind : kind,
@@ -22191,6 +22311,48 @@ async function postedToday(env, kind, day) {
   }
 }
 __name(postedToday, "postedToday");
+async function claimTgPost(env, kind, day) {
+  const key = `tg_claim:${kind}:${String(day || "").slice(0, 40)}`;
+  try {
+    const r = await env.DB.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)`).bind(key, String(Date.now())).run();
+    if (Number(r && r.meta && r.meta.changes) > 0) return true;
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+    const at = Number(row && row.value) || 0;
+    if (at && Date.now() - at > 10 * 60 * 1e3) {
+      const upd = await env.DB.prepare("UPDATE settings SET value = ? WHERE key = ? AND value = ?").bind(String(Date.now()), key, String(row.value)).run();
+      return Number(upd && upd.meta && upd.meta.changes) > 0;
+    }
+  } catch (_) {
+    return true;
+  }
+  return false;
+}
+__name(claimTgPost, "claimTgPost");
+async function releaseTgPost(env, kind, day) {
+  try {
+    await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(`tg_claim:${kind}:${String(day || "").slice(0, 40)}`).run();
+  } catch (_) {
+  }
+}
+__name(releaseTgPost, "releaseTgPost");
+async function postPoolIfDue(env, cfgIn = null) {
+  const cfg = cfgIn || await tgConfig(env);
+  if (!cfg.enabled || !cfg.pool_on) return { ok: true, skipped: "pool_off" };
+  if ((/* @__PURE__ */ new Date()).getUTCHours() < cfg.pool_hour) return { ok: true, skipped: "before_pool_hour" };
+  const settledDay = await latestPoolDay(env);
+  if (!settledDay) return { ok: true, skipped: "no_settled_day" };
+  if (await postedPoolDay(env, settledDay)) return { ok: true, skipped: "already_posted", day: settledDay };
+  if (!await claimTgPost(env, "pool", settledDay)) return { ok: true, skipped: "already_posting", day: settledDay };
+  try {
+    const r = await postToChannel(env, { kind: "pool", params: { day: settledDay }, by: "cron", day: settledDay, mirror: false });
+    if (!r.ok) await releaseTgPost(env, "pool", settledDay);
+    return { ...r, day: settledDay };
+  } catch (e) {
+    await releaseTgPost(env, "pool", settledDay);
+    return { ok: false, error: String(e && e.message || e).slice(0, 200), day: settledDay };
+  }
+}
+__name(postPoolIfDue, "postPoolIfDue");
 async function operatorDigest(env) {
   const info = await tgCall(env, "getWebhookInfo", {}).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
   const w = info && info.result || {};
@@ -22285,18 +22447,9 @@ async function telegramCron(env, { cron = "" } = {}) {
   } catch (e) {
     out.bot = { error: String(e && e.message || e).slice(0, 160) };
   }
-  if (cfg.pool_on && hour === cfg.pool_hour) {
-    const settledDay = await latestPoolDay(env);
-    if (settledDay && await postedPoolDay(env, settledDay)) {
-      out.pool = `already_posted:${settledDay}`;
-    } else if (!await postedToday(env, "pool", day)) {
-      const r = await postToChannel(env, { kind: "pool", by: "cron" });
-      if (r.ok) out.sent.push("pool");
-      else if (r.error !== "No pool day has been settled yet, so there is no result to post. Run Admin \u2192 Engine health \u2192 daily run (or wait for the 00:10 UTC settlement), then try again.") {
-        out.failed.push({ kind: "pool", error: r.error });
-      }
-    }
-  }
+  /* The investor-pool result is posted once per settled pool day by
+     postPoolIfDue (from the 30-minute live desk and right after settlement),
+     so it is never duplicated by this hourly pass. */
   if (cfg.market_on && hour === cfg.market_hour && !await postedToday(env, "market", day)) {
     const r = await postToChannel(env, { kind: "market", by: "cron" });
     if (r.ok) out.sent.push("market");
@@ -37600,6 +37753,16 @@ var worker = {
           dayReport.stock_settled = Array.isArray(st5) ? st5.length : Number(st5?.settled) || 0;
         } catch (e) {
           dayReport.stock_error = String(e && e.message || e).slice(0, 300);
+        }
+        try {
+          if (botToken(env).token) {
+            await ensureTelegram(env);
+            const pp = await postPoolIfDue(env);
+            if (pp && pp.message_id) dayReport.pool_post = { day: pp.day, message_id: pp.message_id };
+            else if (pp && !pp.ok) dayReport.pool_post_error = String(pp.error || "").slice(0, 200);
+          }
+        } catch (e) {
+          dayReport.pool_post_error = String(e && e.message || e).slice(0, 200);
         }
         await beat(env, "daily_payout", { ok: !dayReport.distribute_error && !dayReport.settle_error, detail: dayReport });
         try {
