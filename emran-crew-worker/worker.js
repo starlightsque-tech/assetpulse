@@ -312,8 +312,8 @@ async function executeTool(env, ctx, name, args) {
     return out.ok ? JSON.stringify(out) : JSON.stringify({ ok: false, error: out.error || "escalation failed" });
   }
   if (name === "knowledge_base") {
-    const kb = await loadLiveKnowledge(env, message);
-    return knowledgeBaseText(kb, a.query || "");
+    const kb = await loadLiveKnowledge(env, a.query || ctx.message || "");
+    return knowledgeBaseText(kb, a.query || ctx.message || "");
   }
   return JSON.stringify({ ok: false, error: `Unknown tool: ${name}` });
 }
@@ -442,13 +442,17 @@ async function handleOfflineChat(env, body) {
     );
   }
 
-  const kb = await loadLiveKnowledge(env);
+  const history = normalizeHistory(body.conversation_history);
+  const lastUser = [...history].reverse().find((t) => t.role === "user" && t.content) || null;
+  const kbQuery = (lastUser && message.length <= 70 && !/\b(deposit|withdraw|card|loan|stock|referral|kyc|verify|password|login|balance|fee|plan)\b/i.test(message))
+    ? `${lastUser.content} ${message}`
+    : message;
+  const kb = await loadLiveKnowledge(env, kbQuery);
   /* Keep the full base (as before) and append the lines most relevant to this
      message (FAQ/KYC/plans/fees) so general questions always get their facts. */
-  const baseKb = ((kb.liveText || "") + "\n" + (kb.rules || "")).slice(0, 16000);
-  const relevantKb = knowledgeBaseText(kb, message);
-  const knowledgeText = (baseKb + "\n\nMOST RELEVANT KNOWLEDGE FOR THIS QUESTION:\n" + relevantKb).slice(0, 22000);
-  const history = normalizeHistory(body.conversation_history);
+  const baseKb = ((kb.liveText || "") + "\n" + (kb.rules || "")).slice(0, 18000);
+  const relevantKb = knowledgeBaseText(kb, kbQuery);
+  const knowledgeText = (baseKb + "\n\nMOST RELEVANT KNOWLEDGE FOR THIS QUESTION:\n" + relevantKb).slice(0, 24000);
   const historyText = history.length
     ? history.map((t) => `${t.role}: ${t.content}`).join("\n")
     : "(no previous messages)";

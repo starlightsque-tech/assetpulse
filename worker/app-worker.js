@@ -5200,13 +5200,32 @@ Formula: profit = principal \xD7 daily rate \xD7 days. The ${rate}% is ${named.n
     const e = APP_KNOWLEDGE.find((x) => x.topic === "Plans" && x.question.includes("from start to payout"));
     if (e) return { topic: "Plans", body: e.answer };
   }
+  try {
+    const ctxObj = opts.context || null;
+    const queryText = emranAugmentQuery(msg2, ctxObj);
+    const cls = opts.classification || emranClassifyIntent(queryText, ctxObj);
+    const hits = await emranRetrieve(env, queryText, { intent: cls, limit: 1 });
+    if (hits && hits.length && hits[0].score >= 0.45) {
+      const answer = stripTags(hits[0].entry.answer);
+      const wantsGuide = OFFER_GUIDE.test(msg2) || /\bhow (do|can|to|should) i\b/i.test(msg2);
+      let body = `${answer}`;
+      if (wantsGuide && !opts.guided) {
+        const flowHint = String(hits[0].entry.topic || "").toLowerCase();
+        const canGuide = /deposit|withdraw|transfer|plan|invest|verif|account|upgrade|kyc/.test(flowHint);
+        body += canGuide ? `
+
+If it helps, I can take you through it one screen at a time and circle each button on your own screen \u2014 just say \u201Cwalk me through\u201D and send me a screenshot of the screen you're on.` : "";
+      }
+      return { topic: hits[0].entry.topic || "general", body };
+    }
+  } catch (_) {}
   let entries = [];
   try {
     entries = await loadKnowledge(env);
   } catch (_) {
     entries = [];
   }
-  const hit = bestEntry(entries, msg2);
+  const hit = bestEntry(entries, emranAugmentQuery(msg2, opts.context || null));
   if (hit) {
     const answer = stripTags(hit.entry.answer);
     const wantsGuide = OFFER_GUIDE.test(msg2);
@@ -5392,7 +5411,7 @@ function guideFlowIntent(raw) {
   if (!t2.trim()) return null;
   if (/\b(human|operator|live agent|real person|representative)\b/.test(t2)) return null;
   if (/\b(cancel|stop|never ?mind|no thanks)\b/.test(t2)) return null;
-  const explicit = /\b(walk me( through)?|walkthrough|guide me|guided|step by step|step-by-step|show me (how|where)|teach me|take me through|start (the )?guide|show me the steps|help me step|help (me )?(with|to))\b/.test(t2) || /\b(how (do|can|should|to) i|where (do|can|should) i)\b/.test(t2);
+  const explicit = /\b(walk me( through)?|walkthrough|guide me|guided|step by step|step-by-step|show me (how|where)|teach me|take me through|start (the )?guide|show me the steps|help me step|help (me )?(with|to))\b/.test(t2) || /\b(how (do|can|should|to) i|how i go|how to|where (do|can|should) i|wetin next|what next)\b/.test(t2);
   if (!explicit) return null;
   const statusAsk = /\b(status|pending|not credited|credited|failed|declined|stuck|still|reversed|wrong network|how long|why (is|has|was|did))\b/.test(t2);
   const helpAsk = /\b(help|guide|how (do|can|to|should)|show me|walk|steps?|please)\b/.test(t2);
@@ -5642,7 +5661,7 @@ var EM_AI_VER = { at: 0, text: "" };
 var EM_AI_DEFAULT_BASE = "https://api.cloudflare.com/client/v4/accounts/e9df2ba58c4555fd121c9175630770ad/ai/v1";
 var EM_AI_DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 var EM_AI_DEFAULT_FALLBACK = "@cf/meta/llama-4-scout-17b-16e-instruct";
-var EM_AI_TIMEOUT_MS = 2e4;
+var EM_AI_TIMEOUT_MS = 26e3;
 var EM_AI_PROVIDERS = [
   {
     name: "cloudflare",
@@ -5868,6 +5887,7 @@ var EM_AI_SYSTEM = [
   "HOW TO TALK (very important):",
   "- Read the customer's real meaning, not just keywords. Understand paraphrases, misspellings, abbreviations, short messages, Nigerian English/Pidgin, and mixed-language messages.",
   "- Reply in the customer's language when you can (English, Portuguese (Brazil), Spanish, German, Dutch, Arabic, Hindi, Polish) while keeping financial instructions and warnings exact.",
+  "- If the customer asks more than one thing in one message, answer each part briefly and clearly.",
   "- Answer directly and naturally, in a friendly conversational tone. Keep simple questions short (2-4 sentences); use short bullets or numbered steps only when they genuinely help.",
   "- Never sound like a scripted FAQ. Do not repeat the question. Do not ask for information the customer already gave. Ask at most ONE short follow-up question, only when essential.",
   "- Show empathy when the customer is worried, confused or angry; never argue.",
@@ -6110,9 +6130,10 @@ async function emranAiLiveData(env, caseId, opts = {}) {
   return lines.join("\n\n");
 }
 async function emranAiSystemPrompt(env, caseId, opts = {}) {
+  const retrievalQuery = emranAugmentQuery(opts.text || opts.query || "", opts.context || null);
   const [instr, knowledge] = await Promise.all([
     emranAiInstructionBlock(env).catch(() => ({ version: 0, text: "" })),
-    emranAiKnowledgeBlock(env, opts.text || opts.query || "").catch(() => "")
+    emranAiKnowledgeBlock(env, retrievalQuery).catch(() => "")
   ]);
   const cacheKey = `${instr.version}`;
   let base;
@@ -6208,9 +6229,9 @@ async function emranAiRequest(env, cfg, messages2, model, opts = {}) {
   try {
     const payload = {
       model,
-      temperature: 0.3,
+      temperature: 0.4,
       /* reasoning models need room: a tiny max_tokens comes back empty */
-      max_tokens: 1600,
+      max_tokens: 900,
       messages: messages2
     };
     if (/gpt-oss/i.test(model)) payload.reasoning_effort = "low";
@@ -30987,11 +31008,13 @@ function emranClassifyIntent(text, ctx) {
   if (netM) entities.network = netM[0].toLowerCase();
   if (ctx && ctx.topic && confidence < 0.7 && emranIsFollowup(raw)) {
     const prev = String(ctx.current_intent || "");
-    if (prev) {
-      intent = prev;
-      category = String(ctx.topic || category);
-      confidence = 0.74;
-    }
+    const top = String(ctx.topic || category);
+    if (failed) intent = /withdraw/.test(top) ? "withdrawal_failed" : "deposit_failed";
+    else if (missing) intent = /withdraw/.test(top) ? "withdrawal_missing" : "deposit_missing";
+    else if (pending || has(/\b(how long|when|time|take|takes|delay)\b/)) intent = /withdraw/.test(top) ? "withdrawal_pending" : (prev || intent);
+    else if (prev) intent = prev;
+    category = top;
+    confidence = Math.max(confidence, 0.76);
   }
   if (intent === "general_enquiry" && raw.length <= 28 && has(/\b(it|that|this|they|them|there|same|also|and|what about|how about|what if)\b/) && ctx && ctx.topic) {
     requiresClarify = true;
@@ -31037,10 +31060,15 @@ function emranGuideExplicit(raw) {
 async function emranHowToAnswer(env, thread, user2, msg, intent) {
   const flows = await loadFlows(env).catch(() => ({}));
   const def = flows && flows[intent] ? flows[intent] : null;
+  const prevCtx = await emranGetContext(env, thread && thread.id).catch(() => ({}));
+  const cls = emranClassifyIntent(msg, prevCtx);
+  const q = emranAugmentQuery(msg, prevCtx);
   let ans = null;
   try {
-    ans = await emranAiAnswer(env, msg, thread && thread.case_id, {
+    ans = await emranAiAnswer(env, q, thread && thread.case_id, {
       force: true,
+      context: prevCtx,
+      classification: cls,
       name: user2 && (user2.full_name || user2.username) || "",
       isVisitor: !user2 || user2.role === "guest",
       agentsOnline: true
@@ -31048,13 +31076,15 @@ async function emranHowToAnswer(env, thread, user2, msg, intent) {
   } catch (_) {}
   if (!ans || !ans.body) {
     try {
-      const br = await brainAnswer(env, { text: msg, user: user2, thread, agentsOnline: true });
+      const br = await brainAnswer(env, { text: q, user: user2, thread, agentsOnline: true });
       if (br && br.reply && br.reply.body) ans = { body: br.reply.body, topic: br.reply.topic };
     } catch (_) {}
   }
   if (!ans || !ans.body) {
     try {
-      const raw = await supportAnswerRaw(env, msg, thread && thread.case_id, {
+      const raw = await supportAnswerRaw(env, q, thread && thread.case_id, {
+        context: prevCtx,
+        classification: cls,
         name: user2 && (user2.full_name || user2.username) || "",
         isVisitor: !user2 || user2.role === "guest",
         agentsOnline: true
@@ -33811,6 +33841,9 @@ Status: pending admin review`
     if (!humanTakeover) {
       const due = await deliverDueReview(env, thread, user2).catch(() => []);
       for (const d of due) delivered.push(d);
+      let liveCtx = {};
+      try { liveCtx = await emranGetContext(env, thread.id); } catch (_) { liveCtx = {}; }
+      const liveCls = emranClassifyIntent(msg2, liveCtx);
       const handoff = await handoffTurn(env, thread, user2, msg2).catch(() => null);
       if (handoff && handoff.reply && !reply) reply = { ...handoff.reply, kind: handoff.reply.kind || "auto" };
       const state = await getEmranState(env, thread.id).catch(() => null);
@@ -33850,6 +33883,7 @@ Status: pending admin review`
         const askedNew = isNewQuestion(msg2) && !isAcknowledgement(msg2);
         if (askedNew) {
           const aside = facts || await supportAnswer(env, msg2, thread.case_id, {
+            context: liveCtx, classification: liveCls,
             name: user2.full_name || user2.username || "",
             isVisitor: user2.role === "guest",
             agentsOnline
@@ -33918,6 +33952,7 @@ I am still reviewing your withdrawal in the background \u2014 I will come back t
         for (const part of parts) {
           const partFacts = await accountFactsReply(env, user2, part).catch(() => null);
           const a = partFacts || await supportAnswer(env, part, thread.case_id, {
+            context: liveCtx, classification: liveCls,
             name: user2.full_name || user2.username || "",
             isVisitor: user2.role === "guest",
             agentsOnline
@@ -33975,6 +34010,7 @@ I am here for the rest of it as well \u2014 just reply here.`
       }
       if (!reply) {
         reply = await supportAnswer(env, msg2, thread.case_id, {
+          context: liveCtx, classification: liveCls,
           name: user2.full_name || user2.username || "",
           isVisitor: user2.role === "guest",
           agentsOnline
@@ -34050,8 +34086,8 @@ ${reply.body}` };
     await rememberTurn(env, { user: user2, thread, text: msg2, reply: reply ? reply.body : "", reading }).catch(() => {
     });
     try {
-      const prevCtx = await emranGetContext(env, thread.id);
-      const cls = emranClassifyIntent(msg2, prevCtx);
+      const prevCtx = (typeof liveCtx !== "undefined" && liveCtx) ? liveCtx : await emranGetContext(env, thread.id);
+      const cls = (typeof liveCls !== "undefined" && liveCls) ? liveCls : emranClassifyIntent(msg2, prevCtx);
       await emranSetContext(env, thread.id, {
         topic: cls.category && cls.category !== "general" ? cls.category : (prevCtx.topic || "general"),
         prev_intent: prevCtx.current_intent || null,
