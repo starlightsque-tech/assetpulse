@@ -19671,14 +19671,15 @@ async function fetchNewsApi(env, { q, pageSize = 30 } = {}) {
   const key = newsApiKey(env);
   if (!key) return { ok: false, error: "newsapi_key_missing", articles: [] };
   const u = new URL("https://newsapi.org/v2/everything");
-  u.searchParams.set("q", q || "(crypto OR bitcoin OR ethereum OR blockchain OR solana OR \"digital asset\")");
+  u.searchParams.set("q", q || "crypto OR bitcoin OR ethereum OR blockchain OR solana");
   u.searchParams.set("language", "en");
   u.searchParams.set("sortBy", "publishedAt");
   u.searchParams.set("pageSize", String(Math.min(100, Math.max(1, Number(pageSize) || 30))));
+  u.searchParams.set("apiKey", key);
   let upstream;
   let d;
   try {
-    upstream = await fetch(u.toString(), { headers: { accept: "application/json", "x-api-key": key }, signal: AbortSignal.timeout(9e3) });
+    upstream = await fetch(u.toString(), { headers: { accept: "application/json", "user-agent": "Assetpulse/1.0 (+news desk)" }, signal: AbortSignal.timeout(9e3) });
     d = await upstream.json().catch(() => null);
   } catch (e) {
     return { ok: false, error: String(e && e.message || e).slice(0, 160), articles: [] };
@@ -20012,8 +20013,10 @@ async function liveVideoFeed(env) {
     }
   }
   let newsReel = [];
+  let newsApiError = null;
   try {
     const na = await fetchNewsApi(env, { pageSize: 20 });
+    if (!na.ok) newsApiError = na.error || "newsapi_empty";
     if (na.ok) {
       newsReel = na.articles.filter((a) => a.title && a.link).slice(0, 12).map((a) => ({
         id: a.id,
@@ -20025,8 +20028,9 @@ async function liveVideoFeed(env) {
         sentiment: a.sentiment
       }));
     }
-  } catch (_) {
+  } catch (e) {
     newsReel = [];
+    newsApiError = String(e && e.message || e).slice(0, 120);
   }
   const payload = {
     ok: true,
@@ -20037,6 +20041,7 @@ async function liveVideoFeed(env) {
     news: newsReel,
     ticker: newsReel.slice(0, 8).map((a) => a.title),
     source: newsReel.length ? "newsapi + live desks" : "live desks",
+    newsapi_error: newsApiError,
     youtube: { configured: !!yt.configured, error: yt.error || null },
     /* legacy fields so an older cached page does not break */
     channels: [],
