@@ -3390,6 +3390,113 @@ async function ensureInvestmentStart(env) {
   }
 }
 __name(ensureInvestmentStart, "ensureInvestmentStart");
+function apJsonArr(v) {
+  if (Array.isArray(v)) return v;
+  if (typeof v === "string" && v) {
+    try { const x = JSON.parse(v); return Array.isArray(x) ? x : []; } catch (_) { return []; }
+  }
+  return [];
+}
+/* One round-trip for the whole per-user /api/me payload. Each SQL query costs
+   ~250-300ms to the pooler, so a dozen separate reads made sign-in take 6s+. */
+async function apMeSnapshot(env, userId) {
+  const row = await env.DB.prepare(
+    `SELECT
+       (SELECT COALESCE(json_agg(t), '[]') FROM (
+          SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status,
+                 i.started_at, i.ends_at, i.accrued_amount, i.accrued_pool_days, i.total_payout,
+                 i.settled_profit, i.reinvested, p.name AS plan, p.risk, p.slug,
+                 p.daily_rate AS plan_daily_rate,
+                 ps.gross_profit AS st_gross, ps.fee_pct AS st_fee_pct, ps.fee_amount AS st_fee_amount, ps.net_profit AS st_net,
+                 iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct, iff.net_credited AS fee_net
+            FROM investments i JOIN plans p ON p.id = i.plan_id
+            LEFT JOIN payout_settlements ps ON ps.investment_id = i.id
+            LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
+           WHERE i.user_id = ? ORDER BY i.id DESC
+       ) t) AS investments,
+       (SELECT COALESCE(json_agg(t), '[]') FROM (
+          SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ? ORDER BY day ASC, id ASC
+       ) t) AS plan_days,
+       (SELECT COALESCE(json_agg(t), '[]') FROM (
+          SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 60
+       ) t) AS ledger,
+       (SELECT COALESCE(json_agg(t), '[]') FROM (
+          SELECT id, title, body, kind, action_url, action_lbl, read_at, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 20
+       ) t) AS notes,
+       (SELECT COUNT(*) FROM users WHERE referred_by = ?) AS ref_count,
+       (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND kind = 'referral') AS ref_earned,
+       (SELECT COUNT(*) FROM deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND credited_at IS NULL AND reviewed_at IS NULL) AS pend_generic,
+       (SELECT COUNT(*) FROM crypto_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL) AS pend_crypto,
+       (SELECT COUNT(*) FROM manual_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL) AS pend_manual,
+       (SELECT COUNT(*) FROM provider_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL) AS pend_provider,
+       (SELECT COALESCE(json_agg(t), '[]') FROM (
+          SELECT id, asset, amount, step, created_at, updated_at, reminded_at,
+                 CAST((julianday('now') - julianday(updated_at)) * 24 * 60 AS INTEGER) AS age_minutes
+            FROM deposit_drafts WHERE user_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 1
+       ) t) AS drafts,
+       (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'BTC') AS btc,
+       (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'ETH') AS eth,
+       (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT') AS usdt,
+       (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'BNB') AS bnb,
+       (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') AS capital,
+       (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'wab') AS wab,
+       (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'bonus') AS bonus,
+       (SELECT value FROM settings WHERE key = ?) AS price_btc,
+       (SELECT value FROM settings WHERE key = ?) AS price_eth,
+       (SELECT value FROM settings WHERE key = ?) AS price_bnb,
+       (SELECT value FROM settings WHERE key = ?) AS price_usdt`
+  ).bind(
+    userId, userId, userId, userId, userId, userId,
+    userId, userId, userId, userId, userId,
+    userId, userId, userId, userId, userId, userId, userId,
+    "price_BTC", "price_ETH", "price_BNB", "price_USDT"
+  ).first();
+  const r = row || {};
+  const units = {
+    BTC: Number(r.btc) || 0,
+    ETH: Number(r.eth) || 0,
+    USDT: Number(r.usdt) || 0,
+    BNB: Number(r.bnb) || 0
+  };
+  const bucket = {
+    capital: Number(r.capital) || 0,
+    wab: Number(r.wab) || 0,
+    bonus: Number(r.bonus) || 0
+  };
+  const px = {
+    BTC: Number(r.price_btc) || 0,
+    ETH: Number(r.price_eth) || 0,
+    BNB: Number(r.price_bnb) || 0,
+    USDT: r.price_usdt === null || r.price_usdt === undefined || r.price_usdt === "" ? 1 : Number(r.price_usdt) || 0
+  };
+  const depositUsd = ASSETS.reduce((sum, a) => sum + units[a] * (px[a] || 0), 0);
+  const balancesOut = {
+    prices: px,
+    units,
+    depositUsd: +depositUsd.toFixed(2),
+    capital: +bucket.capital.toFixed(2),
+    wab: +bucket.wab.toFixed(2),
+    bonus: +bucket.bonus.toFixed(2),
+    total: +(depositUsd + bucket.capital + bucket.wab + bucket.bonus).toFixed(2)
+  };
+  try { await rememberBalances(env.__ctx, userId, balancesOut); } catch (_) {}
+  return {
+    balances: balancesOut,
+    investments: apJsonArr(r.investments),
+    planDays: apJsonArr(r.plan_days),
+    ledger: apJsonArr(r.ledger),
+    notes: apJsonArr(r.notes),
+    refRow: { n: Number(r.ref_count) || 0, s: Number(r.ref_earned) || 0 },
+    pending: {
+      total: (Number(r.pend_generic) || 0) + (Number(r.pend_crypto) || 0) + (Number(r.pend_manual) || 0) + (Number(r.pend_provider) || 0),
+      generic: Number(r.pend_generic) || 0,
+      crypto_slip: Number(r.pend_crypto) || 0,
+      manual: Number(r.pend_manual) || 0,
+      provider_slip: Number(r.pend_provider) || 0
+    },
+    draft: apJsonArr(r.drafts)[0] || null
+  };
+}
 var __apPoolMemo = { at: 0, pool: null, history: [] };
 async function apPoolSnapshot(env) {
   if (__apPoolMemo.pool && Date.now() - __apPoolMemo.at < 60000) return __apPoolMemo;
@@ -3437,41 +3544,55 @@ async function engineState(env, userId, opts = {}) {
   } else {
     slots = await slotsState(env, userId);
   }
-  const snap = await apPoolSnapshot(env);
+  const [snap, erow0] = await Promise.all([
+    apPoolSnapshot(env),
+    env.DB.prepare(
+      `SELECT
+         (SELECT COALESCE(json_agg(t), '[]') FROM (
+            SELECT day, SUM(amount) AS daily, COALESCE((SELECT SUM(r2.amount) FROM plan_daily_returns r2
+                WHERE r2.user_id = ? AND r2.day <= r.day),0) AS cumulative
+              FROM plan_daily_returns r WHERE user_id = ? GROUP BY day ORDER BY day ASC LIMIT 365
+         ) t) AS series,
+         (SELECT COALESCE(SUM(i.accrued_amount),0) FROM investments i WHERE i.user_id = ? AND i.status = 'active') AS accrued,
+         (SELECT COUNT(*) FROM investments i WHERE i.user_id = ? AND i.status = 'active') AS plans_count,
+         (SELECT COALESCE(SUM(i.principal),0) FROM investments i WHERE i.user_id = ? AND i.status = 'active') AS capital,
+         (SELECT COALESCE(SUM(i.principal * COALESCE(p.daily_rate, i.daily_rate, 0) / 100.0),0)
+            FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
+           WHERE i.user_id = ? AND i.status = 'active') AS weighted,
+         (SELECT COALESCE(SUM(profit),0) FROM payout_settlements WHERE user_id = ?) AS profit,
+         (SELECT COUNT(*) FROM payout_settlements WHERE user_id = ?) AS settle_n,
+         (SELECT COALESCE(json_agg(t), '[]') FROM (
+            SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
+                   i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
+                   i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
+                   iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct,
+                   iff.net_credited AS fee_net,
+                   CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
+              FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
+              LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
+             WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id
+         ) t) AS plan_rows,
+         (SELECT value FROM settings WHERE key = ?) AS default_fee`
+    ).bind(
+      userId, userId, userId, userId, userId, userId, userId, userId, userId,
+      "index_funding_fee_default"
+    ).first().catch(() => null)
+  ]);
   const pool = snap.pool;
   const poolHistory = snap.history;
-  const totals = await env.DB.prepare(
-    `SELECT COALESCE(SUM(i.accrued_amount),0) AS accrued,
-            COUNT(*) AS plans,
-            COALESCE(SUM(i.principal),0) AS capital,
-            COALESCE(SUM(i.principal * COALESCE(p.daily_rate, i.daily_rate, 0) / 100.0),0) AS weighted
-       FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
-      WHERE i.user_id = ? AND i.status = 'active'`
-  ).bind(userId).first();
-  const seriesRes = await env.DB.prepare(
-    `SELECT day, SUM(amount) AS daily, COALESCE((SELECT SUM(r2.amount) FROM plan_daily_returns r2
-        WHERE r2.user_id = ? AND r2.day <= r.day),0) AS cumulative
-       FROM plan_daily_returns r WHERE user_id = ? GROUP BY day ORDER BY day ASC LIMIT 365`
-  ).bind(userId, userId).all();
-  const lifetime = await env.DB.prepare(
-    `SELECT COALESCE(SUM(profit),0) AS profit, COUNT(*) AS n FROM payout_settlements WHERE user_id = ?`
-  ).bind(userId).first();
-  const planRowsRes = await env.DB.prepare(
-    `SELECT i.id, i.plan_id, i.principal, i.started_at, i.ends_at, i.duration_days,
-            i.accrued_amount, i.accrued_pool_days, COALESCE(i.plan_name, p.name) AS plan,
-            i.daily_rate, p.daily_rate AS plan_rate, p.index_funding_fee AS plan_fee,
-            iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct,
-            iff.net_credited AS fee_net,
-            CAST(julianday('now') - julianday(date(i.started_at)) AS INTEGER) AS day_offset
-       FROM investments i LEFT JOIN plans p ON p.id = i.plan_id
-       LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
-      WHERE i.user_id = ? AND i.status = 'active' ORDER BY i.id`
-  ).bind(userId).all().catch(() => ({ results: [] }));
+  const erow = erow0 || {};
+  const totals = {
+    accrued: erow.accrued,
+    plans: erow.plans_count,
+    capital: erow.capital,
+    weighted: erow.weighted
+  };
+  const series = apJsonArr(erow.series);
+  const last7Rows = series.slice(-7).reverse();
+  const lifetime = { profit: erow.profit, n: erow.settle_n };
+  const planRows = apJsonArr(erow.plan_rows);
+  const defaultFee = erow.default_fee === null || erow.default_fee === undefined || erow.default_fee === "" ? 15 : Number(erow.default_fee);
   const todayRate = Number(pool?.pool_rate) || 0;
-  const { results: series } = seriesRes || { results: [] };
-  const last7Rows = (series || []).slice(-7).reverse();
-  const { results: planRows } = planRowsRes || { results: [] };
-  const defaultFee = Number(await setting3(env, "index_funding_fee_default", 15));
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const plans = (planRows || []).map((r) => {
     const duration = Math.max(1, Number(r.duration_days) || 1);
@@ -30865,43 +30986,18 @@ async function api(request, env, url) {
       ensureLangColumn(env).catch(() => {}),
       settleMatured(env, user2.id).catch(() => {})
     ]);
-    const [b2, invRes, planDaysRes, ledgerRes, notesRes, refRow, pendDep, engine, draft] = await Promise.all([
-      balances(env, user2.id),
-      env.DB.prepare(
-        `SELECT i.id, i.user_id, i.principal, i.daily_rate, i.duration_days, i.accrued_days, i.status, i.started_at, i.ends_at,
-                i.accrued_amount, i.accrued_pool_days, i.total_payout, i.settled_profit, i.reinvested,
-                p.name AS plan, p.risk, p.slug, p.daily_rate AS plan_daily_rate,
-                ps.gross_profit AS st_gross, ps.fee_pct AS st_fee_pct, ps.fee_amount AS st_fee_amount, ps.net_profit AS st_net,
-                iff.gross_profit AS fee_gross, iff.fee_amount AS fee_amount, iff.fee_pct AS fee_pct, iff.net_credited AS fee_net
-           FROM investments i JOIN plans p ON p.id = i.plan_id
-           LEFT JOIN payout_settlements ps ON ps.investment_id = i.id
-           LEFT JOIN index_funding_fees iff ON iff.investment_id = i.id
-          WHERE i.user_id = ? ORDER BY i.id DESC`
-      ).bind(user2.id).all(),
-      env.DB.prepare(
-        `SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ?
-          ORDER BY day ASC, id ASC`
-      ).bind(user2.id).all().catch(() => ({ results: [] })),
-      env.DB.prepare(
-        `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ?
-          ORDER BY id DESC LIMIT 60`
-      ).bind(user2.id).all(),
-      env.DB.prepare(
-        `SELECT id, title, body, kind, action_url, action_lbl, read_at, created_at FROM notifications
-          WHERE user_id = ? ORDER BY id DESC LIMIT 20`
-      ).bind(user2.id).all(),
-      env.DB.prepare(
-        `SELECT (SELECT COUNT(*) FROM users WHERE referred_by = ?) AS n,
-                (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND kind = 'referral') AS s`
-      ).bind(user2.id, user2.id).first(),
-      apUserPendingDepositCounts(env, user2.id),
-      engineState(env, user2.id, { user: user2 }).catch(() => null),
-      env.DB.prepare(
-        `SELECT id, asset, amount, step, created_at, updated_at, reminded_at,
-                CAST((julianday('now') - julianday(updated_at)) * 24 * 60 AS INTEGER) AS age_minutes
-           FROM deposit_drafts WHERE user_id = ? AND status = 'draft' ORDER BY id DESC LIMIT 1`
-      ).bind(user2.id).first(),
+    const [snap, engine] = await Promise.all([
+      apMeSnapshot(env, user2.id),
+      engineState(env, user2.id, { user: user2 }).catch(() => null)
     ]);
+    const b2 = snap.balances;
+    const invRes = { results: snap.investments };
+    const planDaysRes = { results: snap.planDays };
+    const ledgerRes = { results: snap.ledger };
+    const notesRes = { results: snap.notes };
+    const refRow = snap.refRow;
+    const pendDep = snap.pending;
+    const draft = snap.draft;
     const investments = invRes ? invRes.results : [];
     const planDays = planDaysRes ? planDaysRes.results : [];
     const daysByPlan = {};
