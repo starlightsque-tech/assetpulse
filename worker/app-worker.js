@@ -4411,7 +4411,6 @@ async function ensureChatSupport(env) {
     await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS ux_chat_guides_thread ON chat_guides (thread_id)`).run();
   } catch (_) {
   }
-  try { await emranEnsure500(env); } catch (_) {}
   tablesReady = true;
 }
 async function saveAttachment(env, { threadId, userId, role, mime, filename, data }) {
@@ -30235,6 +30234,12 @@ async function crewKnowledge(env, query) {
         WHERE COALESCE(active,1) <> 0
         ORDER BY (source = 'admin') DESC, topic ASC, id ASC LIMIT 300`
     );
+    const haveQ = new Set(rows.map((r) => String(r.question || "").trim().toLowerCase()));
+    for (const emb of emranEmbeddedEntries()) {
+      if (rows.length >= 420) break;
+      if (haveQ.has(emb.question.toLowerCase())) continue;
+      rows.push(emb);
+    }
   }
   const entries = rows.map((r) => ({
     id: r.id,
@@ -30692,13 +30697,34 @@ async function emranEnsureQaSchema(env) {
   try { await env.DB.prepare("ALTER TABLE support_knowledge ADD COLUMN category TEXT").run(); } catch (_) {}
   EMRAN_QA_SCHEMA_READY = true;
 }
-async function emranEnsure500(env) {
-  if (EMRAN_500_READY) return { skipped: true };
+var EMRAN_EMBEDDED_CACHE = null;
+function emranEmbeddedEntries() {
+  if (EMRAN_EMBEDDED_CACHE) return EMRAN_EMBEDDED_CACHE;
+  const out = [];
+  for (let i = 0; i < EMRAN_QA_500.length; i++) {
+    const row = EMRAN_QA_500[i];
+    const q = String(row[1] || "").trim();
+    const a = String(row[2] || "").trim();
+    if (!q || !a) continue;
+    const kw = q.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 3).slice(0, 12).join(", ");
+    out.push({ id: "qa-" + (i + 1), topic: String(row[0] || "General AssetPulse support"), question: q, answer: a, keywords: kw, source: "emran500-embedded" });
+  }
+  EMRAN_EMBEDDED_CACHE = out;
+  return out;
+}
+async function emranEnsure500(env, force = false) {
+  if (EMRAN_500_READY && !force) return { skipped: true };
   await emranEnsureQaSchema(env);
-  try {
-    const marker = await env.DB.prepare("SELECT value FROM support_meta WHERE key = 'emran500_v1'").first();
-    if (marker && marker.value) { EMRAN_500_READY = true; return { skipped: true }; }
-  } catch (_) {}
+  if (!force) {
+    try {
+      const marker = await env.DB.prepare("SELECT value FROM support_meta WHERE key = 'emran500_v1'").first();
+      if (marker && marker.value) { EMRAN_500_READY = true; return { skipped: true }; }
+    } catch (_) {}
+    /* Never block a live chat request on a 500-row import: the embedded
+       Q&A array is already used for retrieval, and the DB copy is seeded by
+       the deploy migration (or the admin Re-import button). */
+    return { skipped: true, deferred: true };
+  }
   let saved = 0;
   for (let i = 0; i < EMRAN_QA_500.length; i += 25) {
     const chunk = EMRAN_QA_500.slice(i, i + 25);
@@ -30820,14 +30846,25 @@ async function emranLoadVectors(env) {
 async function emranRetrieve(env, query, opts = {}) {
   const raw = String(query || "").trim();
   if (!raw) return [];
-  await emranEnsure500(env).catch(() => {});
+  await emranEnsureQaSchema(env).catch(() => {});
   let entries = [];
   try {
     const { results } = await env.DB.prepare(
-      "SELECT id, topic, question, answer, keywords, source FROM support_knowledge WHERE COALESCE(active,1) <> 0 ORDER BY id LIMIT 1200"
+      "SELECT id, topic, question, answer, keywords, source FROM support_knowledge ORDER BY id LIMIT 1500"
     ).all();
-    entries = results || [];
-  } catch (_) { return []; }
+    const all = results || [];
+    const knownQ = new Set();
+    for (const e of all) {
+      knownQ.add(String(e.question || "").trim().toLowerCase());
+      if (e.active === 0 || e.active === "0") continue;
+      entries.push(e);
+    }
+    for (const emb of emranEmbeddedEntries()) {
+      if (!knownQ.has(emb.question.toLowerCase())) entries.push(emb);
+    }
+  } catch (_) {
+    entries = emranEmbeddedEntries();
+  }
   if (!entries.length) return [];
   const q = emranQueryInfo(raw);
   if (!q.tokens.length) return [];
@@ -31042,7 +31079,6 @@ async function emranAdminRoutes(ctx) {
   const { request, env, url, path, method, body, json, bad } = ctx;
   if (path === "/api/emran/status" && method === "GET") {
     await emranEnsureQaSchema(env).catch(() => {});
-    await emranEnsure500(env).catch(() => {});
     let qa = 0, vecs = 0, kb = 0;
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge WHERE source = 'emran500'").first(); qa = Number(r && r.n) || 0; } catch (_) {}
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge WHERE COALESCE(active,1) <> 0").first(); kb = Number(r && r.n) || 0; } catch (_) {}
@@ -31050,6 +31086,7 @@ async function emranAdminRoutes(ctx) {
     return json({
       ok: true,
       qa_500_entries: qa,
+      qa_500_embedded: EMRAN_QA_500.length,
       knowledge_entries: kb,
       vector_count: vecs,
       embed_model: EMRAN_EMBED_MODEL,
@@ -31063,7 +31100,6 @@ async function emranAdminRoutes(ctx) {
   if (auth.error) return auth.error;
   if (path === "/api/admin/emran/qa-stats" && method === "GET") {
     await emranEnsureQaSchema(env);
-    await emranEnsure500(env);
     const counts = await env.DB.prepare("SELECT source, COUNT(*) AS n FROM support_knowledge GROUP BY source").all().catch(() => ({ results: [] }));
     const vec = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge_vectors").first().catch(() => null);
     const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge WHERE COALESCE(active,1) <> 0").first().catch(() => null);
@@ -31081,7 +31117,7 @@ async function emranAdminRoutes(ctx) {
     if (path === "/api/admin/emran/qa-import") {
       try { await env.DB.prepare("DELETE FROM support_meta WHERE key = 'emran500_v1'").run(); } catch (_) {}
       EMRAN_500_READY = false;
-      const imp = await emranEnsure500(env);
+      const imp = await emranEnsure500(env, true);
       return json({ ok: true, message: `Imported ${imp.saved || 0} of ${EMRAN_QA_500.length} Q&A entries.`, imported: imp.saved || 0, total: EMRAN_QA_500.length });
     }
     const out = await emranIndexVectors(env, { all: b.all === true || b.all === 1, limit: Number(b.limit) || 600 });
