@@ -25601,6 +25601,16 @@ var PgDb = class {
     this.__apPg = true;
   }
   async _query(sql, params) {
+    /* postgres.js on this runtime hangs when two queries are issued
+       concurrently on one request client (Promise.all used to stall for the
+       full 25s query timeout). Serialize every query through a per-client
+       promise chain so Promise.all callers simply run one after another. */
+    if (!this._qchain) this._qchain = Promise.resolve();
+    const prev = this._qchain;
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    this._qchain = prev.then(() => gate, () => gate);
+    await prev.catch(() => {});
     let res;
     let timer = null;
     try {
@@ -25614,6 +25624,7 @@ var PgDb = class {
       throw e;
     } finally {
       if (timer) clearTimeout(timer);
+      release();
     }
     const columns2 = res && res.columns ? res.columns : [];
     const rows = (res || []).map((row) => {
