@@ -16,7 +16,7 @@ const newsCode = [
   sliceBetween('var AP_COIN_PATTERNS = [', '__name(apSentimentFor, "apSentimentFor");'),
   sliceBetween('function insightsFor(articles) {', '__name(insightsFor, "insightsFor");'),
 ].join('\n');
-const news = new Function(`const __name = (f) => f; ${newsCode}; return { apExtractCoins, apCryptoRelevant, apSentimentFor, insightsFor };`)();
+const news = new Function(`const __name = (f) => f; ${newsCode}; return { apExtractCoins, apCryptoRelevant, apCryptoHeadline, apNewsArticleOk, apSentimentFor, insightsFor };`)();
 
 const pngCode = sliceBetween('var AP_CRC_TABLE = (() => {', '__name(apPayoutCardPng, "apPayoutCardPng");');
 const png = new Function(`const __name = (f) => f; ${pngCode}; return { apPayoutCardPng, apPoolChartPng, apNewsCardPng };`)();
@@ -33,6 +33,13 @@ test('filters out non-crypto wire stories', () => {
   assert.equal(news.apCryptoRelevant('Top Pharma by Market Cap: Eli Lilly leads'), false);
   assert.equal(news.apCryptoRelevant('Bitcoin ETFs snap six-week outflow streak'), true);
   assert.equal(news.apCryptoRelevant('Solana validators approve upgrade'), true);
+});
+
+test('rejects package releases and non-crypto headlines', () => {
+  assert.equal(news.apNewsArticleOk({ title: 'lumibot 4.6.132', source: 'Pypi.org', link: 'https://pypi.org/project/lumibot/' }), false);
+  assert.equal(news.apNewsArticleOk({ title: 'Top Pharma by Market Cap: Eli Lilly leads', source: 'Globe Newswire', link: 'https://example.com/a' }), false);
+  assert.equal(news.apNewsArticleOk({ title: 'Bitcoin ETFs snap six-week outflow streak', source: 'The Daily Bell', link: 'https://example.com/b' }), true);
+  assert.equal(news.apNewsArticleOk({ title: 'SEC Staff Says Some Crypto Lending Pools Fall Outside Securities Laws', source: 'pymnts.com', link: 'https://example.com/c' }), true);
 });
 
 test('sentiment and insights percentages are derived from the batch', () => {

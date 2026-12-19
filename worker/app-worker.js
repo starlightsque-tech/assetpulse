@@ -19600,6 +19600,23 @@ function apCryptoRelevant(text) {
   return /\b(etf|mining|wallet|exchange|token|ledger|staking)\b/.test(s2) && /\b(coin|digital|chain|market|fund|price)\b/.test(s2);
 }
 __name(apCryptoRelevant, "apCryptoRelevant");
+function apCryptoHeadline(title) {
+  const s2 = String(title || "");
+  if (/\b(bitcoin|btc|ethereum|ether|eth|crypto|cryptocurrency|blockchain|defi|web3|altcoin|stablecoin|solana|xrp|ripple|cardano|dogecoin|tether|usdt|usdc|binance|coinbase|tokeniz\w*|nft|halving|on-chain|onchain|digital asset|microstrategy|stablecoins?)\b/i.test(s2)) return true;
+  if (/\$[A-Z]{2,6}\b/.test(s2)) return true;
+  return /\b(BTC|ETH|SOL|XRP|BNB|DOGE|ADA|AVAX|LINK|DOT|USDT|USDC|TRX|LTC|SHIB|UNI|AAVE|MKR|SNT)\b/.test(s2);
+}
+__name(apCryptoHeadline, "apCryptoHeadline");
+function apNewsArticleOk(a) {
+  const title = String(a && a.title || "").replace(/\s+/g, " ").trim();
+  if (!title || title === "[Removed]") return false;
+  if (/^[\w.-]+\s+v?\d+\.\d+/.test(title)) return false;
+  const source = String(a && a.source || "");
+  const link = String(a && a.link || "");
+  if (/pypi|npmjs|github\.com|readthedocs|stackoverflow/i.test(`${source} ${link}`)) return false;
+  return apCryptoHeadline(title);
+}
+__name(apNewsArticleOk, "apNewsArticleOk");
 function apSentimentFor(text) {
   const s2 = String(text || "").toLowerCase();
   if (/\b(crash|plunge|hack|exploit|lawsuit|ban|fraud|sue|sues|decline|falls?|drops?|slump|bearish|selloff|loss|losses|warning|warns?|risk|liquidat\w*)\b/.test(s2)) return "negative";
@@ -19727,7 +19744,7 @@ async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
   if (!collected.length) {
     return { ok: false, error: errors.join("; ") || "news_feed_not_configured" };
   }
-  const articles = mergeArticles(collected, previous);
+  const articles = mergeArticles(collected.filter(apNewsArticleOk), previous.filter(apNewsArticleOk));
   const payload = {
     articles,
     insights: insightsFor(articles),
@@ -19783,7 +19800,7 @@ async function fetchNewsApi(env, { q, pageSize = 30 } = {}) {
     if (!title || !url || title === "[Removed]") continue;
     const desc = clean(a.description).slice(0, 300);
     const blob = `${title} ${desc}`;
-    if (!apCryptoRelevant(blob)) continue;
+    if (!apCryptoHeadline(title) || !apCryptoRelevant(blob)) continue;
     const coins = apExtractCoins(blob);
     const pub = String(a.publishedAt || "").replace("T", " ").slice(0, 19);
     out.push({
@@ -37897,7 +37914,8 @@ var worker = {
       if (hourly) {
         try {
           const n4 = await refreshNewsLive(env, { maxPages: 2 });
-          await beat(env, "news_desk", { ok: true, detail: { stories: Number(n4?.count ?? n4?.stories ?? 0) || null } });
+          const storyCount = Number(n4?.count ?? n4?.stories ?? n4?.payload?.articles?.length ?? 0) || null;
+          await beat(env, "news_desk", { ok: !!n4?.ok, detail: { stories: storyCount, source: n4?.payload?.source || null, error: n4?.ok ? null : n4?.error || null } });
         } catch (e) {
           await beat(env, "news_desk", { ok: false, detail: { error: String(e && e.message || e).slice(0, 300) } });
         }
