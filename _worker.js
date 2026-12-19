@@ -39,7 +39,7 @@ function newsJson(obj, status = 200) {
 
 async function cryptoWire(env) {
   if (newsCache.data && Date.now() - newsCache.at < NEWS_TTL) return newsJson(newsCache.data);
-  const key = (env && (env.NEWSDATA || env.NEWS_API_KEY)) || '';
+  const key = (env && (env.NEWS_KEY_ || env.NEWSDATA || env.NEWS_API_KEY)) || '';
   if (!key) return newsJson({ ok: false, error: 'newsdata_not_configured' }, 503);
   const u = new URL('https://newsdata.io/api/1/crypto');
   u.searchParams.set('apikey', key);

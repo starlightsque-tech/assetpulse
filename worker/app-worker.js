@@ -19664,6 +19664,74 @@ async function readCache(env) {
   }
 }
 __name(readCache, "readCache");
+function newsApiKey(env) {
+  return String(env && (env.NEWS_KEY_ || env.NEWS_API_KEY || env.NEWSDATA || env.NEWS) || "").trim();
+}
+async function fetchNewsApi(env, { q, pageSize = 30 } = {}) {
+  const key = newsApiKey(env);
+  if (!key) return { ok: false, error: "newsapi_key_missing", articles: [] };
+  const u = new URL("https://newsapi.org/v2/everything");
+  u.searchParams.set("q", q || "(crypto OR bitcoin OR ethereum OR blockchain OR solana OR \"digital asset\")");
+  u.searchParams.set("language", "en");
+  u.searchParams.set("sortBy", "publishedAt");
+  u.searchParams.set("pageSize", String(Math.min(100, Math.max(1, Number(pageSize) || 30))));
+  let upstream;
+  let d;
+  try {
+    upstream = await fetch(u.toString(), { headers: { accept: "application/json", "x-api-key": key }, signal: AbortSignal.timeout(9e3) });
+    d = await upstream.json().catch(() => null);
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e).slice(0, 160), articles: [] };
+  }
+  if (!upstream.ok || !d || d.status !== "ok" || !Array.isArray(d.articles)) {
+    return { ok: false, error: String(d && (d.message || d.code) || `newsapi_${upstream.status}`).slice(0, 160), articles: [] };
+  }
+  const clean = (t2) => String(t2 || "").replace(/\s+/g, " ").trim();
+  const out = [];
+  for (let i = 0; i < d.articles.length; i++) {
+    const a = d.articles[i] || {};
+    const title = clean(a.title);
+    const url = String(a.url || "").trim();
+    if (!title || !url || title === "[Removed]") continue;
+    const txt = `${title} ${a.description || ""}`.toLowerCase();
+    const sentiment = /(surge|soar|rally|gain|jump|record|bull|adopt|approve|partnership|launch|rise|high|up )/.test(txt) ? "positive"
+      : /(fall|drop|crash|plunge|hack|loss|lawsuit|ban|fraud|sue|decline|low|risk|warn|down )/.test(txt) ? "negative" : "neutral";
+    out.push({
+      id: String(a.url || i),
+      title,
+      description: clean(a.description).slice(0, 300),
+      link: url,
+      image: String(a.urlToImage || ""),
+      source: clean(a.source && a.source.name) || "NewsAPI",
+      source_name: clean(a.source && a.source.name) || "NewsAPI",
+      published_at: a.publishedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      published_ms: Date.parse(a.publishedAt || "") || Date.now(),
+      sentiment,
+      coins: [],
+      category: []
+    });
+  }
+  return { ok: out.length > 0, articles: out, total: Number(d.totalResults) || out.length };
+}
+async function newsApiLivePayload(env) {
+  const res = await fetchNewsApi(env, { pageSize: 60 });
+  if (!res.ok || !res.articles.length) return null;
+  const articles = res.articles.map((a) => ({
+    id: a.id,
+    title: a.title,
+    description: a.description,
+    link: a.link,
+    image: a.image,
+    source: a.source,
+    published_at: String(a.published_at || "").replace("T", " ").slice(0, 19),
+    published_ms: a.published_ms,
+    sentiment: a.sentiment,
+    coins: [],
+    category: []
+  }));
+  articles.sort((x, y) => (y.published_ms || 0) - (x.published_ms || 0));
+  return { articles, insights: insightsFor(articles), source: "newsapi.org \xB7 crypto wire", updated_at: (/* @__PURE__ */ new Date()).toISOString() };
+}
 async function liveNews(env) {
   const cached = await readCache(env);
   const enough = cached && (cached.payload?.articles || []).length >= MIN_ARTICLES;
@@ -19674,6 +19742,16 @@ async function liveNews(env) {
     const out = await refreshNewsLive(env);
     if (out.ok) {
       return json({ ok: true, ...out.payload, cached: false, fetched_at: Date.now() });
+    }
+    const viaNewsApi = await newsApiLivePayload(env).catch(() => null);
+    if (viaNewsApi && viaNewsApi.articles.length) {
+      try {
+        await ensureNewsLive(env.DB);
+        await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(JSON.stringify(viaNewsApi), Date.now()).run();
+      } catch (_) {
+      }
+      return json({ ok: true, ...viaNewsApi, cached: false, fetched_at: Date.now() });
     }
     if (cached) {
       return json({ ok: true, ...cached.payload, cached: true, stale: true, fetched_at: cached.fetched_at });
@@ -19933,12 +20011,32 @@ async function liveVideoFeed(env) {
       videos = [];
     }
   }
+  let newsReel = [];
+  try {
+    const na = await fetchNewsApi(env, { pageSize: 20 });
+    if (na.ok) {
+      newsReel = na.articles.filter((a) => a.title && a.link).slice(0, 12).map((a) => ({
+        id: a.id,
+        title: a.title,
+        url: a.link,
+        source: a.source,
+        image: a.image || "",
+        published_at: a.published_at,
+        sentiment: a.sentiment
+      }));
+    }
+  } catch (_) {
+    newsReel = [];
+  }
   const payload = {
     ok: true,
     updated_at: (/* @__PURE__ */ new Date()).toISOString(),
     on_air: videos.length,
     feature: videos[0] || null,
     videos,
+    news: newsReel,
+    ticker: newsReel.slice(0, 8).map((a) => a.title),
+    source: newsReel.length ? "newsapi + live desks" : "live desks",
     youtube: { configured: !!yt.configured, error: yt.error || null },
     /* legacy fields so an older cached page does not break */
     channels: [],
@@ -30209,7 +30307,26 @@ async function api(request, env, url) {
     }, "tagOf");
     let items = [];
     let source = null;
-    const cpKey = String(await setting3(env, "cryptopanic_key", "") || "").trim();
+    try {
+      const na = await fetchNewsApi(env, { pageSize: 60 });
+      if (na.ok && na.articles.length) {
+        items = na.articles.map((a) => ({
+          id: a.id,
+          title: clean(a.title),
+          url: a.link,
+          source: a.source,
+          source_domain: "",
+          published_at: a.published_at,
+          sentiment: a.sentiment === "positive" ? "bullish" : a.sentiment === "negative" ? "bearish" : "neutral",
+          categories: "",
+          image: a.image,
+          description: a.description
+        })).filter((x) => x.title && x.url);
+        if (items.length) source = "newsapi";
+      }
+    } catch (_) {
+    }
+    const cpKey = source ? "" : String(await setting3(env, "cryptopanic_key", "") || "").trim();
     if (cpKey) {
       try {
         const cp = new URL("https://cryptopanic.com/api/v1/posts/");

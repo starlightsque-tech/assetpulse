@@ -100,7 +100,7 @@
         <!-- offline state -->
         <div data-desk-offline style="position:absolute;inset:0;z-index:30;display:none;place-items:center;background:#0b1220">
           <div style="padding:0 16px;text-align:center">
-            <div style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#fff">NO CHANNEL ON AIR</div>
+            <div data-desk-offline-title style="font-size:12px;font-weight:800;letter-spacing:.12em;color:#fff">NO CHANNEL ON AIR</div>
             <div style="margin-top:4px;font-size:10.5px;font-weight:600;color:rgba(255,255,255,.6)">checked <span data-desk-checked>1 min ago</span></div>
             <button type="button" data-desk-refresh style="margin-top:12px;border-radius:8px;padding:7px 12px;font-size:11px;font-weight:700;color:#fff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.25);cursor:pointer">Refresh</button>
           </div>
@@ -186,7 +186,7 @@
       </div>
     </div>
     <p class="mt-1.5 max-w-[640px] text-[11.5px] leading-relaxed text-muted">
-      Refreshed around the clock from the newsdata.io crypto wire. Headlines link to the original publisher;
+      Refreshed around the clock from the live crypto wire (NewsAPI). Headlines link to the original publisher;
       the badges summarise the tone of the current batch.
     </p>
     <div class="mt-3" data-live-insights></div>
@@ -218,8 +218,8 @@
 <script src="/assets/chat.js?v=21" defer></script>
 <script type="module" src="/assets/app.js?v=74"></script>
 <script src="/assets/install.js?v=16" defer></script>
-<script src="/assets/live-desk.js?v=3" defer></script>
-<!-- Cloudflare Pages Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "3245d9e455a04920bd74f06c4a22e88f"}'></script><script src="/assets/live-desk.js?v=3" defer></script>
+<script src="/assets/live-desk.js?v=4" defer></script>
+<!-- Cloudflare Pages Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "3245d9e455a04920bd74f06c4a22e88f"}'></script>
 <!-- Cloudflare Pages Analytics -->
 <script>window.$zoho=window.$zoho || {};$zoho.salesiq=$zoho.salesiq||{ready:function(){}}</script><script>(function(){var L=0;function go(){if(L)return;L=1;var s=document.createElement('script');s.id='zsiqscript';s.src='https://salesiq.zohopublic.eu/widget?wc=siqd0f295459884c795139c20dbfa1cb28c31af9b55e5c123cc08234c7ad40d6974';s.async=true;document.body.appendChild(s);}function idle(){if(window.requestIdleCallback)requestIdleCallback(go,{timeout:2500});else setTimeout(go,1500);}if(document.readyState==='complete')idle();else window.addEventListener('load',idle,{once:true});['pointerdown','touchstart','keydown'].forEach(function(e){window.addEventListener(e,go,{once:true,passive:true});});})();</script>
 <script src="/assets/tracker.js?v=4" defer></script>
