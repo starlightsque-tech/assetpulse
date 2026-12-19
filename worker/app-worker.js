@@ -3038,7 +3038,14 @@ async function indexFundingFeePct(env, inv) {
   return Math.max(0, Math.min(100, pct2));
 }
 async function settleMatured(env, userId = null) {
-  await Promise.all([ensureEngine(env), syncActivePlanRates(env)]);
+  /* The plan-rate sync is a global maintenance UPDATE (full scan of active
+     investments). It must never run on a per-user read path like /api/me —
+     it only belongs to the cron/distribution jobs. */
+  if (userId == null) {
+    await Promise.all([ensureEngine(env), syncActivePlanRates(env)]);
+  } else {
+    await ensureEngine(env);
+  }
   const sql = `SELECT i.*, p.name AS pname, COALESCE(p.daily_rate, i.daily_rate, 0) AS plan_rate, u.auto_reinvest, u.reinvest_slots, u.reinvest_used, u.tier
                  FROM investments i
                  LEFT JOIN plans p ON p.id = i.plan_id
@@ -15334,8 +15341,6 @@ async function apNormaliseUserDeposits(env, userId) {
 async function apUserPendingDepositCounts(env, userId) {
   await apEnsureManualSchema(env).catch(() => {
   });
-  await apNormaliseUserDeposits(env, userId).catch(() => {
-  });
   const one = async (sql) => {
     try {
       const r = await env.DB.prepare(sql).bind(userId).first();
@@ -15344,10 +15349,12 @@ async function apUserPendingDepositCounts(env, userId) {
       return 0;
     }
   };
-  const generic2 = await one("SELECT COUNT(*) AS n FROM deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND credited_at IS NULL AND reviewed_at IS NULL");
-  const cryptoSlip = await one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
-  const manual = await one("SELECT COUNT(*) AS n FROM manual_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
-  const providerSlip = await one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL");
+  const [generic2, cryptoSlip, manual, providerSlip] = await Promise.all([
+    one("SELECT COUNT(*) AS n FROM deposits WHERE user_id = ? AND LOWER(TRIM(COALESCE(status,''))) IN ('processing','pending') AND credited_at IS NULL AND reviewed_at IS NULL"),
+    one("SELECT COUNT(*) AS n FROM crypto_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL"),
+    one("SELECT COUNT(*) AS n FROM manual_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL"),
+    one("SELECT COUNT(*) AS n FROM provider_slip_deposits WHERE user_id = ? AND UPPER(TRIM(COALESCE(status,''))) = 'PENDING' AND COALESCE(credited,0) = 0 AND reviewed_at IS NULL")
+  ]);
   return {
     total: generic2 + cryptoSlip + manual + providerSlip,
     generic: generic2,
@@ -27564,7 +27571,14 @@ async function apWalletSettings(env) {
 var apManualSchemaReady = false;
 async function apEnsureManualSchema(env) {
   if (apManualSchemaReady) return;
-  await env.DB.prepare(
+  try {
+    if (env.CACHE && await env.CACHE.get("ap:manualschema:ready:v1") === "1") {
+      apManualSchemaReady = true;
+      return;
+    }
+  } catch (_) {
+  }
+  const stmts = [
     `CREATE TABLE IF NOT EXISTS manual_deposits (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER NOT NULL,
@@ -27580,23 +27594,12 @@ async function apEnsureManualSchema(env) {
        created_at TEXT NOT NULL DEFAULT (datetime('now')),
        reviewed_by TEXT,
        reviewed_at TEXT
-     )`
-  ).run();
-  try {
-    await env.DB.prepare("ALTER TABLE manual_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'").run();
-  } catch (_) {
-  }
-  try {
-    await env.DB.prepare("ALTER TABLE crypto_slip_deposits ADD COLUMN ocr_text TEXT").run();
-  } catch (_) {
-  }
-  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)").run().catch(() => {
-  });
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)").run().catch(() => {
-  });
-  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'").run().catch(() => {
-  });
-  await env.DB.prepare(
+     )`,
+    "ALTER TABLE manual_deposits ADD COLUMN network TEXT DEFAULT 'TRC20'",
+    "ALTER TABLE crypto_slip_deposits ADD COLUMN ocr_text TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_manual_deposits_tx ON manual_deposits (tx_hash)",
+    "CREATE INDEX IF NOT EXISTS ix_manual_deposits_user ON manual_deposits (user_id, id DESC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_manual_deposit_once ON ledger (reference_id) WHERE entry_type = 'MANUAL_USDT_DEPOSIT'",
     `CREATE TABLE IF NOT EXISTS crypto_slip_deposits (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER NOT NULL,
@@ -27613,13 +27616,9 @@ async function apEnsureManualSchema(env) {
        created_at TEXT NOT NULL DEFAULT (datetime('now')),
        reviewed_by TEXT,
        reviewed_at TEXT
-     )`
-  ).run();
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_crypto_slip_user ON crypto_slip_deposits (user_id, id DESC)").run().catch(() => {
-  });
-  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_slip_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT'").run().catch(() => {
-  });
-  await env.DB.prepare(
+     )`,
+    "CREATE INDEX IF NOT EXISTS ix_crypto_slip_user ON crypto_slip_deposits (user_id, id DESC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_slip_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_SLIP_DEPOSIT'",
     `CREATE TABLE IF NOT EXISTS provider_slip_deposits (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER NOT NULL,
@@ -27640,27 +27639,20 @@ async function apEnsureManualSchema(env) {
        created_at TEXT NOT NULL DEFAULT (datetime('now')),
        reviewed_by TEXT,
        reviewed_at TEXT
-     )`
-  ).run();
-  try {
-    await env.DB.prepare("ALTER TABLE provider_slip_deposits ADD COLUMN fiat_amount REAL").run();
-  } catch (_) {
-  }
-  try {
-    await env.DB.prepare("ALTER TABLE provider_slip_deposits ADD COLUMN fiat_currency TEXT").run();
-  } catch (_) {
-  }
-  try {
-    await env.DB.prepare("ALTER TABLE provider_slip_deposits ADD COLUMN slip_key TEXT").run();
-  } catch (_) {
-  }
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_provider_slip_user ON provider_slip_deposits (user_id, id DESC)").run().catch(() => {
-  });
-  await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_provider_slip_status ON provider_slip_deposits (status, id DESC)").run().catch(() => {
-  });
-  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_provider_slip_once ON ledger (reference_id) WHERE entry_type = 'PROVIDER_SLIP_DEPOSIT'").run().catch(() => {
-  });
+     )`,
+    "ALTER TABLE provider_slip_deposits ADD COLUMN fiat_amount REAL",
+    "ALTER TABLE provider_slip_deposits ADD COLUMN fiat_currency TEXT",
+    "ALTER TABLE provider_slip_deposits ADD COLUMN slip_key TEXT",
+    "CREATE INDEX IF NOT EXISTS ix_provider_slip_user ON provider_slip_deposits (user_id, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_provider_slip_status ON provider_slip_deposits (status, id DESC)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_provider_slip_once ON ledger (reference_id) WHERE entry_type = 'PROVIDER_SLIP_DEPOSIT'"
+  ];
+  await Promise.all(stmts.map((sql) => env.DB.prepare(sql).run().catch(() => {})));
   apManualSchemaReady = true;
+  try {
+    if (env.CACHE) await env.CACHE.put("ap:manualschema:ready:v1", "1");
+  } catch (_) {
+  }
 }
 async function apArbRpc(env, method, params) {
   const urls = ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one.publicnode.com", "https://arbitrum.drpc.org"];
@@ -30778,7 +30770,6 @@ async function api(request, env, url) {
     await Promise.all([
       isAdminUser ? touchSupportPresence(env, user2.id).catch(() => {}) : Promise.resolve(),
       ensureLangColumn(env).catch(() => {}),
-      ensureInvestmentStart(env).catch(() => {}),
       settleMatured(env, user2.id).catch(() => {})
     ]);
     const [b2, invRes, planDaysRes, ledgerRes, notesRes, refCount, refEarned, pendDep, engine, draft] = await Promise.all([
