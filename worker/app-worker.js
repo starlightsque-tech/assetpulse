@@ -19891,7 +19891,7 @@ async function liveNews(env) {
   try {
     const out = await refreshNewsLive(env);
     if (out.ok) {
-      return json({ ok: true, ...out.payload, cached: false, fetched_at: Date.now(), _debug: { read: lastNewsReadError, write: lastNewsCacheError } });
+      return json({ ok: true, ...out.payload, cached: false, fetched_at: Date.now() });
     }
     const viaNewsApi = await newsApiLivePayload(env).catch(() => null);
     if (viaNewsApi && viaNewsApi.articles.length) {
