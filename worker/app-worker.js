@@ -2568,7 +2568,16 @@ async function fundDeskFromPlan(env, investmentId, amount, planName) {
 }
 async function ensureEngine(env) {
   if (schemaReady) return;
-  const stmts = [
+  if (!__apSchemaPromise) {
+    __apSchemaPromise = (async () => {
+      try {
+        if (env.CACHE && await env.CACHE.get("ap:schema:ready:v2") === "1") {
+          schemaReady = true;
+          return;
+        }
+      } catch (_) {
+      }
+      const stmts = [
     `CREATE TABLE IF NOT EXISTS investor_pool_daily (
       day TEXT PRIMARY KEY, net_pnl REAL NOT NULL DEFAULT 0, investor_pool REAL NOT NULL DEFAULT 0,
       reserve REAL NOT NULL DEFAULT 0, treasury REAL NOT NULL DEFAULT 0,
@@ -2618,70 +2627,65 @@ async function ensureEngine(env) {
        after approving a historical reconciliation; empty means no floor. */
     `INSERT OR IGNORE INTO settings (key, value) VALUES ('distribution_resume_from', '')`
   ];
-  for (const sql of stmts) {
-    try {
-      await env.DB.prepare(sql).run();
-    } catch (_) {
-    }
+      const alters = [
+        `ALTER TABLE plans ADD COLUMN payout_multiplier_bp INTEGER NOT NULL DEFAULT 10000`,
+        `ALTER TABLE investments ADD COLUMN accrued_amount REAL NOT NULL DEFAULT 0`,
+        `ALTER TABLE investments ADD COLUMN accrued_pool_days INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE investments ADD COLUMN settled_at TEXT`,
+        `ALTER TABLE investments ADD COLUMN total_payout REAL`,
+        `ALTER TABLE investments ADD COLUMN settled_profit REAL`,
+        `ALTER TABLE investments ADD COLUMN reinvested INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE investments ADD COLUMN plan_name TEXT`,
+        `ALTER TABLE users ADD COLUMN reinvest_slots INTEGER NOT NULL DEFAULT 2`,
+        `ALTER TABLE users ADD COLUMN reinvest_used INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE users ADD COLUMN reinvest_armed INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE users ADD COLUMN wheel_spins_available INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE users ADD COLUMN wheel_last_grant_at TEXT`,
+        `ALTER TABLE investor_pool_daily ADD COLUMN capital_source TEXT`,
+        `ALTER TABLE investor_pool_daily ADD COLUMN capital_users REAL DEFAULT 0`,
+        `ALTER TABLE investor_pool_daily ADD COLUMN capital_company REAL DEFAULT 0`,
+        `ALTER TABLE investor_pool_daily ADD COLUMN capital_note TEXT`,
+        `ALTER TABLE plans ADD COLUMN index_funding_fee REAL`,
+        `ALTER TABLE plan_daily_returns ADD COLUMN capped INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE plan_daily_returns ADD COLUMN cap_note TEXT`,
+        `ALTER TABLE payout_settlements ADD COLUMN gross_profit REAL`,
+        `ALTER TABLE payout_settlements ADD COLUMN fee_pct REAL`,
+        `ALTER TABLE payout_settlements ADD COLUMN fee_amount REAL`,
+        `ALTER TABLE payout_settlements ADD COLUMN net_profit REAL`
+      ];
+      /* Run the self-healing DDL in parallel instead of 59 sequential
+         round-trips; a cold isolate used to block the first /api/me for ~20s. */
+      await Promise.all([...stmts, ...alters].map((sql) => env.DB.prepare(sql).run().catch(() => {})));
+      schemaReady = true;
+      try {
+        if (env.CACHE) await env.CACHE.put("ap:schema:ready:v2", "1");
+      } catch (_) {
+      }
+    })().catch(() => {}).finally(() => {
+      __apSchemaPromise = null;
+    });
   }
-  for (const alter of [
-    `ALTER TABLE plans ADD COLUMN payout_multiplier_bp INTEGER NOT NULL DEFAULT 10000`,
-    `ALTER TABLE investments ADD COLUMN accrued_amount REAL NOT NULL DEFAULT 0`,
-    `ALTER TABLE investments ADD COLUMN accrued_pool_days INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE investments ADD COLUMN settled_at TEXT`,
-    `ALTER TABLE investments ADD COLUMN total_payout REAL`,
-    `ALTER TABLE investments ADD COLUMN settled_profit REAL`,
-    `ALTER TABLE investments ADD COLUMN reinvested INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE investments ADD COLUMN plan_name TEXT`,
-    `ALTER TABLE users ADD COLUMN reinvest_slots INTEGER NOT NULL DEFAULT 2`,
-    `ALTER TABLE users ADD COLUMN reinvest_used INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE users ADD COLUMN reinvest_armed INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE users ADD COLUMN wheel_spins_available INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE users ADD COLUMN wheel_last_grant_at TEXT`,
-    /* 2026-12-14 — index funding fee + capital source (self-heal: a deployment
-       must never depend on the migration file having been run first) */
-    `ALTER TABLE investor_pool_daily ADD COLUMN capital_source TEXT`,
-    `ALTER TABLE investor_pool_daily ADD COLUMN capital_users REAL DEFAULT 0`,
-    `ALTER TABLE investor_pool_daily ADD COLUMN capital_company REAL DEFAULT 0`,
-    `ALTER TABLE investor_pool_daily ADD COLUMN capital_note TEXT`,
-    `ALTER TABLE plans ADD COLUMN index_funding_fee REAL`,
-    /* 2026-12-14 — accrual audit: cap audit trail + fee breakdown on payouts */
-    `ALTER TABLE plan_daily_returns ADD COLUMN capped INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE plan_daily_returns ADD COLUMN cap_note TEXT`,
-    `ALTER TABLE payout_settlements ADD COLUMN gross_profit REAL`,
-    `ALTER TABLE payout_settlements ADD COLUMN fee_pct REAL`,
-    `ALTER TABLE payout_settlements ADD COLUMN fee_amount REAL`,
-    `ALTER TABLE payout_settlements ADD COLUMN net_profit REAL`
-  ]) {
-    try {
-      await env.DB.prepare(alter).run();
-    } catch (_) {
-    }
-  }
-  schemaReady = true;
+  await __apSchemaPromise;
 }
+var __apSchemaPromise = null;
 var __apRatesAt = 0;
 async function syncActivePlanRates(env) {
   const nowMs = Date.now();
   if (__apRatesAt && nowMs - __apRatesAt < 15e3) return;
   __apRatesAt = nowMs;
-  try {
-    await env.DB.prepare(
+  await Promise.all([
+    env.DB.prepare(
       `UPDATE plans SET payout_multiplier_bp = CAST(ROUND(daily_rate * 100) AS INTEGER)
         WHERE ABS(COALESCE(payout_multiplier_bp, 0) - daily_rate * 100) > 0.5`
-    ).run();
-  } catch (_) {
-  }
-  try {
-    await env.DB.prepare(
+    ).run().catch(() => {}),
+    env.DB.prepare(
       `UPDATE investments
           SET daily_rate = (SELECT p.daily_rate FROM plans p WHERE p.id = investments.plan_id)
         WHERE status = 'active' AND plan_id IS NOT NULL
           AND EXISTS (SELECT 1 FROM plans p WHERE p.id = investments.plan_id)
           AND ABS(COALESCE(daily_rate, 0) - (SELECT p.daily_rate FROM plans p WHERE p.id = investments.plan_id)) > 0.000001`
-    ).run();
-  } catch (_) {
-  }
+    ).run().catch(() => {})
+  ]);
 }
 async function ingestPoolDay(env, run, { source = "portal", investorPool, netPnl, reserve, treasury } = {}) {
   await ensureEngine(env);
@@ -3034,8 +3038,7 @@ async function indexFundingFeePct(env, inv) {
   return Math.max(0, Math.min(100, pct2));
 }
 async function settleMatured(env, userId = null) {
-  await ensureEngine(env);
-  await syncActivePlanRates(env);
+  await Promise.all([ensureEngine(env), syncActivePlanRates(env)]);
   const sql = `SELECT i.*, p.name AS pname, COALESCE(p.daily_rate, i.daily_rate, 0) AS plan_rate, u.auto_reinvest, u.reinvest_slots, u.reinvest_used, u.tier
                  FROM investments i
                  LEFT JOIN plans p ON p.id = i.plan_id
@@ -3278,6 +3281,13 @@ var slotAuditReady = false;
 async function ensureSlotAudit(env) {
   if (slotAuditReady) return;
   try {
+    if (env.CACHE && await env.CACHE.get("ap:slot:ready:v1") === "1") {
+      slotAuditReady = true;
+      return;
+    }
+  } catch (_) {
+  }
+  try {
     await env.DB.prepare(
       `CREATE TABLE IF NOT EXISTS slot_events (
          id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3291,6 +3301,10 @@ async function ensureSlotAudit(env) {
   } catch (_) {
   }
   slotAuditReady = true;
+  try {
+    if (env.CACHE) await env.CACHE.put("ap:slot:ready:v1", "1");
+  } catch (_) {
+  }
 }
 __name(ensureSlotAudit, "ensureSlotAudit");
 async function logSlotEvent(env, userId, kind, { slotsTotal = 0, usedAfter = 0, note = null } = {}) {
@@ -3356,11 +3370,15 @@ async function ensureInvestmentStart(env) {
   if (investmentStartChecked) return;
   investmentStartChecked = true;
   try {
-    await env.DB.prepare("UPDATE investments SET started_at = created_at WHERE started_at IS NULL AND created_at IS NOT NULL").run();
+    if (env.CACHE && await env.CACHE.get("ap:invstart:ready:v1") === "1") return;
   } catch (_) {
   }
+  await Promise.all([
+    env.DB.prepare("UPDATE investments SET started_at = created_at WHERE started_at IS NULL AND created_at IS NOT NULL").run().catch(() => {}),
+    env.DB.prepare("UPDATE investments SET started_at = datetime('now') WHERE started_at IS NULL").run().catch(() => {})
+  ]);
   try {
-    await env.DB.prepare("UPDATE investments SET started_at = datetime('now') WHERE started_at IS NULL").run();
+    if (env.CACHE) await env.CACHE.put("ap:invstart:ready:v1", "1");
   } catch (_) {
   }
 }
@@ -26118,10 +26136,21 @@ var langColumnReady = false;
 async function ensureLangColumn(env) {
   if (langColumnReady) return;
   try {
+    if (env.CACHE && await env.CACHE.get("ap:lang:ready:v1") === "1") {
+      langColumnReady = true;
+      return;
+    }
+  } catch (_) {
+  }
+  try {
     await env.DB.prepare("ALTER TABLE users ADD COLUMN language TEXT").run();
   } catch (_) {
   }
   langColumnReady = true;
+  try {
+    if (env.CACHE) await env.CACHE.put("ap:lang:ready:v1", "1");
+  } catch (_) {
+  }
 }
 __name(ensureLangColumn, "ensureLangColumn");
 var trTableReady = false;
@@ -26801,19 +26830,24 @@ __name(canTransact, "canTransact");
 var userFlagsReady = false;
 async function ensureUserFlagsSchema(env) {
   if (userFlagsReady) return;
+  try {
+    if (env.CACHE && await env.CACHE.get("ap:userflags:ready:v1") === "1") {
+      userFlagsReady = true;
+      return;
+    }
+  } catch (_) {
+  }
   const stmts = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS withdraw_frozen INTEGER DEFAULT 0",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_notes TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS risk_flag TEXT DEFAULT 'normal'"
   ];
-  for (const sql of stmts) {
-    try {
-      await env.DB.prepare(sql).run();
-    } catch (_) {
-      try { await env.DB.prepare(sql.replace("IF NOT EXISTS ", "")).run(); } catch (_2) {}
-    }
-  }
+  await Promise.all(stmts.map((sql) => env.DB.prepare(sql).run().catch(() => {}).then(() => {}, () => {})));
   userFlagsReady = true;
+  try {
+    if (env.CACHE) await env.CACHE.put("ap:userflags:ready:v1", "1");
+  } catch (_) {
+  }
 }
 __name(ensureUserFlagsSchema, "ensureUserFlagsSchema");
 async function requireAdmin(request, env) {
@@ -30299,8 +30333,23 @@ async function api(request, env, url) {
     return json3({ ok: true, investors: results || [], minimum: 1e4 });
   }
   if (path === "/api/public-config" && method === "GET") {
-    const storeUrl = await setting3(env, "app_store_url", "https://en.aptoide.com/app/com.assetpulse.app");
-    const rawLinks = String(await setting3(env, "button_links", "") || "");
+    let cachedPub = null;
+    try {
+      if (env.CACHE) cachedPub = await env.CACHE.get("ap:public-config:v1", "json");
+    } catch (_) {
+    }
+    if (cachedPub && cachedPub.ok) return json3(cachedPub);
+    const [storeUrl, rawLinks0, agentUrl0, apkRaw0, storeName, apkName0, apkVersion0, brevoId] = await Promise.all([
+      setting3(env, "app_store_url", "https://en.aptoide.com/app/com.assetpulse.app"),
+      setting3(env, "button_links", ""),
+      setting3(env, "reversal_agent_url", ""),
+      setting3(env, "app_apk_url", "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk"),
+      setting3(env, "app_store_name", "Aptoide"),
+      setting3(env, "app_apk_name", "Assetpulse.apk"),
+      setting3(env, "app_apk_version", ""),
+      setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a")
+    ]);
+    const rawLinks = String(rawLinks0 || "");
     const buttons = {};
     for (const line of rawLinks.split(/\r?\n/)) {
       const at = line.indexOf("=");
@@ -30313,37 +30362,48 @@ async function api(request, env, url) {
         if (key) buttons[key] = href;
       }
     }
-    const agentUrl = String(await setting3(env, "reversal_agent_url", "") || "");
+    const agentUrl = String(agentUrl0 || "");
     if (/^https?:\/\//i.test(agentUrl)) {
       buttons["connect with a coin reverse agent"] = agentUrl;
       buttons["connect with a coin reversal agent"] = agentUrl;
       buttons["open agent chat"] = agentUrl;
     }
-    const apkRaw = String(await setting3(env, "app_apk_url", "https://assetpulse-app.pages.dev/download/assetpulse-latest.apk") || "").trim();
+    const apkRaw = String(apkRaw0 || "").trim();
     const apkUrl = /^https?:\/\//i.test(apkRaw) ? apkRaw : "https://assetpulse-app.pages.dev" + (apkRaw.startsWith("/") ? apkRaw : "/" + apkRaw);
-    return json3({
+    const payload = {
       ok: true,
       buttons,
       /* where the Install button sends a phone that cannot use the browser's own
          PWA install prompt — the published store listing */
       store: {
         url: storeUrl,
-        name: await setting3(env, "app_store_name", "Aptoide")
+        name: String(storeName || "Aptoide")
       },
       /* the Android package itself: set app_apk_url to the hosted .apk (or
          upload one to /download/assetpulse-latest.apk) and every Install
          button downloads and installs that file directly */
       apk: {
         url: apkUrl,
-        name: String(await setting3(env, "app_apk_name", "Assetpulse.apk") || "Assetpulse.apk").trim(),
-        version: String(await setting3(env, "app_apk_version", "") || "").trim()
+        name: String(apkName0 || "Assetpulse.apk").trim(),
+        version: String(apkVersion0 || "").trim()
       },
       brevo: {
-        id: String(await setting3(env, "brevo_conversations_id", "6b037aaacaa060c8c308f13a") || "").trim()
+        id: String(brevoId || "").trim()
       }
-    });
+    };
+    try {
+      if (env.CACHE) await env.CACHE.put("ap:public-config:v1", JSON.stringify(payload), { expirationTtl: 120 });
+    } catch (_) {
+    }
+    return json3(payload);
   }
   if (path === "/api/company" && method === "GET") {
+    let cachedCompany = null;
+    try {
+      if (env.CACHE) cachedCompany = await env.CACHE.get("ap:company:v1", "json");
+    } catch (_) {
+    }
+    if (cachedCompany && cachedCompany.ok) return json3(cachedCompany);
     const keys = [
       "company_name",
       "company_id",
@@ -30355,9 +30415,15 @@ async function api(request, env, url) {
       "company_about",
       "company_founded"
     ];
+    const vals = await Promise.all(keys.map((k) => setting3(env, k, "")));
     const out = {};
-    for (const k of keys) out[k] = await setting3(env, k, "");
-    return json3({ ok: true, company: out });
+    keys.forEach((k, i) => { out[k] = vals[i]; });
+    const payload = { ok: true, company: out };
+    try {
+      if (env.CACHE) await env.CACHE.put("ap:company:v1", JSON.stringify(payload), { expirationTtl: 120 });
+    } catch (_) {
+    }
+    return json3(payload);
   }
   if (path === "/api/content" && method === "GET") {
     const page = norm(url.searchParams.get("page"), 40);
@@ -30588,14 +30654,14 @@ async function api(request, env, url) {
       await env.DB.prepare("UPDATE users SET password_hash = ?, salt = ? WHERE id = ?").bind(fresh.hash, fresh.salt, user2.id).run().catch(() => {
       });
     }
-    await env.DB.prepare(`UPDATE users SET last_seen = datetime('now') WHERE id = ?`).bind(user2.id).run().catch(() => {
-    });
-    await rememberUser(env, user2).catch(() => {
-    });
-    const token = await createSession(env, user2.id, user2);
+    const [, , token] = await Promise.all([
+      env.DB.prepare(`UPDATE users SET last_seen = datetime('now') WHERE id = ?`).bind(user2.id).run().catch(() => {}),
+      rememberUser(env, user2).catch(() => {}),
+      createSession(env, user2.id, user2)
+    ]);
     const isAdmin = String(user2.role || "").toLowerCase() === "admin";
     return json3(
-      { ok: true, redirect: isAdmin ? "/admin" : "/dashboard", role: user2.role },
+      { ok: true, redirect: isAdmin ? "/admin" : "/dashboard", role: user2.role, uid: user2.id },
       200,
       { "set-cookie": sessionCookie(token) }
     );
@@ -30708,18 +30774,13 @@ async function api(request, env, url) {
   if (path === "/api/me" && method === "GET") {
     const user2 = await currentUser(request, env, { fresh: true });
     if (!user2) return json3({ ok: true, user: null });
-    if (String(user2.role || "").toLowerCase() === "admin") {
-      await touchSupportPresence(env, user2.id).catch(() => {
-      });
-    }
-    await ensureLangColumn(env).catch(() => {
-    });
-    await ensureInvestmentStart(env).catch(() => {
-    });
-    try {
-      await settleMatured(env, user2.id);
-    } catch (_) {
-    }
+    const isAdminUser = String(user2.role || "").toLowerCase() === "admin";
+    await Promise.all([
+      isAdminUser ? touchSupportPresence(env, user2.id).catch(() => {}) : Promise.resolve(),
+      ensureLangColumn(env).catch(() => {}),
+      ensureInvestmentStart(env).catch(() => {}),
+      settleMatured(env, user2.id).catch(() => {})
+    ]);
     const [b2, invRes, planDaysRes, ledgerRes, notesRes, refCount, refEarned, pendDep, engine, draft] = await Promise.all([
       balances(env, user2.id),
       env.DB.prepare(
@@ -33588,43 +33649,48 @@ ${eesc(etext)}` });
       return json3(out);
     }
     if (path === "/api/admin/overview" && method === "GET") {
-      const stats = await env.DB.prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM users) AS users,
-           (SELECT COUNT(*) FROM users WHERE email_verified = 1) AS verified,
-           (SELECT COUNT(*) FROM users WHERE created_at > datetime('now','-7 days')) AS new_7d,
-           (SELECT COUNT(*) FROM investments WHERE status = 'active') AS active_investments,
-           (SELECT COALESCE(SUM(principal),0) FROM investments WHERE status = 'active') AS active_capital,
-           (SELECT COALESCE(SUM(usd_value),0) FROM deposits) AS deposits_usd,
-           (SELECT COUNT(*) FROM reviews WHERE status = 'pending') AS pending_reviews,
-           (SELECT COUNT(*) FROM withdrawals) AS withdrawals,
-           (SELECT COUNT(*) FROM deposits) AS deposits`
-      ).first();
-      const mail2 = await env.DB.prepare(
-        `SELECT template, status, error, created_at FROM email_log ORDER BY id DESC LIMIT 8`
-      ).all();
-      let slotAudit = { totals: { renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 }, tiers: [] };
-      try {
-        await ensureSlotAudit(env);
-        const { results } = await env.DB.prepare(
-          `SELECT COALESCE(u.tier,'free') AS tier, e.kind, COUNT(*) AS n
-             FROM slot_events e JOIN users u ON u.id = e.user_id
-            WHERE e.created_at > datetime('now','-7 days')
-            GROUP BY 1, 2`
-        ).all();
-        const byTier = {};
-        for (const r of results || []) {
-          const k = String(r.kind || "");
-          const n4 = Number(r.n) || 0;
-          const tier = String(r.tier || "free").toLowerCase();
-          if (slotAudit.totals[k] != null) slotAudit.totals[k] += n4;
-          byTier[tier] = byTier[tier] || { tier, renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 };
-          if (byTier[tier][k] != null) byTier[tier][k] += n4;
+      const slotAuditP = (async () => {
+        const empty = { totals: { renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 }, tiers: [] };
+        try {
+          await ensureSlotAudit(env);
+          const { results } = await env.DB.prepare(
+            `SELECT COALESCE(u.tier,'free') AS tier, e.kind, COUNT(*) AS n
+               FROM slot_events e JOIN users u ON u.id = e.user_id
+              WHERE e.created_at > datetime('now','-7 days')
+              GROUP BY 1, 2`
+          ).all();
+          const byTier = {};
+          for (const r of results || []) {
+            const k = String(r.kind || "");
+            const n4 = Number(r.n) || 0;
+            const tier = String(r.tier || "free").toLowerCase();
+            if (empty.totals[k] != null) empty.totals[k] += n4;
+            byTier[tier] = byTier[tier] || { tier, renew: 0, auto_reinvest: 0, plan_activated: 0, admin_reset: 0, admin_adjust: 0 };
+            if (byTier[tier][k] != null) byTier[tier][k] += n4;
+          }
+          empty.tiers = Object.values(byTier).sort((a, b2) => ["free", "premium", "supreme", "unlimited", "vip"].indexOf(a.tier) - ["free", "premium", "supreme", "unlimited", "vip"].indexOf(b2.tier));
+        } catch (_) {
         }
-        slotAudit.tiers = Object.values(byTier).sort((a, b2) => ["free", "premium", "supreme", "unlimited", "vip"].indexOf(a.tier) - ["free", "premium", "supreme", "unlimited", "vip"].indexOf(b2.tier));
-      } catch (_) {
-      }
-      return json3({ ok: true, stats, mail: mail2.results || [], mailConfigured: await mailConfigured(env), slotAudit });
+        return empty;
+      })();
+      const [stats, mail2, slotAudit, mailOk] = await Promise.all([
+        env.DB.prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM users) AS users,
+             (SELECT COUNT(*) FROM users WHERE email_verified = 1) AS verified,
+             (SELECT COUNT(*) FROM users WHERE created_at > datetime('now','-7 days')) AS new_7d,
+             (SELECT COUNT(*) FROM investments WHERE status = 'active') AS active_investments,
+             (SELECT COALESCE(SUM(principal),0) FROM investments WHERE status = 'active') AS active_capital,
+             (SELECT COALESCE(SUM(usd_value),0) FROM deposits) AS deposits_usd,
+             (SELECT COUNT(*) FROM reviews WHERE status = 'pending') AS pending_reviews,
+             (SELECT COUNT(*) FROM withdrawals) AS withdrawals,
+             (SELECT COUNT(*) FROM deposits) AS deposits`
+        ).first(),
+        env.DB.prepare(`SELECT template, status, error, created_at FROM email_log ORDER BY id DESC LIMIT 8`).all(),
+        slotAuditP,
+        mailConfigured(env)
+      ]);
+      return json3({ ok: true, stats, mail: mail2.results || [], mailConfigured: mailOk, slotAudit });
     }
     if (path === "/api/admin/users" && method === "GET") {
       await ensureUserFlagsSchema(env).catch(() => {});
