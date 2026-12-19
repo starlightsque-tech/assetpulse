@@ -39,7 +39,7 @@ function newsJson(obj, status = 200) {
 
 async function cryptoWire(env) {
   if (newsCache.data && Date.now() - newsCache.at < NEWS_TTL) return newsJson(newsCache.data);
-  const key = (env && env.NEWSDATA) || '';
+  const key = (env && (env.NEWSDATA || env.NEWS_API_KEY)) || '';
   if (!key) return newsJson({ ok: false, error: 'newsdata_not_configured' }, 503);
   const u = new URL('https://newsdata.io/api/1/crypto');
   u.searchParams.set('apikey', key);
@@ -1096,6 +1096,13 @@ export default {
       headers.delete('content-encoding');
       headers.set('x-ap-via', 'pages-provider-deposits');
       return new Response(res.body, { status: res.status, headers });
+    }
+    if (url.pathname === '/api/news/crypto' && request.method === 'GET') {
+      const upstream = await proxy(request, url, env).catch(() => null);
+      if (upstream && upstream.ok) return upstream;
+      const fallback = await cryptoWire(env).catch(() => null);
+      if (fallback && fallback.ok) return fallback;
+      return upstream || new Response(JSON.stringify({ ok: false, error: 'wire_unreachable', items: [] }), { status: 502, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
     }
     if (url.pathname.startsWith('/api/')) return proxy(request, url, env);
     /* tawk.to was removed in favour of the Zoho SalesIQ widget. Keep the old

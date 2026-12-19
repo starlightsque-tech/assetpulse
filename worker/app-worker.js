@@ -4403,6 +4403,14 @@ async function ensureChatSupport(env) {
     await env.DB.prepare(`ALTER TABLE chat_guides ADD COLUMN data TEXT`).run();
   } catch (_) {
   }
+  try {
+    await env.DB.prepare(`ALTER TABLE chat_guides ADD COLUMN IF NOT EXISTS data TEXT`).run();
+  } catch (_) {
+  }
+  try {
+    await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS ux_chat_guides_thread ON chat_guides (thread_id)`).run();
+  } catch (_) {
+  }
   tablesReady = true;
 }
 async function saveAttachment(env, { threadId, userId, role, mime, filename, data }) {
@@ -4535,12 +4543,29 @@ async function getGuide(env, threadId) {
 }
 async function setGuide(env, threadId, flow, step, data = null) {
   const payload = data && Object.keys(data).length ? JSON.stringify(data) : null;
-  await env.DB.prepare(
-    `INSERT INTO chat_guides (thread_id, flow, step, status, data, updated_at)
-     VALUES (?, ?, ?, 'active', ?, datetime('now'))
-     ON CONFLICT(thread_id) DO UPDATE SET flow = excluded.flow, step = excluded.step,
-       status = 'active', data = COALESCE(excluded.data, chat_guides.data), updated_at = datetime('now')`
-  ).bind(threadId, flow, step, payload).run();
+  let upd = null;
+  try {
+    upd = await env.DB.prepare(
+      `UPDATE chat_guides SET flow = ?, step = ?, status = 'active',
+         data = COALESCE(?, data), updated_at = datetime('now') WHERE thread_id = ?`
+    ).bind(flow, step, payload, threadId).run();
+  } catch (_) {
+    upd = await env.DB.prepare(
+      `UPDATE chat_guides SET flow = ?, step = ?, status = 'active', updated_at = datetime('now') WHERE thread_id = ?`
+    ).bind(flow, step, threadId).run().catch(() => null);
+  }
+  if (Number(upd && upd.meta && upd.meta.changes) > 0) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO chat_guides (thread_id, flow, step, status, data, updated_at)
+       VALUES (?, ?, ?, 'active', ?, datetime('now'))`
+    ).bind(threadId, flow, step, payload).run();
+  } catch (_) {
+    await env.DB.prepare(
+      `INSERT INTO chat_guides (thread_id, flow, step, status, updated_at)
+       VALUES (?, ?, ?, 'active', datetime('now'))`
+    ).bind(threadId, flow, step).run();
+  }
 }
 function guideData(row) {
   if (!row || !row.data) return null;
@@ -5606,36 +5631,23 @@ async function handoffTurn(env, thread, user2, text) {
 var EM_AI_CFG = { at: 0, cfg: null };
 var EM_AI_PROMPT = { at: 0, key: "", text: "" };
 var EM_AI_VER = { at: 0, text: "" };
-var EM_AI_DEFAULT_BASE = "https://api.openai.com/v1";
-var EM_AI_DEFAULT_MODEL = "gpt-4o";
-var EM_AI_DEFAULT_FALLBACK = "gpt-4o-mini";
+var EM_AI_DEFAULT_BASE = "https://api.cloudflare.com/client/v4/accounts/e9df2ba58c4555fd121c9175630770ad/ai/v1";
+var EM_AI_DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+var EM_AI_DEFAULT_FALLBACK = "@cf/meta/llama-4-scout-17b-16e-instruct";
 var EM_AI_TIMEOUT_MS = 2e4;
 var EM_AI_PROVIDERS = [
-  {
-    name: "groq",
-    baseUrl: "https://api.groq.com/openai/v1",
-    keyEnv: "GROQ_API_KEY",
-    model: "openai/gpt-oss-120b",
-    fallbackModel: "openai/gpt-oss-20b"
-  },
-  {
-    name: "cerebras",
-    baseUrl: "https://api.cerebras.ai/v1",
-    keyEnv: "CEREBRAS_API_KEY",
-    model: "gpt-oss-120b",
-    fallbackModel: "qwen-3.8-27b"
-  },
   {
     name: "cloudflare",
     baseUrl: "",
     keyEnv: "CLOUDFLARE_API_TOKEN",
-    model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    fallbackModel: "@cf/meta/llama-3.1-8b-instruct"
+    model: EM_AI_DEFAULT_MODEL,
+    fallbackModel: EM_AI_DEFAULT_FALLBACK
   }
 ];
 var EM_AI_CF_BASE_PREFIX = "https://api.cloudflare.com/client/v4/accounts/";
+var EM_AI_CF_ACCOUNT_FALLBACK = "e9df2ba58c4555fd121c9175630770ad";
 function emranAiCloudflareBase(env) {
-  const acct = String(env && env.CLOUDFLARE_ACCOUNT_ID || "").trim();
+  const acct = String(env && env.CLOUDFLARE_ACCOUNT_ID || EM_AI_CF_ACCOUNT_FALLBACK).trim();
   const tok = emranAiUsableKey(env && env.CLOUDFLARE_API_TOKEN);
   if (!acct || !tok) return "";
   return `${EM_AI_CF_BASE_PREFIX}${acct}/ai/v1`;
@@ -5719,27 +5731,26 @@ function emranAiScrub(text, key) {
   out = out.replace(/sk-[A-Za-z0-9_\-]{12,}/g, "[redacted]");
   return out.replace(/\s+/g, " ").trim().slice(0, 240);
 }
+var EM_AI_OLD_CLEANED = false;
 async function emranAIConfig(env, force = false) {
   const now = Date.now();
   if (!force && EM_AI_CFG.cfg && now - EM_AI_CFG.at < 3e4) return EM_AI_CFG.cfg;
-  const map = {};
-  try {
-    const { results } = await env.DB.prepare(
-      `SELECT key, value FROM settings WHERE key IN ('AI_BASE_URL','AI_MODEL','AI_FALLBACK_MODEL','AI_API_KEY')`
-    ).all();
-    for (const row of results || []) map[String(row.key)] = String(row.value == null ? "" : row.value).trim();
-  } catch (_) {
+  if (!EM_AI_OLD_CLEANED) {
+    EM_AI_OLD_CLEANED = true;
+    try {
+      await env.DB.prepare(
+        `DELETE FROM settings WHERE key IN ('AI_API_KEY','AI_BASE_URL','AI_MODEL','AI_FALLBACK_MODEL','AI_PRIMARY_PROVIDER','AI_FAULT_PROVIDER')`
+      ).run();
+    } catch (_) {
+    }
   }
-  const stored = emranAiUsableKey(map.AI_API_KEY);
-  const fromEnv = emranAiUsableKey(env && (env.AI_API_KEY || env.OPENAI_API_KEY || env.OPEN_AI_KEY));
   const cfg = {
-    baseUrl: emranAiCleanBase(map.AI_BASE_URL),
-    model: String(map.AI_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_MODEL,
-    fallbackModel: String(map.AI_FALLBACK_MODEL || "").trim().slice(0, 120) || EM_AI_DEFAULT_FALLBACK,
-    /* OpenAI-compatible chat/completions with Bearer auth; the key only ever
-       lives in D1 settings or as a Worker secret, never in the site. */
-    apiKey: stored || fromEnv,
-    keySource: stored ? "settings" : fromEnv ? "env" : "none"
+    baseUrl: emranAiCloudflareBase(env) || EM_AI_DEFAULT_BASE,
+    model: EM_AI_DEFAULT_MODEL,
+    fallbackModel: EM_AI_DEFAULT_FALLBACK,
+    /* Emran runs only on Meta Llama through Cloudflare Workers AI. */
+    apiKey: "",
+    keySource: "cloudflare-workers-ai"
   };
   EM_AI_CFG = { at: now, cfg };
   return cfg;
@@ -5751,67 +5762,21 @@ function invalidateEmranAI() {
   EM_AI_HEALTH = { at: 0, data: null };
 }
 async function emranAiProviderSettings(env) {
-  const out = { primary: "groq", fault: "none" };
-  try {
-    const { results } = await env.DB.prepare(
-      `SELECT key, value FROM settings WHERE key IN ('AI_PRIMARY_PROVIDER','AI_FAULT_PROVIDER')`
-    ).all();
-    for (const row of results || []) {
-      if (row.key === "AI_PRIMARY_PROVIDER") out.primary = String(row.value || "").trim().toLowerCase();
-      if (row.key === "AI_FAULT_PROVIDER") out.fault = String(row.value || "").trim().toLowerCase();
-    }
-  } catch (_) {
-  }
-  if (out.primary !== "groq" && out.primary !== "cerebras") out.primary = "groq";
-  if (out.fault !== "groq" && out.fault !== "cerebras") out.fault = "none";
-  return out;
+  return { primary: "cloudflare", fault: "none" };
 }
 async function emranAiProviderChain(env, cfg) {
-  const opts = await emranAiProviderSettings(env);
+  const opts = { primary: "cloudflare", fault: "none" };
   const chain = [];
-  for (const p of EM_AI_PROVIDERS) {
-    const key = emranAiUsableKey(env && env[p.keyEnv]);
-    if (!key) continue;
-    if (p.name === "cloudflare") {
-      const cfBase = emranAiCloudflareBase(env);
-      if (!cfBase) continue;
-      chain.push({
-        name: p.name,
-        baseUrl: cfBase,
-        apiKey: key,
-        keySource: "env",
-        model: p.model,
-        fallbackModel: p.fallbackModel,
-        faulted: opts.fault === p.name
-      });
-      continue;
-    }
+  const key = emranAiUsableKey(env && env.CLOUDFLARE_API_TOKEN);
+  const cfBase = emranAiCloudflareBase(env);
+  if (key && cfBase) {
     chain.push({
-      name: p.name,
-      baseUrl: p.baseUrl,
+      name: "cloudflare",
+      baseUrl: cfBase,
       apiKey: key,
       keySource: "env",
-      model: p.model,
-      fallbackModel: p.fallbackModel,
-      faulted: opts.fault === p.name
-    });
-  }
-  if (opts.primary === "cerebras") {
-    const i = chain.findIndex((p) => p.name === "cerebras");
-    if (i > 0) chain.unshift(chain.splice(i, 1)[0]);
-  } else {
-    const i = chain.findIndex((p) => p.name === "groq");
-    if (i > 0) chain.unshift(chain.splice(i, 1)[0]);
-  }
-  const legacyBase = emranAiCleanBase(cfg && cfg.baseUrl);
-  if (cfg && cfg.apiKey && !chain.some((p) => p.baseUrl === legacyBase)) {
-    chain.push({
-      name: "legacy",
-      baseUrl: legacyBase,
-      apiKey: cfg.apiKey,
-      keySource: cfg.keySource,
-      model: cfg.model,
-      fallbackModel: cfg.fallbackModel,
+      model: EM_AI_DEFAULT_MODEL,
+      fallbackModel: EM_AI_DEFAULT_FALLBACK,
       faulted: false
     });
   }
@@ -5890,7 +5855,7 @@ async function emranAiHealthProbe(env) {
 }
 var EM_AI_SYSTEM = [
   "You are Emran, the official AI Support Worker for AssetPulse at https://assetpulse-app.pages.dev.",
-  "You are helpful, friendly, professional, and concise like WhatsApp Meta AI.",
+  "You are warm, intelligent, clear and helpful like a top-tier AI customer support assistant (Meta AI style). You are powered by Meta Llama on Cloudflare Workers AI.",
   "",
   "WHAT ASSETPULSE IS:",
   "AssetPulse is an index funding / multi-algorithm digital investment platform. Users fund their account, AssetPulse deploys pooled funds into various advanced trading strategies and lucrative businesses using its high-tech portfolio, and returns are shared daily from each Daily Investor Pool.",
@@ -5912,7 +5877,8 @@ var EM_AI_SYSTEM = [
   "- Never invent plans, percentages, minimums, or withdrawal times. If you don't know a plan detail, say you don't know and offer to create a ticket.",
   "- Keep answers short. Use bullets. Max 4-5 bullets.",
   "- Ask ONE follow-up question at the end.",
-  "- Never say you are Grok, ChatGPT, or Meta AI. You are Pulse from AssetPulse.",
+  "- You are Emran from AssetPulse, powered by Meta Llama. Never claim to be another assistant or brand.",
+  "- When the investor asks how to do something in the app, guide them step by step and offer the in-app screen walkthrough that highlights the exact control on their screen. Keep it to one screen or control at a time.",
   "- Never ask for passwords, wallet seed phrases, or private keys. Never ask users to send money to a personal wallet.",
   "- If user is angry about payout, apologize, explain the P.I.E split and formula, check their status, then offer human help.",
   "",
@@ -6261,7 +6227,7 @@ async function emranAiAnswer(env, text, caseId, opts = {}) {
   const cfg = await emranAIConfig(env).catch(() => null);
   if (!cfg) return null;
   if (!emranAiEligible(text, opts)) return null;
-  const { chain, primary } = await emranAiProviderChain(env, cfg).catch(() => ({ chain: [], primary: "groq" }));
+  const { chain, primary } = await emranAiProviderChain(env, cfg).catch(() => ({ chain: [], primary: "cloudflare" }));
   if (!chain.length) return null;
   const system = await emranAiSystemPrompt(env, caseId, opts).catch(() => "");
   if (!system) return null;
@@ -15204,7 +15170,7 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
   if (!path.startsWith("/api/admin/emran-ai")) return null;
   const status = async () => {
     const cfg = await emranAIConfig(env, true);
-    const chainInfo = await emranAiProviderChain(env, cfg).catch(() => ({ chain: [], primary: "groq", fault: "none" }));
+    const chainInfo = await emranAiProviderChain(env, cfg).catch(() => ({ chain: [], primary: "cloudflare", fault: "none" }));
     const health = await emranAiHealthGet(env, true).catch(() => emranAiHealthShape());
     const now = Date.now();
     const chain = chainInfo.chain || [];
@@ -15287,9 +15253,9 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
   if (method === "GET" && path === "/api/admin/emran-ai") return json4(await status());
   if (method === "POST" && path === "/api/admin/emran-ai/health/reset") {
     const health = emranAiHealthShape();
-    health.groq = { state: "active", cooldown_until: 0, last_error: "", last_ok_at: "", latency_ms: 0, fails: 0 };
+    health.cloudflare = { state: "active", cooldown_until: 0, last_error: "", last_ok_at: "", latency_ms: 0, fails: 0 };
     await emranAiHealthSave(env, health);
-    return json4({ ok: true, message: "Provider health reset \u2014 Groq is primary again.", ...await status() });
+    return json4({ ok: true, message: "Provider health reset \u2014 Meta Llama on Cloudflare Workers AI is active.", ...await status() });
   }
   if (method === "POST" && path === "/api/admin/emran-ai/crewai/test") {
     const crewai = await crewBridgeStatus(env, true);
@@ -15299,7 +15265,7 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
     const payload = await adminRequestBody(body);
     let p = String(payload.provider || payload.fault || "").trim().toLowerCase();
     if (payload.clear === true || p === "none" || p === "") p = "none";
-    if (p !== "none" && p !== "groq" && p !== "cerebras") return bad22("Fault provider must be groq, cerebras or none.");
+    if (p !== "none" && p !== "cloudflare") return bad22("Fault provider must be cloudflare or none.");
     await saveSetting(env, "AI_FAULT_PROVIDER", p === "none" ? "" : p);
     const who = admin2 && (admin2.username || admin2.email) || "admin";
     try {
@@ -15314,15 +15280,8 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
     const cfg = await emranAIConfig(env, true);
     const chainInfo = await emranAiProviderChain(env, cfg);
     let targets;
-    if (asked === "groq" || asked === "cerebras" || asked === "legacy") {
-      targets = chainInfo.chain.filter((p) => p.name === asked);
-      if (!targets.length && asked === "legacy" && cfg.apiKey) {
-        targets = [{ name: "legacy", baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model, fallbackModel: cfg.fallbackModel }];
-      }
-    } else {
-      targets = chainInfo.chain.filter((p) => p.name !== "legacy");
-      if (!targets.length) targets = chainInfo.chain;
-    }
+    targets = chainInfo.chain.filter((p) => p.name === "cloudflare");
+    if (!targets.length) targets = chainInfo.chain;
     if (!targets.length) {
       return json4({ ...await status(), ok: false, key_set: false, error: "No API key is saved for that provider. Save a key first, then test.", results: [] }, 200);
     }
@@ -15344,32 +15303,22 @@ async function emranAiRoutes({ env, path, method, body, user: admin2, json: json
   }
   if (method === "POST" && path === "/api/admin/emran-ai") {
     const payload = await adminRequestBody(body);
-    const base = String(payload.base_url || payload.baseUrl || "").trim();
-    const model = String(payload.model || "").trim().slice(0, 120);
-    const fallback = String(payload.fallback_model || payload.fallbackModel || "").trim().slice(0, 120);
-    const key = String(payload.api_key || payload.apiKey || "").trim();
-    const clearKey = payload.clear_key === true || payload.clearKey === true;
-    const primary = String(payload.primary_provider || payload.primaryProvider || "").trim().toLowerCase();
-    if (base && !/^https?:\/\//i.test(base)) return bad22("The base URL must start with http:// or https:// (for example https://api.openai.com/v1).");
-    if (primary && primary !== "groq" && primary !== "cerebras") return bad22("The primary provider must be groq or cerebras.");
-    if (base) await saveSetting(env, "AI_BASE_URL", emranAiCleanBase(base));
-    if (model) await saveSetting(env, "AI_MODEL", model);
-    if (fallback) await saveSetting(env, "AI_FALLBACK_MODEL", fallback);
-    if (primary) await saveSetting(env, "AI_PRIMARY_PROVIDER", primary);
-    if (clearKey) await saveSetting(env, "AI_API_KEY", "");
-    else if (key && !/^[\u2022\u2023*.]+$/.test(key) && !key.includes("\u2026")) await saveSetting(env, "AI_API_KEY", key.slice(0, 400));
-    if (payload.clear_health === true || payload.clearHealth === true) {
-      const health = emranAiHealthShape();
-      health.groq.state = "active";
-      await emranAiHealthSave(env, health);
+    try {
+      await env.DB.prepare(
+        `DELETE FROM settings WHERE key IN ('AI_API_KEY','AI_BASE_URL','AI_MODEL','AI_FALLBACK_MODEL','AI_PRIMARY_PROVIDER','AI_FAULT_PROVIDER')`
+      ).run();
+    } catch (_) {
     }
+    const health = emranAiHealthShape();
+    health.cloudflare = { state: "active", cooldown_until: 0, last_error: "", last_ok_at: "", latency_ms: 0, fails: 0 };
+    await emranAiHealthSave(env, health);
     invalidateEmranAI();
     const who = admin2 && (admin2.username || admin2.email) || "admin";
     try {
-      await apAudit(env, admin2 && admin2.id, "admin.emran_ai.save", `by ${who}`, admin2 && admin2.id);
+      await apAudit(env, admin2 && admin2.id, "admin.emran_ai.save", `Meta Llama reset by ${who}`, admin2 && admin2.id);
     } catch (_) {
     }
-    return json4({ ok: true, message: "Emran AI engine saved \u2014 it is used on the next message.", ...await status() });
+    return json4({ ok: true, message: "Emran runs on Meta Llama via Cloudflare Workers AI \u2014 no third-party key is used.", ...await status() });
   }
   return bad22("Unknown Emran AI action.", 404);
 }
@@ -19680,7 +19629,7 @@ async function fetchPages(key, maxPages = MAX_PAGES) {
 }
 __name(fetchPages, "fetchPages");
 async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
-  const key = env.NEWS_API_KEY || env.NEWS;
+  const key = env.NEWS_API_KEY || env.NEWSDATA || env.NEWS;
   if (!key) return { ok: false, error: "news_feed_not_configured" };
   const { collected, pages, lastError } = await fetchPages(key, maxPages);
   if (!collected.length) {
@@ -28789,24 +28738,9 @@ async function apScanSlipAmount(env, slipDataUrl) {
     if (candidates.some((c) => c.baseUrl === b2 && c.apiKey === k && c.model === m)) return;
     candidates.push({ baseUrl: b2, apiKey: k, model: m });
   };
-  const keyBase = (key) => /^gsk_/i.test(key) ? "https://api.groq.com/openai/v1" : /^sk-/i.test(key) ? "https://api.openai.com/v1" : "";
-  if (cfg && cfg.apiKey) {
-    const isGroq = /^gsk_/i.test(cfg.apiKey);
-    const isOpenAi = /^sk-/i.test(cfg.apiKey);
-    let base = cfg.baseUrl || keyBase(cfg.apiKey) || "https://api.openai.com/v1";
-    if (isGroq && !/groq/i.test(base)) base = "https://api.groq.com/openai/v1";
-    if (isOpenAi && /groq/i.test(base)) base = "https://api.openai.com/v1";
-    const visionModel = isGroq ? "meta-llama/llama-4-scout-17b-16e-instruct" : isOpenAi ? /gpt-4o/i.test(cfg.model || "") ? cfg.model : "gpt-4o-mini" : cfg.model;
-    add(base, cfg.apiKey, visionModel);
-  }
-  const envGroq = String(env && env.GROQ_API_KEY || "").trim();
-  if (envGroq) add("https://api.groq.com/openai/v1", envGroq, "meta-llama/llama-4-scout-17b-16e-instruct");
-  const envOpenAi = String(env && env.OPENAI_API_KEY || "").trim();
-  if (envOpenAi) add("https://api.openai.com/v1", envOpenAi, "gpt-4o-mini");
-  const envAi = String(env && env.AI_API_KEY || "").trim();
-  if (envAi) add(keyBase(envAi) || "https://api.openai.com/v1", envAi, /^gsk_/i.test(envAi) ? "meta-llama/llama-4-scout-17b-16e-instruct" : "gpt-4o-mini");
-  const envOr = String(env && env.OPENROUTER_API_KEY || "").trim();
-  if (envOr) add("https://openrouter.ai/api/v1", envOr, "google/gemini-2.0-flash-001");
+  const cfBase = emranAiCloudflareBase(env);
+  const cfKey = emranAiUsableKey(env && env.CLOUDFLARE_API_TOKEN);
+  if (cfBase && cfKey) add(cfBase, cfKey, "@cf/meta/llama-3.2-11b-vision-instruct");
   let lastReason = "amount_not_visible";
   for (const c of candidates.slice(0, 2)) {
     let content = await apSlipVisionCall(c.baseUrl, c.apiKey, c.model, slip);

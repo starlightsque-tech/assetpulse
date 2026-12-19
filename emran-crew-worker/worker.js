@@ -11,21 +11,22 @@
 import RULES_MD from "./assetpulse_rules.md";
 
 const DEFAULT_WORKER_URL = "https://app.assetpulse.workers.dev";
-const DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
-const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_CF_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const META_LLAMA_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const META_LLAMA_FALLBACK = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const SERVICE = "assetpulse-emran-crewai-bridge";
 const SOURCE = "crewai";
 
-const EMRAN_RULES = `You are Emran - Assetpulse Autonomous Support Worker.
-STRICT DECISION RULES:
-1. Use ONLY facts from the Assetpulse knowledge base, operator instructions and live tool results. Never invent account data, plans, fees or policy. Never guarantee profit.
-2. If the user asks about their own account state (my balance, my KYC status, email verification status, my tier, my pending deposits/withdrawals, my open tickets, my recent ledger), call check_account_status(user_id) and ground your reply in the real returned data.
-3. General how-to and FAQ questions (how to verify/KYC documents and timing, how plans/fees/profit/referrals/deposits/withdrawals/security work, what a term means) MUST be answered directly from the ASSETPULSE KNOWLEDGE BASE below. Do not escalate a general FAQ that the knowledge base answers, and do not call check_account_status for a general how-to question.
-4. If the question is a dispute, complaint, manual financial override, refund, chargeback, unauthorized activity, or is genuinely outside the knowledge base / uncertain, call escalate_to_admin(user_id, issue_summary, priority) and tell the user a human admin will follow up with the ticket reference. Never promise a specific outcome.
-5. Never guarantee profit, promise a fixed return, or invent figures, fees, dates, timelines or policies. State published plan rates and that returns vary / past performance does not guarantee future results. If the knowledge base does not state a processing time, say the team reviews it and you will be notified — do not invent hours or days.
-6. Keep replies brief, polite and professional. Use short bullets where helpful. Never ask for passwords, OTPs, PINs or seed phrases.
-7. If a tool fails, say you cannot confirm the detail and offer/perform escalation rather than guessing.
+const EMRAN_RULES = `You are Emran, the Assetpulse support assistant powered by Meta Llama on Cloudflare Workers AI.
+You are warm, intelligent, clear and helpful like a top-tier AI customer support assistant (Meta AI style): you understand the user's real intent, answer directly, ask one short clarifying question only when needed, and always move the conversation forward.
+You are Assetpulse's own support worker. Use ONLY the Assetpulse knowledge base, operator instructions, live tool results and conversation history below. Never invent account data, plans, fees, dates or policy, and never guarantee profit.
+Screen guidance: when the investor asks how to do something in the app (deposit, withdraw, transfer, activate a plan, buy crypto, verify, change password, cards, loans, upgrades, reversal), offer to walk them through it step by step with the in-app screen guide that highlights the exact control on their screen. Keep instructions short and numbered, one screen/control at a time.
+Strict rules:
+1. For account-state questions (balance, KYC, email verification, tier, pending deposits/withdrawals, open tickets, recent ledger), call check_account_status(user_id) and answer from the real returned data.
+2. Answer general how-to, product and FAQ questions directly from the Assetpulse knowledge base below. Do not escalate questions the knowledge base can answer.
+3. For disputes, complaints, manual financial overrides, refunds, chargebacks, unauthorized activity, or anything genuinely outside the knowledge base or uncertain, call escalate_to_admin(user_id, issue_summary, priority) and tell the investor a human admin will follow up with the ticket reference. Never promise a specific outcome.
+4. Never guarantee profit or promise a fixed return; state published plan rates and that returns vary and past performance does not guarantee future results. Never invent fees, dates, timelines or policies.
+5. Keep replies concise, well formatted, friendly and professional. Use short paragraphs or bullets. Never ask for passwords, OTPs, PINs, seed phrases or private keys.
+6. Never say you are ChatGPT, Groq, Cerebras or Meta AI. You are Emran from Assetpulse. If a tool fails, say you cannot confirm the detail and offer or perform escalation instead of guessing.
 `;
 
 const TOOLS = [
@@ -122,13 +123,13 @@ function checkSecret(request, env) {
 
 function llmCandidates(env) {
   const out = [];
-  /* Cloudflare Workers AI is the primary LLM for Emran (the AI binding is
-     declared in wrangler.toml). OpenAI / Cloudflare REST stay as fallbacks so
-     a provider incident never leaves investors without an answer. */
+  /* Emran runs only on Meta Llama via Cloudflare Workers AI. OpenAI, Groq and
+     Cerebras were removed so there is a single, reliable provider. */
   if (env && env.AI && typeof env.AI.run === "function") {
     out.push({
       provider: "workers-ai",
-      model: String((env && env.CLOUDFLARE_AI_MODEL) || DEFAULT_CF_MODEL).trim(),
+      model: META_LLAMA_MODEL,
+      fallbackModel: META_LLAMA_FALLBACK,
       binding: env.AI,
     });
   }
@@ -136,19 +137,11 @@ function llmCandidates(env) {
   const cfToken = String((env && env.CLOUDFLARE_API_TOKEN) || "").trim();
   if (cfAccount && cfToken) {
     out.push({
-      provider: "cloudflare",
-      model: String((env && env.CLOUDFLARE_AI_MODEL) || DEFAULT_CF_MODEL).trim(),
+      provider: "cloudflare-workers-ai",
+      model: META_LLAMA_MODEL,
+      fallbackModel: META_LLAMA_FALLBACK,
       baseUrl: `https://api.cloudflare.com/client/v4/accounts/${cfAccount}/ai/v1`,
       apiKey: cfToken,
-    });
-  }
-  const openaiKey = String((env && env.OPENAI_API_KEY) || "").trim();
-  if (openaiKey) {
-    out.push({
-      provider: "openai",
-      model: String((env && env.OPENAI_MODEL) || DEFAULT_OPENAI_MODEL).trim(),
-      baseUrl: String((env && env.OPENAI_BASE_URL) || DEFAULT_OPENAI_BASE_URL).trim().replace(/\/+$/, ""),
-      apiKey: openaiKey,
     });
   }
   return out;
@@ -399,6 +392,10 @@ async function callLLM(cfg, messages) {
   return callOpenAICompatible(cfg, messages);
 }
 
+function modelCandidates(cfg) {
+  return [cfg.model, cfg.fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i);
+}
+
 // ---------------------------------------------------------------------------
 // Decision-rule guards (mirror crew.py)
 // ---------------------------------------------------------------------------
@@ -435,7 +432,7 @@ async function handleOfflineChat(env, body) {
       {
         ok: false,
         error:
-          "No LLM provider is configured for the CrewAI bridge. Set OPENAI_API_KEY (or Cloudflare Workers AI).",
+          "No LLM provider is configured for the Emran support worker. Bind Cloudflare Workers AI to the emran-crew Worker.",
         code: "NO_LLM_KEY",
         source: SOURCE,
       },
@@ -487,17 +484,17 @@ async function handleOfflineChat(env, body) {
     let lastErr = null;
     for (const candidate of candidates) {
       if (failedProviders.has(candidate.provider)) continue;
-      try {
-        const msg = await callLLM(candidate, messages);
-        activeCfg = candidate;
-        return msg;
-      } catch (err) {
-        lastErr = err;
-        failedProviders.add(candidate.provider);
-        if (candidates.length > 1) {
-          console.warn(`LLM provider ${candidate.provider} failed, trying fallback:`, String(err && err.message || err).slice(0, 160));
+      for (const model of modelCandidates(candidate)) {
+        try {
+          const msg = await callLLM({ ...candidate, model }, messages);
+          activeCfg = { ...candidate, model };
+          return msg;
+        } catch (err) {
+          lastErr = err;
+          console.warn(`LLM ${candidate.provider}/${model} failed, trying next:`, String(err && err.message || err).slice(0, 160));
         }
       }
+      failedProviders.add(candidate.provider);
     }
     throw lastErr || new Error("No LLM provider available");
   };
@@ -603,6 +600,7 @@ export default {
         llm_configured: !!cfg,
         provider: cfg ? cfg.provider : null,
         model: cfg ? cfg.model : null,
+        engine: "meta-llama",
         llm_providers: candidates.map((c) => ({ provider: c.provider, model: c.model })),
         worker_url: workerUrl(env),
         secret_configured: !!expectedSecret(env),

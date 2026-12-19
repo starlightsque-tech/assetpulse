@@ -2,11 +2,10 @@
 # Secrets (set with `wrangler secret put` or the Cloudflare API):
 #   CREWAI_BRIDGE_SECRET  shared secret; required incoming X-Crew-Secret and sent
 #                         to the AssetPulse app Worker internal endpoints.
-#   OPENAI_API_KEY        OpenAI chat-completions key with tool calling.
 # Optional vars:
 #   ASSETPULSE_API_URL    default https://app.assetpulse.workers.dev
-#   OPENAI_MODEL          default gpt-4o-mini
-#   OPENAI_BASE_URL       default https://api.openai.com/v1
+#   CLOUDFLARE_AI_MODEL   default @cf/meta/llama-3.3-70b-instruct-fp8-fast
+# Emran runs on Meta Llama through Cloudflare Workers AI (AI binding).
 name = "emran-crew"
 main = "worker.js"
 compatibility_date = "2026-12-14"
@@ -21,8 +20,7 @@ binding = "AI"
 
 [vars]
 ASSETPULSE_API_URL = "https://app.assetpulse.workers.dev"
-OPENAI_MODEL = "gpt-4o-mini"
-CLOUDFLARE_AI_MODEL = "@cf/openai/gpt-oss-20b"
+CLOUDFLARE_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 [[rules]]
 type = "Text"
