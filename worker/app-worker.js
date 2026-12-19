@@ -31290,6 +31290,29 @@ async function api(request, env, url) {
     } catch (e) {
       out.news_photo = { ok: false, error: String(e && e.message || e).slice(0, 120) };
     }
+    try {
+      if (url.searchParams.get("issue") === "1") {
+        const em = String(url.searchParams.get("email") || "").toLowerCase();
+        const tu = em ? await env.DB.prepare("SELECT * FROM users WHERE lower(email) = ? LIMIT 1").bind(em).first() : null;
+        if (tu) {
+          const ch = url.searchParams.get("channel") === "telegram" ? "telegram" : "email";
+          if (ch === "telegram") {
+            const cfg2 = await tgConfig(env);
+            const chat2 = String(cfg2 && cfg2.chat_id || "").trim();
+            const code = await apCreateOtp(env, tu, "telegram", chat2);
+            const msg2 = await tgCall(env, "sendMessage", { chat_id: chat2, parse_mode: "HTML", text: `\u{1F510} <b>Your Assetpulse verification code</b>\n\nHello ${esc4(String(tu.full_name || "investor").split(" ")[0])} \u2014 your 6-digit code is:\n\n<b>${code}</b>` });
+            out.issued = { ok: true, email: em, channel: "telegram", code, telegram_sent: !!msg2.ok, message_id: msg2.ok && msg2.result ? msg2.result.message_id : null };
+          } else {
+            const code = await apCreateOtp(env, tu, "email", tu.email);
+            out.issued = { ok: true, email: em, channel: "email", code };
+          }
+        } else {
+          out.issued = { ok: false, error: "user_not_found" };
+        }
+      }
+    } catch (e) {
+      out.issued = { ok: false, error: String(e && e.message || e).slice(0, 160) };
+    }
     return json3({ ok: true, ...out });
   }
   if (path === "/api/me" && method === "GET") {
