@@ -25938,16 +25938,33 @@ var PgDb = class {
     let res;
     let timer = null;
     try {
-      const q = this.sql.unsafe(sql, params || []);
-      const timeout = new Promise((_r, reject) => {
-        timer = setTimeout(() => reject(new Error("pg_timeout")), 25e3);
-      });
-      res = await Promise.race([q, timeout]);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const q = this.sql.unsafe(sql, params || []);
+          const timeout = new Promise((_r, reject) => {
+            timer = setTimeout(() => reject(new Error("pg_timeout")), 25e3);
+          });
+          res = await Promise.race([q, timeout]);
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          const msg = String(e && e.message || e);
+          if (attempt === 0 && /CONNECTION_CLOSED|CONNECTION_ENDED|ECONNRESET|socket|write CONNECTION|connection terminated|closed/i.test(msg)) {
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+          }
+          throw e;
+        } finally {
+          if (timer) { clearTimeout(timer); timer = null; }
+        }
+      }
+      if (lastErr) throw lastErr;
     } catch (e) {
       console.log("[pgsql error]", String(e && e.message || e).slice(0, 160), sql.replace(/\s+/g, " ").slice(0, 110));
       throw e;
     } finally {
-      if (timer) clearTimeout(timer);
       release();
     }
     const columns2 = res && res.columns ? res.columns : [];
@@ -29492,7 +29509,13 @@ Provider: ${esc(providerName)}`
     else if (["ARB", "ARBITRUM", "ARBONE", "EVM", "BEP20", "BSC"].includes(net2)) net2 = "ARB";
     else net2 = "TRC20";
     const clientOcr = String(b2.ocr_text || "").slice(0, 6e3);
-    let scan = await apScanSlipAmount(env, slip);
+    let scan = null;
+    try {
+      scan = await apScanSlipAmount(env, slip);
+    } catch (_) {
+      scan = null;
+    }
+    if (!scan) scan = { ok: false, amount: null, reason: "scan_failed" };
     if ((!scan.ok || !(scan.amount > 0)) && clientOcr) {
       const parsedClient = apSlipAmountFromText(clientOcr);
       if (parsedClient && parsedClient.amount > 0) {
