@@ -2949,7 +2949,7 @@ async function distributeDay(env, day, opts = {}) {
     const principal = Number(inv.principal) || 0;
     const rawAmount = cents(principal * effRate * (multPct / 100));
     const maxAmount = cents(principal * (multPct / 100) * tol);
-    let amount = rawAmount;
+    let amount = Math.max(0, rawAmount);
     let wasCapped = 0;
     let note = null;
     if (maxAmount > 0 && amount > maxAmount) {
@@ -2959,7 +2959,9 @@ async function distributeDay(env, day, opts = {}) {
       note = `capped at plan daily maximum $${maxAmount.toFixed(2)} (pool rate ${(effRate * 100).toFixed(4)}% would have paid $${rawAmount.toFixed(2)} on $${principal.toFixed(2)} at ${multPct}%)`;
       capNotes.push({ investment_id: inv.id, ...{ note } });
     }
-    if (!(amount > 0)) continue;
+    /* A loss or flat pool day still consumes one day of the plan cycle. Record
+       a zero row so the day milestone completes instead of staying "in progress"
+       forever, and so accrued_pool_days never exceeds the plan duration. */
     const existing = await env.DB.prepare(
       "SELECT id, amount, capped FROM plan_daily_returns WHERE investment_id = ? AND day = ?"
     ).bind(inv.id, day).first();
@@ -2985,7 +2987,7 @@ async function distributeDay(env, day, opts = {}) {
     if (!ins.meta?.changes) continue;
     await env.DB.prepare(
       `UPDATE investments SET accrued_amount = COALESCE(accrued_amount, 0) + ?,
-              accrued_pool_days = COALESCE(accrued_pool_days, 0) + 1 WHERE id = ?`
+              accrued_pool_days = CASE WHEN COALESCE(accrued_pool_days, 0) + 1 > COALESCE(duration_days, 1) THEN COALESCE(duration_days, 1) ELSE COALESCE(accrued_pool_days, 0) + 1 END WHERE id = ?`
     ).bind(amount, inv.id).run();
     paid = money(paid + amount);
     rows++;
@@ -37307,11 +37309,34 @@ var worker = {
           return;
         }
       }
-      const daily = cron === "10 0 * * *" || cron === "";
       const hourly = cron === "0 * * * *" || cron === "";
       const priceTick = cron === "*/5 * * * *" || cron === "";
       const halfHour = cron === "*/30 * * * *";
       const startedAt = Date.now();
+      let daily = cron === "10 0 * * *" || cron === "";
+      /* The account's 5-trigger limit means the old 00:10 UTC daily trigger
+         cannot be added back alongside the four existing schedules. Run the
+         idempotent daily block on the first hourly / 10-minute tick of each
+         UTC day (or whenever its heartbeat is older than 20 hours), so pool
+         distribution and plan maturity can never silently stall again. */
+      if (!daily && (hourly || cron === "*/10 * * * *")) {
+        try {
+          const hb = await env.DB.prepare(
+            "SELECT last_run_at FROM engine_heartbeat WHERE job = 'daily_payout'"
+          ).first();
+          let ageMs = Infinity;
+          let lastDate = "";
+          if (hb && hb.last_run_at) {
+            const raw = String(hb.last_run_at);
+            lastDate = raw.slice(0, 10);
+            const parsed = Date.parse(raw.replace(" ", "T") + "Z");
+            if (Number.isFinite(parsed)) ageMs = Date.now() - parsed;
+          }
+          const todayUtc = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+          if (!lastDate || lastDate < todayUtc || !(ageMs < 20 * 3600 * 1e3)) daily = true;
+        } catch (_) {
+        }
+      }
       if (cron === "*/10 * * * *") {
         try {
           const trc = await apReconcileTrc20(env, { limit: 50 });
