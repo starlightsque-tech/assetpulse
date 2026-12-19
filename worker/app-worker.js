@@ -14293,11 +14293,22 @@ async function featureRoutes(ctx) {
     return json4({ ok: true, deposits: out.slice(0, 100), pending_count: pend.total, awaiting_review: pend.total, breakdown: pend });
   }
   if (path === "/api/withdrawals" && method === "GET") {
-    const { results } = await env.DB.prepare(
-      `SELECT id, amount, network, address, status, review_note, created_at, reviewed_at, ledger_id
-         FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
-    ).bind(user2.id).all();
-    return json4({ ok: true, withdrawals: results || [] });
+    await ensureWithdrawalsSchema(env);
+    let results = [];
+    try {
+      const r = await env.DB.prepare(
+        `SELECT id, amount, network, address, status, review_note, created_at, reviewed_at, ledger_id
+           FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
+      ).bind(user2.id).all();
+      results = r.results || [];
+    } catch (e) {
+      const r = await env.DB.prepare(
+        `SELECT id, amount, network, address, status, review_note, created_at, reviewed_at, NULL AS ledger_id
+           FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
+      ).bind(user2.id).all();
+      results = r.results || [];
+    }
+    return json4({ ok: true, withdrawals: results });
   }
   if (path === "/api/cards" && method === "GET") {
     const { results } = await env.DB.prepare(
@@ -17090,6 +17101,7 @@ async function featureAdminRoutes(ctx) {
     });
   }
   if (path === "/api/admin/withdrawals" && method === "GET") {
+    await ensureWithdrawalsSchema(env);
     const status = n(ctx.url.searchParams.get("status"), 20);
     const { results } = await env.DB.prepare(
       `SELECT w.*, u.full_name, u.username, u.email, u.tier
@@ -17499,6 +17511,7 @@ async function featureAdminRoutes(ctx) {
     return json4({ ok: true, cases: results || [] });
   }
   if (path === "/api/admin/withdrawal-verifications" && method === "GET") {
+    await ensureWithdrawalsSchema(env);
     const { results } = await env.DB.prepare(
       `SELECT wv.*, u.full_name, u.email
          FROM withdrawal_verifications wv JOIN users u ON u.id = wv.user_id
@@ -26962,6 +26975,53 @@ async function hashPassword(password, saltB64) {
 }
 __name(hashPassword, "hashPassword");
 var slugify = /* @__PURE__ */ __name((s2) => norm(s2, 60).toLowerCase().replace(/[^a-z0-9._-]+/g, "").slice(0, 24), "slugify");
+var withdrawalsSchemaReady = false;
+async function ensureWithdrawalsSchema(env) {
+  if (withdrawalsSchemaReady) return;
+  const addColumn = async (col, pgDdl, liteDdl) => {
+    try {
+      await env.DB.prepare(`ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS ${col} ${pgDdl}`).run();
+      return;
+    } catch (_) {
+    }
+    try {
+      await env.DB.prepare(`ALTER TABLE withdrawals ADD COLUMN ${col} ${liteDdl}`).run();
+    } catch (_) {
+    }
+  };
+  await addColumn("ledger_id", "BIGINT", "INTEGER");
+  await addColumn("note", "TEXT", "TEXT");
+  await addColumn("review_note", "TEXT", "TEXT");
+  await addColumn("reviewed_at", "TIMESTAMP", "TEXT");
+  await addColumn("reviewed_by", "TEXT", "TEXT");
+  await addColumn("updated_at", "TIMESTAMP DEFAULT now()", "TEXT");
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS withdrawal_verifications (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         amount REAL NOT NULL,
+         network TEXT,
+         address TEXT,
+         tier TEXT,
+         limit_once REAL,
+         limit_daily REAL,
+         fee REAL,
+         pay_address TEXT,
+         slip TEXT,
+         status TEXT NOT NULL DEFAULT 'pending',
+         note TEXT,
+         reviewed_at TEXT,
+         reviewed_by TEXT,
+         created_at TEXT NOT NULL DEFAULT (datetime('now')),
+         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ).run();
+  } catch (_) {
+  }
+  withdrawalsSchemaReady = true;
+}
+__name(ensureWithdrawalsSchema, "ensureWithdrawalsSchema");
 async function ensureReversals(env) {
   await env.DB.prepare(
     `CREATE TABLE IF NOT EXISTS reversal_requests (
@@ -31820,6 +31880,7 @@ Status: processing`
   if (path === "/api/withdraw/verification" && method === "GET") {
     const { user: vu, error: ve } = await requireUser(request, env);
     if (ve) return ve;
+    await ensureWithdrawalsSchema(env);
     const f = await env.DB.prepare("SELECT withdraw_frozen FROM users WHERE id = ?").bind(vu.id).first().catch(() => null);
     const v = await env.DB.prepare(
       "SELECT * FROM withdrawal_verifications WHERE user_id = ? ORDER BY id DESC LIMIT 1"
@@ -31829,6 +31890,7 @@ Status: processing`
   if (path === "/api/withdraw/verification/slip" && method === "POST") {
     const { user: vu2, error: ve2 } = await requireUser(request, env);
     if (ve2) return ve2;
+    await ensureWithdrawalsSchema(env);
     const vb = await body();
     const id = +vb.id;
     const slip = norm(vb.slip, 9e5);
@@ -31844,6 +31906,7 @@ Status: processing`
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     if (!canTransact(user2)) return bad("Verify your account before withdrawing.", 403);
+    await ensureWithdrawalsSchema(env);
     const frozenRow = await env.DB.prepare("SELECT withdraw_frozen FROM users WHERE id = ?").bind(user2.id).first().catch(() => null);
     if (frozenRow && Number(frozenRow.withdraw_frozen) === 1) {
       const v = await env.DB.prepare(
@@ -31933,10 +31996,17 @@ Status: withdrawal access frozen pending verification`
     const hold = await env.DB.prepare(
       "SELECT id FROM ledger WHERE user_id = ? AND kind = 'withdraw_hold' ORDER BY id DESC LIMIT 1"
     ).bind(user2.id).first().catch(() => null);
-    await env.DB.prepare(
-      `INSERT INTO withdrawals (user_id, amount, network, address, status, note, ledger_id)
-       VALUES (?, ?, ?, ?, 'pending', 'Awaiting admin review', ?)`
-    ).bind(user2.id, value, net2, norm(address, 120), hold && hold.id ? hold.id : null).run();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO withdrawals (user_id, amount, network, address, status, note, ledger_id)
+         VALUES (?, ?, ?, ?, 'pending', 'Awaiting admin review', ?)`
+      ).bind(user2.id, value, net2, norm(address, 120), hold && hold.id ? hold.id : null).run();
+    } catch (e) {
+      await env.DB.prepare(
+        `INSERT INTO withdrawals (user_id, amount, network, address, status, note)
+         VALUES (?, ?, ?, ?, 'pending', 'Awaiting admin review')`
+      ).bind(user2.id, value, net2, norm(address, 120)).run();
+    }
     await notifyAdminsDeposit(env, {
       title: "New withdrawal request",
       body: `${user2.full_name || user2.email} requested a $${value.toFixed(2)} withdrawal on ${net2} to ${String(norm(address, 120)).slice(0, 10)}\u2026`,
