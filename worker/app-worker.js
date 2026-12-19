@@ -2830,25 +2830,20 @@ async function computePoolDay(env, day, netPnl = null) {
 }
 async function ensurePoolDays(env, maxDays = 90) {
   await ensureEngine(env);
-  const row = await env.DB.prepare(
-    `SELECT MIN(date(started_at)) AS first_day FROM investments WHERE status = 'active'`
-  ).first().catch(() => null);
-  const end = new Date(Date.now() - 864e5);
-  end.setUTCHours(0, 0, 0, 0);
-  let first = row && row.first_day ? /* @__PURE__ */ new Date(String(row.first_day) + "T00:00:00Z") : null;
-  if (!first || isNaN(first.getTime())) first = new Date(end.getTime());
-  const floor = new Date(end.getTime() - (maxDays - 1) * 864e5);
-  if (first < floor) first = floor;
+  const todayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const { results } = await env.DB.prepare(
+    `SELECT day FROM investor_pool_daily
+      WHERE distributed = 0 AND day < ?
+      ORDER BY day DESC LIMIT 1`
+  ).bind(todayKey).all();
   const out = [];
-  for (let d = new Date(first.getTime()); d <= end; d = new Date(d.getTime() + 864e5)) {
-    const day = d.toISOString().slice(0, 10);
-    const exists = await env.DB.prepare(`SELECT distributed FROM investor_pool_daily WHERE day = ?`).bind(day).first();
-    if (exists && Number(exists.distributed) === 1) continue;
-    const r = await computePoolDay(env, day);
-    if (r.ok) out.push(r);
+  for (const r of results || []) {
+    const res = await computePoolDay(env, r.day);
+    if (res.ok) out.push(res);
   }
   return out;
 }
+__name(ensurePoolDays, "ensurePoolDays");
 async function activeCapital(env, day) {
   const row = await env.DB.prepare(
     `SELECT COALESCE(SUM(principal),0) AS s FROM investments
@@ -3039,7 +3034,7 @@ async function indexFundingFeePct(env, inv) {
   if (!Number.isFinite(pct2)) pct2 = 15;
   return Math.max(0, Math.min(100, pct2));
 }
-async function settleMatured(env, userId = null) {
+async function settleMatured(env, userId = null, limit = 200) {
   /* The plan-rate sync is a global maintenance UPDATE (full scan of active
      investments). It must never run on a per-user read path like /api/me —
      it only belongs to the cron/distribution jobs. */
@@ -3054,8 +3049,11 @@ async function settleMatured(env, userId = null) {
                  LEFT JOIN users u ON u.id = i.user_id
                 WHERE i.status = 'active' AND datetime(i.ends_at) <= datetime('now')
                 ${userId ? "AND i.user_id = ?" : ""}
-                ORDER BY i.id ASC LIMIT 200`;
-  const { results } = userId ? await env.DB.prepare(sql).bind(userId).all() : await env.DB.prepare(sql).all();
+                ORDER BY i.id ASC LIMIT ?`;
+  const lim = Math.max(1, Math.min(200, Number(limit) || 200));
+  const { results } = userId
+    ? await env.DB.prepare(sql).bind(userId, lim).all()
+    : await env.DB.prepare(sql).bind(lim).all();
   const settled = [];
   for (const inv of results || []) {
     const share = await env.DB.prepare(
@@ -27465,6 +27463,53 @@ async function runTradeBookPipeline(env, { closeDay = false, maxProposals = 8 } 
   return out;
 }
 __name(runTradeBookPipeline, "runTradeBookPipeline");
+/* Lightweight cron mirror: processes one closed trade-book cycle per tick so a
+   backlog can never exceed Cloudflare's per-invocation subrequest limit. */
+async function apMirrorClosedCycles(env, limit = 1) {
+  const out = { mirrored: [], errors: [], unmirrored: 0 };
+  if (!env.BOOK_DB) return out;
+  await ensureEngine(env);
+  const lim = Math.max(1, Math.min(10, Number(limit) || 1));
+  const { results } = await env.BOOK_DB.prepare(
+    `SELECT * FROM settlement_runs
+      WHERE mirrored = 0 AND status != 'open'
+      ORDER BY cycle_date DESC LIMIT ?`
+  ).bind(lim).all();
+  for (const run of results || []) {
+    try {
+      const ing = await ingestPoolDay(env, run);
+      if (!ing.ok) {
+        out.errors.push(`${run.cycle_date}: ${ing.error || "ingest failed"}`);
+        continue;
+      }
+      const dist = await distributeDay(env, ing.day);
+      const landed = await env.DB.prepare(
+        "SELECT 1 AS ok FROM investor_pool_daily WHERE day = ?"
+      ).bind(ing.day).first();
+      if (!landed) {
+        out.errors.push(`${run.cycle_date}: pool row missing after ingest`);
+        continue;
+      }
+      await env.BOOK_DB.prepare("UPDATE settlement_runs SET mirrored = 1 WHERE id = ?").bind(run.id).run();
+      out.mirrored.push({
+        day: ing.day,
+        net_pnl: ing.net_pnl ?? (Number(run.net_pnl) || 0),
+        pool: ing.investor_pool,
+        rate: dist?.rate ?? ing.pool_rate,
+        paid: dist?.paid ?? 0,
+        plans: dist?.plans ?? 0
+      });
+    } catch (e) {
+      out.errors.push(`${run.cycle_date}: ${String(e && e.message || e).slice(0, 160)}`);
+    }
+  }
+  const un = await env.BOOK_DB.prepare(
+    "SELECT COUNT(*) AS n FROM settlement_runs WHERE mirrored = 0 AND status != 'open'"
+  ).first().catch(() => null);
+  out.unmirrored = Number(un?.n) || 0;
+  return out;
+}
+__name(apMirrorClosedCycles, "apMirrorClosedCycles");
 var siteUrl = /* @__PURE__ */ __name(async (env) => (await setting3(env, "site_url", "https://app.assetpulse.workers.dev")).replace(/\/$/, ""), "siteUrl");
 function emailAsText(subject, html, text) {
   const raw = String(text || "").trim() || String(html || "").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|h1|h2|h3|tr)>/gi, "\n").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
@@ -37314,11 +37359,14 @@ var worker = {
       const halfHour = cron === "*/30 * * * *";
       const startedAt = Date.now();
       let daily = cron === "10 0 * * *" || cron === "";
+      let backlogWork = false;
       /* The account's 5-trigger limit means the old 00:10 UTC daily trigger
          cannot be added back alongside the four existing schedules. Run the
-         idempotent daily block on the first hourly / 10-minute tick of each
-         UTC day (or whenever its heartbeat is older than 20 hours), so pool
-         distribution and plan maturity can never silently stall again. */
+         idempotent daily block in small batches on the hourly / 10-minute
+         triggers: immediately when the daily heartbeat is stale, and on any
+         tick that still has unmirrored trade-book cycles, undistributed pool
+         days or matured plans waiting. Each batch stays inside Cloudflare's
+         per-invocation subrequest limit. */
       if (!daily && (hourly || cron === "*/10 * * * *")) {
         try {
           const hb = await env.DB.prepare(
@@ -37334,21 +37382,41 @@ var worker = {
           }
           const todayUtc = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
           if (!lastDate || lastDate < todayUtc || !(ageMs < 20 * 3600 * 1e3)) daily = true;
+          if (!daily) {
+            const pending = await env.DB.prepare(
+              `SELECT
+                 (SELECT COUNT(*) FROM investor_pool_daily WHERE distributed = 0 AND day < ?) AS pool_days,
+                 (SELECT COUNT(*) FROM investments WHERE status = 'active' AND ends_at <= now()) AS due_plans`
+            ).bind(todayUtc).first().catch(() => null);
+            let unmirrored = 0;
+            if (env.BOOK_DB) {
+              const b2 = await env.BOOK_DB.prepare(
+                "SELECT COUNT(*) AS n FROM settlement_runs WHERE mirrored = 0 AND status != 'open'"
+              ).first().catch(() => null);
+              unmirrored = Number(b2?.n) || 0;
+            }
+            if (Number(pending?.pool_days) > 0 || Number(pending?.due_plans) > 0 || unmirrored > 0) {
+              daily = true;
+              backlogWork = true;
+            }
+          } else {
+            backlogWork = true;
+          }
         } catch (_) {
         }
       }
       if (daily) {
         const dayReport = { days: 0, plans: 0, paid: 0, settled: 0, maturedPlans: 0 };
         try {
-          dayReport.desk = await runTradeBookPipeline(env, { closeDay: false, maxProposals: 8 });
+          dayReport.mirror = await apMirrorClosedCycles(env, 1);
         } catch (e) {
-          dayReport.desk_error = String(e && e.message || e).slice(0, 300);
+          dayReport.mirror_error = String(e && e.message || e).slice(0, 300);
         }
         try {
           await ensureEngine(env);
           const built = await ensurePoolDays(env, 90);
           dayReport.pool_days = (built || []).length;
-          const paid = await distributePending(env, 60);
+          const paid = await distributePending(env, 1);
           for (const d of paid || []) {
             dayReport.days += 1;
             dayReport.plans += Number(d?.plans) || 0;
@@ -37358,7 +37426,7 @@ var worker = {
           dayReport.distribute_error = String(e && e.message || e).slice(0, 300);
         }
         try {
-          const settled = await settleMatured(env);
+          const settled = await settleMatured(env, null, 5);
           dayReport.settled = (settled || []).length;
           dayReport.maturedPlans = (settled || []).filter((x) => x.reinvested).length;
         } catch (e) {
@@ -37377,6 +37445,7 @@ var worker = {
         } catch (e) {
           await beat(env, "brain_weekly", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
+        if (backlogWork && cron === "*/10 * * * *") return;
       }
       if (cron === "*/10 * * * *") {
         try {
