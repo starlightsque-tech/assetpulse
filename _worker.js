@@ -1019,7 +1019,7 @@ export default {
       pokeCycleKeeper(env, ctx);
       return withLiveAvatar(request, await proxy(request, url, env), env);
     }
-    if (url.pathname === '/api/verify/push' && request.method === 'POST') return verifyPush(request, env, url.origin);
+    /* /api/verify/push is served by the app Worker (OTP send + delivery log). */
     /* /api/news/crypto is served by the app Worker: it owns the CryptoPanic
        key + sentiment/breaking normalisation the newsroom renders. */
     /* Passkeys live with the app Worker: it writes user_passkeys and sessions

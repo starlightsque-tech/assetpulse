@@ -310,7 +310,60 @@ import"./video-controls.js?v=42";import{apFetch as j}from"./resilience.js?v=5";i
         <p class="mt-1.5 text-[11px] leading-relaxed text-muted" style="display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">${esc(n.bio)}</p>
         <p class="mt-1.5 text-[10px] text-muted/80">${esc(n.location||"")}</p>
         <span class="mt-2 text-[10px] font-semibold text-blue">Read profile \u2192</span>
-      </a>`).join(""))}catch{}const e=document.querySelector("[data-contact-form]");e&&(e.onsubmit=async a=>{a.preventDefault();const s=e.querySelector('button[type="submit"]');s.disabled=!0;try{const n=await api("/api/contact",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(e).entries()))});toast(n.message||"Message sent."),e.reset()}catch(n){toast(n.message,"err")}finally{s.disabled=!1}})},b["verify-notice"]=async e=>{const a=document.querySelector("#view"),s=a.querySelector("[data-resend]");s&&(s.onclick=async()=>{s.disabled=!0;try{const l=await api("/api/verify/push",{method:"POST",body:"{}"}).catch(()=>null);if(l&&l.sent){toast("Verification link sent to your Telegram."),s.disabled=!1;return}const d=await api("/api/auth/resend",{method:"POST"});d.verificationUrl&&D(a,d.verificationUrl),toast(d.message||"Verification email sent.")}catch(l){toast(l.message,"err")}finally{s.disabled=!1}}),e?.emailVerified&&a.querySelector("[data-already]")?.classList.remove("hidden");let n=null;try{n=sessionStorage.getItem("ap_verify_url")}catch{}n&&D(a,n);const i=a.querySelector("[data-tg-panel]"),o=await api("/api/verify/state").catch(()=>null);let r=null;try{r=sessionStorage.getItem("ap_tg_link")}catch{}if(i&&o&&!o.verified&&(o.channel==="telegram"||r)){i.classList.remove("hidden");let l=r||o.telegram_link||null;if(!l){const y=await api("/api/verify/telegram",{method:"POST"}).catch(()=>null);l=y&&y.telegramLink?y.telegramLink:null}const d=i.querySelector("[data-tg-open]"),u=i.querySelector("[data-tg-link]"),c=i.querySelector("[data-tg-status]"),p=i.querySelector("[data-tg-copy]");l&&(d.href=l,d.classList.remove("hidden"),u.textContent=l,u.classList.remove("hidden")),(o.delivery_status==="sent"||o.telegram_linked)&&(c.textContent="link sent",p.innerHTML="Your verification link is in your Telegram chat \u2014 tap <b>\u2705 Verify my account</b> there. This page takes you into your account by itself.",d&&d.classList.add("hidden"),u&&u.classList.add("hidden"));const m=a.querySelector("h1"),g=a.querySelector("p");m&&(m.textContent="Verify with Telegram"),g&&(g.textContent="Your verification link arrives in the bot chat. This page signs you in as soon as it is tapped.");const v=setInterval(async()=>{if(!document.body.contains(i)){clearInterval(v);return}const y=await api("/api/verify/state").catch(()=>null);if(y){if(y.verified){clearInterval(v),location.href="/dashboard?verified=1";return}y.delivery_status==="sent"&&c.textContent!=="link sent"&&(c.textContent="link sent",p.innerHTML="Your verification link is in the Telegram chat \u2014 tap <b>\u2705 Verify my account</b> there.")}},2e3);window.__apVerifyTimer&&clearInterval(window.__apVerifyTimer),window.__apVerifyTimer=v}};function D(e,a){let s=e.querySelector("[data-verify-link]");s||(s=document.createElement("div"),s.setAttribute("data-verify-link",""),s.className="mt-4 rounded-lg border border-warn-line bg-warn-bg p-3 text-left text-[11px] text-[#5b4a17]",e.querySelector(".card")?.appendChild(s)),s.innerHTML=`<b>Verify now:</b> email delivery is not available on this deployment, so use your secure link below.<div class="mt-2"><a class="btn btn-blue btn-sm" href="${a}">Verify my account</a></div>
+      </a>`).join(""))}catch{}const e=document.querySelector("[data-contact-form]");e&&(e.onsubmit=async a=>{a.preventDefault();const s=e.querySelector('button[type="submit"]');s.disabled=!0;try{const n=await api("/api/contact",{method:"POST",body:JSON.stringify(Object.fromEntries(new FormData(e).entries()))});toast(n.message||"Message sent."),e.reset()}catch(n){toast(n.message,"err")}finally{s.disabled=!1}})},b["verify-notice"]=async e=>{
+  const a=document.querySelector("#view");if(!a)return;
+  if(e&&e.emailVerified)a.querySelector("[data-already]")?.classList.remove("hidden");
+  let state=null;try{state=await api("/api/verify/state")}catch(_){}
+  if(state&&state.verified){a.querySelector("[data-already]")?.classList.remove("hidden");const op=a.querySelector("[data-otp-panel]");if(op)op.classList.add("hidden");const h=a.querySelector("h1"),ip=a.querySelector("[data-verify-intro]");if(h)h.textContent="Your account is verified";if(ip)ip.textContent="You can sign in and use every feature.";return}
+  const channel=state&&state.channel==="telegram"?"telegram":"email";
+  const chBadge=a.querySelector("[data-otp-channel]"),otpCopy=a.querySelector("[data-otp-copy]"),otpInput=a.querySelector("[data-otp-input]"),otpBtn=a.querySelector("[data-otp-verify]"),otpMsg=a.querySelector("[data-otp-msg]");
+  if(chBadge)chBadge.textContent=channel==="telegram"?"Telegram":"Email";
+  if(otpCopy)otpCopy.textContent=channel==="telegram"?(state&&state.telegram_linked?"We sent a 6-digit code to your Telegram chat.":"Open the Telegram bot below and tap Start \u2014 your 6-digit code arrives in the chat."):"We sent a 6-digit code to "+((state&&state.email)||"your email")+".";
+  let savedUrl=null;try{savedUrl=sessionStorage.getItem("ap_verify_url")}catch(_){};if(savedUrl)D(a,savedUrl);
+  const verify=async()=>{
+    const code=String(otpInput&&otpInput.value||"").replace(/\D/g,"");
+    if(code.length!==6){if(otpMsg)otpMsg.textContent="Enter the 6-digit code.";return}
+    if(otpBtn)otpBtn.disabled=!0;if(otpMsg)otpMsg.textContent="Checking code\u2026";
+    try{const r=await api("/api/verify/otp",{method:"POST",body:JSON.stringify({code})});toast("Account verified \u2014 welcome to Assetpulse.");location.href=r.redirect||"/dashboard?verified=1"}
+    catch(err){if(otpMsg)otpMsg.textContent=err.message||"That code is not correct.";if(otpBtn)otpBtn.disabled=!1}
+  };
+  if(otpBtn)otpBtn.onclick=verify;
+  if(otpInput){
+    otpInput.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();verify()}});
+    otpInput.addEventListener("input",()=>{otpInput.value=otpInput.value.replace(/\D/g,"").slice(0,6);if(otpMsg)otpMsg.textContent=""});
+  }
+  const s=a.querySelector("[data-resend]");
+  if(s)s.onclick=async()=>{
+    s.disabled=!0;
+    try{
+      const r=await api("/api/verify/push",{method:"POST",body:JSON.stringify({channel})}).catch(()=>null);
+      if(r&&r.sent){toast(channel==="telegram"?"A new code was sent to your Telegram.":"A new code was sent to your email.");if(otpMsg)otpMsg.textContent="";return}
+      const d=await api("/api/auth/resend",{method:"POST",body:JSON.stringify({channel})});
+      if(d.verificationUrl)D(a,d.verificationUrl);
+      if(d.telegramLink){try{sessionStorage.setItem("ap_tg_link",d.telegramLink)}catch(_){};const op=a.querySelector("[data-tg-panel]");if(op){op.classList.remove("hidden");const ol=op.querySelector("[data-tg-open]"),ou=op.querySelector("[data-tg-link]");if(ol){ol.href=d.telegramLink;ol.classList.remove("hidden")}if(ou){ou.textContent=d.telegramLink;ou.classList.remove("hidden")}}}
+      toast(d.message||"Verification code sent.");
+    }catch(err){toast(err.message,"err")}finally{s.disabled=!1}
+  };
+  const i=a.querySelector("[data-tg-panel]");
+  let r=null;try{r=sessionStorage.getItem("ap_tg_link")}catch(_){}
+  if(i&&channel==="telegram"){
+    i.classList.remove("hidden");
+    let l=r||(state&&state.telegram_link)||null;
+    if(!l){const y=await api("/api/verify/telegram",{method:"POST"}).catch(()=>null);l=y&&y.telegramLink?y.telegramLink:null;if(y&&y.sent)toast("Verification code sent to your Telegram chat.")}
+    const d=i.querySelector("[data-tg-open]"),u=i.querySelector("[data-tg-link]"),c=i.querySelector("[data-tg-status]"),p=i.querySelector("[data-tg-copy]");
+    if(l){d.href=l;d.classList.remove("hidden");u.textContent=l;u.classList.remove("hidden")}
+    if(state&&(state.delivery_status==="sent"||state.telegram_linked)){c.textContent="code sent";p.innerHTML="Your 6-digit code is in your Telegram chat \u2014 enter it above.";if(d)d.classList.add("hidden");if(u)u.classList.add("hidden")}
+    else{c.textContent="waiting for Start";p.innerHTML="Tap the button below to open Telegram and press <b>Start</b> \u2014 the bot replies with your 6-digit code."}
+    const v=setInterval(async()=>{
+      if(!document.body.contains(i)){clearInterval(v);return}
+      const y=await api("/api/verify/state").catch(()=>null);
+      if(y){if(y.verified){clearInterval(v);location.href="/dashboard?verified=1";return}if(y.delivery_status==="sent"&&c.textContent!=="code sent"){c.textContent="code sent";p.innerHTML="Your 6-digit code is in your Telegram chat \u2014 enter it above.";if(d)d.classList.add("hidden");if(u)u.classList.add("hidden")}}
+    },3000);
+    window.__apVerifyTimer&&clearInterval(window.__apVerifyTimer);window.__apVerifyTimer=v;
+  }
+  if(channel==="email"&&state&&state.otp_pending===false){let sentOnce=false;try{sentOnce=!!sessionStorage.getItem("ap_verify_sent")}catch(_){};if(!sentOnce){try{sessionStorage.setItem("ap_verify_sent","1")}catch(_){};api("/api/verify/push",{method:"POST",body:JSON.stringify({channel:"email"})}).catch(()=>{})}}
+  if(otpInput)setTimeout(()=>{try{otpInput.focus()}catch(_){}},200);
+};function D(e,a){let s=e.querySelector("[data-verify-link]");s||(s=document.createElement("div"),s.setAttribute("data-verify-link",""),s.className="mt-4 rounded-lg border border-warn-line bg-warn-bg p-3 text-left text-[11px] text-[#5b4a17]",e.querySelector(".card")?.appendChild(s)),s.innerHTML=`<b>Verify now:</b> email delivery is not available on this deployment, so use your secure link below.<div class="mt-2"><a class="btn btn-blue btn-sm" href="${a}">Verify my account</a></div>
     <div class="mt-2 break-all text-[10px] text-muted">${a}</div>`}b.verified=async()=>{const e=new URLSearchParams(location.search).get("state")||"ok",a=document.querySelector("#view");e==="ok"&&setTimeout(()=>{document.body.contains(a)&&location.replace("/dashboard?verified=1")},1500),a.innerHTML=e==="ok"?`<div class="card card-pad text-center">
          <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-green/10 text-green">${ICONS.check}</div>
          <h1 class="display mt-4 text-[20px] font-bold">Your email is verified \u{1F389}</h1>

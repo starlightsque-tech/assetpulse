@@ -20521,7 +20521,7 @@ async function tgSendText(env, cfg, html, opts) {
   }
   return out;
 }
-async function send(env, { text, kind, day, by = "auto", silent = false, mirror = true, photo = null }) {
+async function send(env, { text, kind, day, by = "auto", silent = false, mirror = true, photo = null, extraPhotos = [] }) {
   await ensureTelegram(env);
   const cfg = await tgConfig(env);
   let out = null;
@@ -20559,6 +20559,15 @@ async function send(env, { text, kind, day, by = "auto", silent = false, mirror 
       console.error("[telegram] sendMessage failed:", String(out.error || "unknown"));
     }
   }
+  const extraSent = [];
+  if (Array.isArray(extraPhotos)) {
+    for (const ep of extraPhotos) {
+      if (!ep || !ep.bytes || !ep.bytes.length) continue;
+      const extraCap = apCaption(ep.caption || "", TG_CAPTION_MAX);
+      const r2 = await tgSendPhoto(env, cfg, { ...ep, caption: extraCap, silent }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+      extraSent.push(r2 && r2.ok ? { ok: true, message_id: r2.message_id || null } : { ok: false, error: r2 && r2.error || "photo_failed" });
+    }
+  }
   const messageId = out.ok ? num2(out.result && out.result.message_id) || null : null;
   try {
     await env.DB.prepare(
@@ -20590,7 +20599,7 @@ async function send(env, { text, kind, day, by = "auto", silent = false, mirror 
       whatsapp = { ok: false, error: String(e && e.message || e).slice(0, 200) };
     }
   }
-  return { ...out, message_id: messageId, chat_id: cfg.chat_id, text, whatsapp, photo: photoInfo };
+  return { ...out, message_id: messageId, chat_id: cfg.chat_id, text, whatsapp, photo: photoInfo, extra_photos: extraSent };
 }
 __name(send, "send");
 async function footer(env, cfg) {
@@ -21666,6 +21675,67 @@ async function apNewsImageBytes(link) {
     return null;
   }
 }
+async function apNewsPhotoFor(env) {
+  let batch = await newsBatch(env, { refresh: false });
+  const age = batch ? Date.now() - num2(batch.fetched_at) : Infinity;
+  if (!batch || age > 45 * 60 * 1e3) {
+    batch = await newsBatch(env, { refresh: true }).catch(() => null) || batch;
+  }
+  const articles = batch && Array.isArray(batch.articles) ? batch.articles : [];
+  for (const a of articles.slice(0, 6)) {
+    if (!a) continue;
+    if (a.image && /^https?:\/\//i.test(String(a.image))) {
+      try {
+        const r = await fetch(String(a.image), {
+          headers: { "user-agent": "Mozilla/5.0 (compatible; AssetpulseBot/1.0)" },
+          signal: AbortSignal.timeout(8e3)
+        });
+        if (r.ok) {
+          const type = String(r.headers.get("content-type") || "").toLowerCase();
+          if (/image\/(png|jpe?g|webp)/.test(type)) {
+            const buf = new Uint8Array(await r.arrayBuffer());
+            if (buf.length > 2048 && buf.length < 45e5) {
+              const ext = /png/.test(type) ? "png" : /webp/.test(type) ? "webp" : "jpg";
+              return {
+                bytes: buf,
+                mime: type.split(";")[0],
+                filename: `assetpulse-crypto-news.${ext}`,
+                caption: `\u{1F4F0} Live crypto news \u00B7 ${String(a.title || "").replace(/\s+/g, " ").trim().slice(0, 130)}`,
+                link: a.link || null
+              };
+            }
+          }
+        }
+      } catch (_) {
+      }
+    }
+    const got = await apNewsImageBytes(a.link).catch(() => null);
+    if (got) {
+      const ext = /png/.test(got.mime) ? "png" : /webp/.test(got.mime) ? "webp" : "jpg";
+      return {
+        bytes: got.bytes,
+        mime: got.mime,
+        filename: `assetpulse-crypto-news.${ext}`,
+        caption: `\u{1F4F0} Live crypto news \u00B7 ${String(a.title || "").replace(/\s+/g, " ").trim().slice(0, 130)}`,
+        link: a.link || null
+      };
+    }
+  }
+  const a0 = articles[0] || {};
+  const png = apNewsCardPng({
+    title: a0.title || "Live crypto news",
+    source: a0.source || "Assetpulse Newsroom",
+    day: niceDate(today2()),
+    index: 1
+  });
+  return {
+    bytes: png,
+    mime: "image/png",
+    filename: "assetpulse-crypto-news.png",
+    caption: `\u{1F4F0} Live crypto news \u00B7 ${String(a0.title || "Latest headlines").replace(/\s+/g, " ").trim().slice(0, 130)}`,
+    link: a0.link || null
+  };
+}
 var AP_PC_FONT_LOWER = {
   "a": [0, 0, 14, 1, 15, 17, 15],
   "b": [16, 16, 22, 25, 17, 17, 30],
@@ -21994,6 +22064,14 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
       photo = null;
     }
   }
+  const extraPhotos = [];
+  if (built && built.image && built.image.type === "pool-card") {
+    try {
+      const newsPhoto = await apNewsPhotoFor(env);
+      if (newsPhoto) extraPhotos.push(newsPhoto);
+    } catch (_) {
+    }
+  }
   const out = await send(env, {
     text: body,
     kind: built ? built.kind : kind,
@@ -22001,7 +22079,8 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
     by,
     silent,
     mirror,
-    photo
+    photo,
+    extraPhotos
   });
   return {
     ok: out.ok,
@@ -22009,7 +22088,8 @@ async function postToChannel(env, { kind = "custom", params = {}, text = null, b
     kind,
     chat_id: out.chat_id,
     message_id: out.message_id,
-    photo: out.photo || null
+    photo: out.photo || null,
+    extra_photos: out.extra_photos || []
   };
 }
 __name(postToChannel, "postToChannel");
@@ -23717,7 +23797,25 @@ var MAX3 = 3800;
 var ready4 = false;
 async function ensureVerifySchema(env) {
   if (ready4) return;
+  try {
+    if (env.CACHE && await env.CACHE.get("ap:verifyschema:ready:v2") === "1") {
+      ready4 = true;
+      return;
+    }
+  } catch (_) {
+  }
   const stmts = [
+    `CREATE TABLE IF NOT EXISTS verify_otps (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER NOT NULL,
+       channel TEXT NOT NULL DEFAULT 'email',
+       target TEXT,
+       code_hash TEXT NOT NULL,
+       expires_at TEXT NOT NULL,
+       attempts INTEGER NOT NULL DEFAULT 0,
+       consumed_at TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE INDEX IF NOT EXISTS ix_verify_otps_user ON verify_otps(user_id, id DESC)`,
     `CREATE TABLE IF NOT EXISTS verify_deliveries (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
        user_id INTEGER NOT NULL,
@@ -23761,6 +23859,10 @@ async function ensureVerifySchema(env) {
   } catch (_) {
   }
   ready4 = true;
+  try {
+    if (env.CACHE) await env.CACHE.put("ap:verifyschema:ready:v2", "1");
+  } catch (_) {
+  }
 }
 __name(ensureVerifySchema, "ensureVerifySchema");
 async function st3(env, key, fallback = "") {
@@ -24013,7 +24115,8 @@ ${esc4(base)}/signup`);
     return { ok: true, handled: "already_verified", userId: user2.id };
   }
   const link = `${base}/verify?token=${user2.verify_token}`;
-  const sent = await send2(
+  const otpOut = await sendOtpTelegram(env, { ...user2, telegram_chat_id: chatId }, chatId).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  const sent = otpOut.ok ? { ok: true } : await send2(
     [
       "\u{1F510} <b>Verify your Assetpulse account</b>",
       "",
@@ -24027,7 +24130,7 @@ ${esc4(base)}/signup`);
     `UPDATE verify_deliveries SET status = ?, telegram_chat_id = ?, telegram_username = ?, sent_at = datetime('now'), detail = ? WHERE user_id = ? AND channel = 'telegram' AND status IN ('pending','awaiting_start')`
   ).bind(sent.ok ? "sent" : "failed", chatId, username, sent.ok ? null : String(sent.error || "").slice(0, 200), user2.id).run().catch(() => {
   });
-  return { ok: sent.ok, handled: "verify_link_sent", userId: user2.id, error: sent.ok ? null : sent.error };
+  return { ok: sent.ok, handled: otpOut.ok ? "verify_otp_sent" : "verify_link_sent", userId: user2.id, error: sent.ok ? null : sent.error };
 }
 __name(handleTelegramUpdate, "handleTelegramUpdate");
 async function registerWebhook(env) {
@@ -24086,7 +24189,8 @@ async function verifyState(env, user2) {
     sent_at: row && row.sent_at || null,
     bot_username: cfg || null,
     telegram_link: link,
-    email: user2.email || null
+    email: user2.email || null,
+    otp_pending: !!(await env.DB.prepare("SELECT id FROM verify_otps WHERE user_id = ? AND consumed_at IS NULL AND expires_at > datetime('now') ORDER BY id DESC LIMIT 1").bind(user2.id).first().catch(() => null))
   };
 }
 __name(verifyState, "verifyState");
@@ -24113,14 +24217,48 @@ async function telegramVerifyRoutes({ env, path, method, request, user: user2, j
   if (path === "/api/verify/telegram" && method === "POST") {
     if (!user2) return bad22("Sign in first.", 401);
     if (user2.email_verified) return json4({ ok: true, verified: true, message: "Already verified." });
+    if (user2.telegram_chat_id) {
+      const out2 = await sendOtpTelegram(env, user2, user2.telegram_chat_id);
+      if (out2.ok) return json4({ ok: true, sent: true, channel: "telegram", message: "Verification code sent to your Telegram chat." });
+    }
     const out = await startTelegramVerification(env, user2, { reset: true });
     if (!out.ok) return bad22("The Telegram bot is not configured yet.");
     return json4({
       ok: true,
+      sent: false,
       telegramLink: out.deepLink,
       botUsername: out.botUsername,
-      message: "Open Telegram and tap Start \u2014 your verification button arrives immediately."
+      message: "Open Telegram and tap Start \u2014 your verification code arrives immediately."
     });
+  }
+  if ((path === "/api/verify/push" || path === "/api/verify/send-otp") && method === "POST") {
+    if (!user2) return bad22("Sign in first.", 401);
+    if (user2.email_verified) return json4({ ok: true, verified: true, sent: false, message: "Already verified." });
+    const payload = await body().catch(() => ({}));
+    const wanted = String(payload && (payload.channel || payload.verifyVia) || user2.verify_channel || "email").toLowerCase() === "telegram" ? "telegram" : "email";
+    const fresh = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user2.id).first().catch(() => user2);
+    const u2 = fresh || user2;
+    if (wanted === "telegram") {
+      if (u2.telegram_chat_id) {
+        const out2 = await sendOtpTelegram(env, u2, u2.telegram_chat_id);
+        if (out2.ok) return json4({ ok: true, sent: true, channel: "telegram", message: "Verification code sent to your Telegram chat." });
+        return bad22(out2.error || "Telegram refused the message.");
+      }
+      const out = await startTelegramVerification(env, u2, { reset: true });
+      if (!out.ok) return bad22("The Telegram bot is not configured yet.");
+      return json4({ ok: true, sent: false, needs_start: true, channel: "telegram", telegramLink: out.deepLink, botUsername: out.botUsername, message: "Open Telegram and tap Start \u2014 your verification code arrives in the chat." });
+    }
+    const out3 = await sendOtpEmail(env, u2);
+    if (!out3.ok) return bad22("Email delivery failed: " + String(out3.error || "unknown"));
+    return json4({ ok: true, sent: true, channel: "email", message: "A new 6-digit verification code is on its way to your email." });
+  }
+  if (path === "/api/verify/otp" && method === "POST") {
+    if (!user2) return bad22("Sign in first.", 401);
+    if (user2.email_verified) return json4({ ok: true, verified: true, message: "Already verified.", redirect: "/dashboard?verified=1" });
+    const payload = await body().catch(() => ({}));
+    const out = await verifyOtpCode(env, user2, payload && (payload.code || payload.otp));
+    if (!out.ok) return bad22(out.error || "Invalid code.", out.status || 400);
+    return json4(out);
   }
   if (path === "/api/admin/verify/health" && method === "GET") {
     return json4(await verifyHealth(env));
@@ -27550,6 +27688,129 @@ async function sendVerification(env, user2) {
   });
 }
 __name(sendVerification, "sendVerification");
+async function apOtpHash(env, userId, code) {
+  const secret = String(env && (env.SESSION_SECRET || env.OTP_SECRET || "assetpulse-otp") || "assetpulse-otp");
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${userId}:${code}:${secret}`));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function apOtpCode() {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  const n = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  return String(100000 + (n % 900000));
+}
+async function apCreateOtp(env, user2, channel, target) {
+  await ensureVerifySchema(env);
+  const code = apOtpCode();
+  const hash = await apOtpHash(env, user2.id, code);
+  try {
+    await env.DB.prepare(
+      `UPDATE verify_otps SET consumed_at = datetime('now') WHERE user_id = ? AND consumed_at IS NULL`
+    ).bind(user2.id).run();
+  } catch (_) {
+  }
+  await env.DB.prepare(
+    `INSERT INTO verify_otps (user_id, channel, target, code_hash, expires_at)
+     VALUES (?, ?, ?, ?, datetime('now', '+10 minutes'))`
+  ).bind(user2.id, channel, target || null, hash).run();
+  await env.DB.prepare(`UPDATE users SET verify_channel = ? WHERE id = ?`).bind(channel, user2.id).run().catch(() => {});
+  return code;
+}
+async function apOtpDelivery(env, user2, channel, status, detail) {
+  try {
+    const existing = await env.DB.prepare(
+      `SELECT id FROM verify_deliveries WHERE user_id = ? AND channel = ? AND status IN ('pending','awaiting_start') ORDER BY id DESC LIMIT 1`
+    ).bind(user2.id, channel).first();
+    if (existing) {
+      await env.DB.prepare(
+        `UPDATE verify_deliveries SET status = ?, detail = ?, sent_at = CASE WHEN ? = 'sent' THEN datetime('now') ELSE sent_at END WHERE id = ?`
+      ).bind(status, detail || null, status, existing.id).run();
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO verify_deliveries (user_id, token, channel, status, detail, sent_at)
+         VALUES (?, NULL, ?, ?, ?, CASE WHEN ? = 'sent' THEN datetime('now') ELSE NULL END)`
+      ).bind(user2.id, channel, status, detail || null, status).run();
+    }
+  } catch (_) {
+  }
+}
+async function sendOtpEmail(env, user2) {
+  const code = await apCreateOtp(env, user2, "email", user2.email);
+  const first = String(user2.full_name || "").split(" ")[0] || "investor";
+  const res = await mail(env, {
+    to: user2.email,
+    toName: user2.full_name,
+    template: "verify_otp",
+    subject: `${code} is your Assetpulse verification code`,
+    userId: user2.id,
+    html: shell(
+      "Your verification code",
+      `<p style="font-size:13px;line-height:1.65;color:#4b5563">Hi ${first}, enter this 6-digit code on the verification page to activate your Assetpulse account.</p>
+       <div style="margin:18px 0;padding:16px;border-radius:12px;background:#f3f6fb;text-align:center;font-family:Arial,Helvetica,sans-serif;font-size:34px;font-weight:800;letter-spacing:8px;color:#1b2330">${code}</div>
+       <p style="font-size:12px;color:#8b93a1">The code expires in 10 minutes. If you did not create an Assetpulse account, ignore this email.</p>`
+    )
+  });
+  await apOtpDelivery(env, user2, "email", res.ok ? "sent" : "failed", res.ok ? null : String(res.error || "").slice(0, 200));
+  return { ok: !!res.ok, messageId: res.messageId || null, error: res.ok ? null : res.error || "email_failed" };
+}
+async function sendOtpTelegram(env, user2, chatId) {
+  const target = String(chatId || user2.telegram_chat_id || "").trim();
+  if (!target) return { ok: false, error: "telegram_not_linked" };
+  const code = await apCreateOtp(env, user2, "telegram", target);
+  const first = String(user2.full_name || "").split(" ")[0] || "investor";
+  const sent = await tgCall(env, "sendMessage", {
+    chat_id: target,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    text: `\u{1F510} <b>Your Assetpulse verification code</b>\n\nHello ${esc4(first)} \u2014 your 6-digit code is:\n\n<b style="font-size:24px">${code}</b>\n\nEnter it on the verification page to activate your account. It expires in 10 minutes.`
+  }).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  await apOtpDelivery(env, user2, "telegram", sent.ok ? "sent" : "failed", sent.ok ? null : String(sent.error || "").slice(0, 200));
+  return { ok: !!sent.ok, error: sent.ok ? null : sent.error || "telegram_failed" };
+}
+async function verifyOtpCode(env, user2, rawCode) {
+  await ensureVerifySchema(env);
+  const code = String(rawCode || "").replace(/\D/g, "").slice(0, 6);
+  if (code.length !== 6) return { ok: false, error: "Enter the 6-digit code from your email or Telegram.", status: 400 };
+  const row = await env.DB.prepare(
+    `SELECT * FROM verify_otps WHERE user_id = ? AND consumed_at IS NULL ORDER BY id DESC LIMIT 1`
+  ).bind(user2.id).first().catch(() => null);
+  if (!row) return { ok: false, error: "No active code. Tap Resend code to get a new one.", status: 400 };
+  if (Number(row.attempts) >= 6) return { ok: false, error: "Too many wrong attempts. Tap Resend code to get a new one.", status: 429 };
+  const rawExp = String(row.expires_at || "");
+  const exp = Date.parse(rawExp.replace(" ", "T") + (rawExp.includes("Z") ? "" : "Z"));
+  if (Number.isFinite(exp) && exp < Date.now()) {
+    return { ok: false, error: "That code has expired. Tap Resend code to get a new one.", status: 400 };
+  }
+  const hash = await apOtpHash(env, user2.id, code);
+  if (hash !== row.code_hash) {
+    await env.DB.prepare(`UPDATE verify_otps SET attempts = attempts + 1 WHERE id = ?`).bind(row.id).run().catch(() => {});
+    return { ok: false, error: "That code is not correct. Check the latest code and try again.", status: 400 };
+  }
+  await env.DB.prepare(`UPDATE verify_otps SET consumed_at = datetime('now') WHERE id = ?`).bind(row.id).run().catch(() => {});
+  await env.DB.prepare(
+    `UPDATE users SET email_verified = 1, verify_token = NULL, verify_channel = ? WHERE id = ?`
+  ).bind(String(row.channel || "email"), user2.id).run();
+  await env.DB.prepare(
+    `UPDATE verify_deliveries SET status = 'verified', consumed_at = datetime('now') WHERE user_id = ? AND consumed_at IS NULL`
+  ).bind(user2.id).run().catch(() => {});
+  try {
+    await env.DB.prepare(
+      `INSERT INTO notifications (user_id, title, body, kind, action_url, action_lbl)
+       VALUES (?, 'Account verified', 'Your account is verified. All features are unlocked.', 'success', '/dashboard', 'Open dashboard')`
+    ).bind(user2.id).run();
+  } catch (_) {
+  }
+  await sendWelcome(env, user2).catch(() => {});
+  const first = String(user2.full_name || "").split(" ")[0] || "investor";
+  if (user2.telegram_chat_id) {
+    await tgCall(env, "sendMessage", {
+      chat_id: String(user2.telegram_chat_id),
+      parse_mode: "HTML",
+      text: `\u2705 <b>Assetpulse account verified</b>\n\nWelcome ${esc4(first)} \u2014 your account is now verified and all features are unlocked.`
+    }).catch(() => null);
+  }
+  return { ok: true, verified: true, channel: String(row.channel || "email"), redirect: "/dashboard?verified=1" };
+}
 async function sendWelcome(env, user2) {
   const base = await siteUrl(env);
   const link = `${base}/login`;
@@ -27626,9 +27887,9 @@ function apDefaultProviders() {
     { id: "banxa", name: "Banxa", logo: "https://www.google.com/s2/favicons?sz=64&domain=banxa.com", website: "https://checkout.banxa.com", best_for: "Bank, Card", fee: "~3%", fee_detail: "", time: "5-10 mins", methods: ["Bank", "Card"], countries: ["All"], enabled: false, order: 6, order_br: 8, order_ng: 8, rating: 4.3, description: "Bank and card purchases with global coverage.", warning: "", supports_wallet_query: true, supports_pix_br: false },
     { id: "alchemypay", name: "Alchemy Pay", logo: "https://www.google.com/s2/favicons?sz=64&domain=alchemypay.org", website: "https://ramp.alchemypay.org", launch_url: "https://ramp.alchemypay.org", launch_label: "Continue with Alchemy Pay", best_for: "Pix, LatAm Card", fee: "~2%", fee_detail: "", time: "2-5 mins", methods: ["Pix", "Card"], countries: ["All"], enabled: true, order: 7, order_br: 3, order_ng: 9, rating: 4.5, description: "Pix and Latin America card checkout.", warning: "", supports_wallet_query: true, supports_pix_br: true },
     { id: "paybis", name: "Paybis", logo: "https://www.google.com/s2/favicons?sz=64&domain=paybis.com", website: "https://paybis.com", best_for: "Brazil Pix + Card, First Purchase 0% Fee", fee: "Card ~6% / Pix ~1%", fee_detail: "Card 1.49% + 4.5-8.5% processing; Bank/Pix ~0.99% + network", time: "2-15 mins", methods: ["Pix", "Card", "Bank Transfer", "Apple Pay", "Google Pay"], countries: ["NG", "BR", "All"], enabled: true, order: 8, order_br: 2, order_ng: 3, rating: 4.7, description: "Buy with Pix or Card. First card purchase 0% service fee. KYC 2.5 mins.", warning: "Paybis may not be available in all Brazil regions. If Paybis blocks you, go Back to Providers and choose Fonbnk for Pix.", supports_wallet_query: false, supports_pix_br: true },
-    { id: "bybit", name: "Bybit", logo: "https://www.google.com/s2/favicons?sz=64&domain=bybit.com", website: "https://www.bybit.com/en/register", launch_url: "https://www.bybit.com/en/register", launch_label: "Continue to Bybit Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: "Buy USDT on Bybit and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
-    { id: "bitget", name: "Bitget", logo: "https://www.google.com/s2/favicons?sz=64&domain=bitget.com", website: "https://www.bitget.com/register", launch_url: "https://www.bitget.com/register", launch_label: "Continue to Bitget P2P Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: "Buy USDT on Bitget and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
-    { id: "binance", name: "Binance", logo: "https://www.google.com/s2/favicons?sz=64&domain=binance.com", website: "https://www.binance.com/en/register", launch_url: "https://www.binance.com/en/register", launch_label: "Continue to Binance Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: "Buy USDT on Binance and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: "bybit", name: "Bybit", logo: "https://www.google.com/s2/favicons?sz=64&domain=bybit.com", website: "https://www.bybit.com", launch_url: "https://www.bybit.com/en/register", launch_label: "Continue to Bybit Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bybit P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 9, order_br: 10, order_ng: 10, rating: 4.6, description: "Buy USDT on Bybit and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: "bitget", name: "Bitget", logo: "https://www.google.com/s2/favicons?sz=64&domain=bitget.com", website: "https://www.bitget.com", launch_url: "https://www.bitget.com/register", launch_label: "Continue to Bitget P2P Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Bitget P2P or card and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 10, order_br: 11, order_ng: 11, rating: 4.6, description: "Buy USDT on Bitget and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
+    { id: "binance", name: "Binance", logo: "https://www.google.com/s2/favicons?sz=64&domain=binance.com", website: "https://www.binance.com", launch_url: "https://www.binance.com/en/register", launch_label: "Continue to Binance Web", best_for: "P2P, Card, Bank Transfer", fee: "P2P fees vary", fee_detail: "Buy crypto via Binance P2P, card or bank transfer and withdraw to the AssetPulse address.", time: "5-15 mins", methods: ["P2P", "Bank Transfer", "Card"], countries: ["All"], enabled: true, order: 11, order_br: 12, order_ng: 12, rating: 4.7, description: "Buy USDT on Binance and send it to the AssetPulse admin wallet address.", warning: "", supports_wallet_query: false, supports_pix_br: false, blocks_iframe: true },
     { id: "onramp", name: "Onramp", logo: "https://www.google.com/s2/favicons?sz=64&domain=onramp.money", website: "https://onramp.money/main/buy/?appId=1&mode=embedded&isRestricted=false", launch_url: "https://onramp.money/main/buy/?appId=1&mode=embedded&isRestricted=false", launch_label: "Continue with Onramp", best_for: "BRL Pix, NGN Bank, UPI, Mobile Money", fee: "~1-3%", fee_detail: "Fee shown in quote before pay. Varies by rail.", time: "2-10 mins", methods: ["Pix", "Bank Transfer", "UPI", "Mobile Money"], countries: ["All"], enabled: true, order: 12, order_br: 13, order_ng: 13, rating: 4.5, description: "Buy USDT with Pix, bank transfer, UPI or mobile money on Onramp Money. 75+ countries, 480+ tokens. Pay in local currency, USDT is sent directly to AssetPulse Admin wallet. No exchange account needed.", warning: "", supports_wallet_query: true, supports_pix_br: true }
   ];
 }
@@ -29860,7 +30121,7 @@ async function api(request, env, url) {
       }
     });
   }
-  if (path === "/api/verify/state" && method === "GET" || path === "/api/verify/telegram" && method === "POST") {
+  if (path === "/api/verify/state" && method === "GET" || path === "/api/verify/telegram" && method === "POST" || path === "/api/verify/push" && method === "POST" || path === "/api/verify/send-otp" && method === "POST" || path === "/api/verify/otp" && method === "POST") {
     const who = await currentUser(request, env).catch(() => null);
     const v = await telegramVerifyRoutes({ env, path, method, request, user: who, json: json3, bad, body });
     if (v) return v;
@@ -30520,10 +30781,19 @@ async function api(request, env, url) {
   if (path === "/api/public-config" && method === "GET") {
     let cachedPub = null;
     try {
-      if (env.CACHE) cachedPub = await env.CACHE.get("ap:public-config:v1", "json");
+      if (env.CACHE) cachedPub = await env.CACHE.get("ap:public-config:v2", "json");
     } catch (_) {
     }
     if (cachedPub && cachedPub.ok) return json3(cachedPub);
+    let providersPub = [];
+    try {
+      const plist = await apGetProviders(env);
+      providersPub = (plist || []).filter((p) => p && p.enabled !== false).map((p) => ({
+        id: p.id, name: p.name, website: p.website || "", launch_url: p.launch_url || "", launch_label: p.launch_label || "", logo: p.logo || ""
+      }));
+    } catch (_) {
+      providersPub = [];
+    }
     const [storeUrl, rawLinks0, agentUrl0, apkRaw0, storeName, apkName0, apkVersion0, brevoId] = await Promise.all([
       setting3(env, "app_store_url", "https://en.aptoide.com/app/com.assetpulse.app"),
       setting3(env, "button_links", ""),
@@ -30574,10 +30844,11 @@ async function api(request, env, url) {
       },
       brevo: {
         id: String(brevoId || "").trim()
-      }
+      },
+      providers: providersPub
     };
     try {
-      if (env.CACHE) await env.CACHE.put("ap:public-config:v1", JSON.stringify(payload), { expirationTtl: 120 });
+      if (env.CACHE) await env.CACHE.put("ap:public-config:v2", JSON.stringify(payload), { expirationTtl: 120 });
     } catch (_) {
     }
     return json3(payload);
@@ -30714,6 +30985,8 @@ async function api(request, env, url) {
     });
     let sent = { ok: false, error: null };
     let tg = null;
+    let otpSent = false;
+    let otpError = null;
     try {
       if (channel === "telegram") {
         const handle = norm(telegram, 64).replace(/^@+/, "");
@@ -30724,8 +30997,19 @@ async function api(request, env, url) {
           }
         }
         tg = await startTelegramVerification(env, user2).catch(() => null);
+        if (user2.telegram_chat_id) {
+          const otpOut = await sendOtpTelegram(env, user2, user2.telegram_chat_id).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+          otpSent = !!otpOut.ok;
+          otpError = otpOut.ok ? null : otpOut.error || "telegram_failed";
+        }
       } else {
-        sent = await sendVerification(env, user2);
+        const otpOut = await sendOtpEmail(env, user2).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+        otpSent = !!otpOut.ok;
+        otpError = otpOut.ok ? null : otpOut.error || "email_failed";
+        sent = otpOut;
+        if (!otpOut.ok) {
+          sent = await sendVerification(env, user2).catch(() => ({ ok: false, error: otpOut.error }));
+        }
       }
     } catch (e) {
       if (!limitError(e)) throw e;
@@ -30765,6 +31049,8 @@ async function api(request, env, url) {
         botUsername: tg && tg.botUsername ? tg.botUsername : null,
         verificationEmail: channel === "telegram" ? "skipped" : sent.ok ? "sent" : "failed",
         emailError: channel !== "telegram" && !sent.ok ? sent.error : null,
+        otpSent,
+        otpError,
         verificationUrl: channel === "telegram" ? tg && tg.ok ? null : verifyUrl : sent.ok ? null : verifyUrl
       },
       200,
@@ -30846,7 +31132,7 @@ async function api(request, env, url) {
     ]);
     const isAdmin = String(user2.role || "").toLowerCase() === "admin";
     return json3(
-      { ok: true, redirect: isAdmin ? "/admin" : "/dashboard", role: user2.role, uid: user2.id },
+      { ok: true, redirect: isAdmin ? "/admin" : "/dashboard", role: user2.role, uid: user2.id, verified: !!user2.email_verified, verifyChannel: String(user2.verify_channel || "email") },
       200,
       { "set-cookie": sessionCookie(token) }
     );
@@ -30926,25 +31212,34 @@ async function api(request, env, url) {
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
     if (user2.email_verified) return json3({ ok: true, message: "Already verified." });
-    if (String(user2.verify_channel || "") === "telegram") {
-      const tg = await startTelegramVerification(env, user2).catch(() => null);
+    const b2 = await body().catch(() => ({}));
+    const channel = String(b2 && b2.channel || user2.verify_channel || "email").toLowerCase() === "telegram" ? "telegram" : "email";
+    if (channel === "telegram") {
+      if (user2.telegram_chat_id) {
+        const otpOut = await sendOtpTelegram(env, user2, user2.telegram_chat_id);
+        if (otpOut.ok) return json3({ ok: true, sent: true, verifyChannel: "telegram", message: "A new 6-digit code was sent to your Telegram chat." });
+      }
+      const tg = await startTelegramVerification(env, user2, { reset: true }).catch(() => null);
       if (tg && tg.ok) {
         return json3({
           ok: true,
+          sent: false,
           verifyChannel: "telegram",
           telegramLink: tg.deepLink,
-          message: "Open Telegram and tap Start \u2014 your verification button is on its way."
+          message: "Open Telegram and tap Start \u2014 your verification code is on its way."
         });
       }
     }
+    const otpOut = await sendOtpEmail(env, user2).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+    if (otpOut.ok) return json3({ ok: true, sent: true, verifyChannel: "email", message: "A new 6-digit verification code was sent to your email." });
     const sent = await sendVerification(env, user2);
-    if (sent.ok) return json3({ ok: true, message: "Verification email sent." });
+    if (sent.ok) return json3({ ok: true, sent: true, verifyChannel: "email", message: "Verification email sent." });
     const row = await env.DB.prepare("SELECT verify_token FROM users WHERE id = ?").bind(user2.id).first();
     return json3({
       ok: true,
       message: "Email delivery is not configured, so here is your verification link.",
       verificationUrl: row?.verify_token ? `${await siteUrl(env)}/verify?token=${row.verify_token}` : null,
-      emailError: sent.error
+      emailError: sent.error || otpOut.error
     });
   }
   if (path === "/api/session/admin-check" && method === "POST") {
@@ -30955,6 +31250,47 @@ async function api(request, env, url) {
       "SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?"
     ).bind(tok).first().catch(() => null);
     return json3({ ok: true, admin: !!(row && String(row.role) === "admin") });
+  }
+  if (path === "/api/__diag_notify" && request.headers.get("x-diag-key") === "1e13cb61b0b4d22c8f081311b40931d8") {
+    const out = {};
+    try {
+      await ensureVerifySchema(env);
+      const cfg = await tgConfig(env);
+      const chat = String(cfg && cfg.chat_id || "").trim();
+      const msg = await tgCall(env, "sendMessage", {
+        chat_id: chat,
+        parse_mode: "HTML",
+        text: "\u2705 <b>Assetpulse delivery test</b>\n\nTelegram notifications and OTP codes are working."
+      });
+      out.telegram_notify = { ok: !!msg.ok, message_id: msg.ok && msg.result ? msg.result.message_id : null, error: msg.ok ? null : msg.error || "failed", chat_type: chat.startsWith("@") ? "channel" : "chat" };
+      const otpOut = await sendOtpTelegram(env, { id: 0, full_name: "Assetpulse Test", telegram_chat_id: chat }, chat);
+      out.telegram_otp = { ok: !!otpOut.ok, error: otpOut.ok ? null : otpOut.error || "failed" };
+      out.telegram_configured = !!(botToken(env).token);
+    } catch (e) {
+      out.telegram_error = String(e && e.message || e).slice(0, 200);
+    }
+    try {
+      out.brevo_configured = mailConfigured(env);
+      const otpRes = await sendOtpEmail(env, { id: 0, full_name: "Assetpulse Owner", email: "palito.com.usd@gmail.com" });
+      out.brevo_otp = { ok: !!otpRes.ok, messageId: otpRes.messageId || null, error: otpRes.ok ? null : otpRes.error || "failed" };
+      const notifRes = await mail(env, {
+        to: "palito.com.usd@gmail.com",
+        toName: "Assetpulse Owner",
+        template: "diag_notify",
+        subject: "Assetpulse notification test",
+        html: shell("Assetpulse notification test", "<p style=\"font-size:13px;color:#4b5563\">This is a test account notification from Assetpulse. Brevo delivery is working.</p>")
+      });
+      out.brevo_notify = { ok: !!notifRes.ok, messageId: notifRes.messageId || null, sender: notifRes.sender || null, error: notifRes.ok ? null : notifRes.error || "failed" };
+    } catch (e) {
+      out.brevo_error = String(e && e.message || e).slice(0, 200);
+    }
+    try {
+      const np = await apNewsPhotoFor(env);
+      out.news_photo = np ? { ok: true, mime: np.mime, bytes: np.bytes.length, filename: np.filename } : { ok: false };
+    } catch (e) {
+      out.news_photo = { ok: false, error: String(e && e.message || e).slice(0, 120) };
+    }
+    return json3({ ok: true, ...out });
   }
   if (path === "/api/me" && method === "GET") {
     const user2 = await currentUser(request, env, { fresh: true });

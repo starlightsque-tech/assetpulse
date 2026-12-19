@@ -44,11 +44,20 @@
       <div class="mx-auto grid h-14 w-14 place-items-center rounded-full bg-blue/10 text-blue">
         <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M4 7l8 6 8-6"/></svg>
       </div>
-      <h1 class="display mt-4 text-[20px] font-bold">Check your inbox</h1>
-      <p class="mt-2 text-[12.5px] leading-relaxed text-muted">
-        We sent a verification link to your email. Open it and your account is verified automatically — no extra step,
-        no password needed. Then you'll receive a welcome email.
+      <h1 class="display mt-4 text-[20px] font-bold">Verify your account</h1>
+      <p class="mt-2 text-[12.5px] leading-relaxed text-muted" data-verify-intro>
+        Enter the 6-digit verification code we sent you by email or Telegram. Your account is activated the moment the code is accepted.
       </p>
+      <div class="mt-4 rounded-xl border border-line bg-page p-3 text-left" data-otp-panel>
+        <div class="flex items-center gap-2">
+          <b class="text-[12.5px]">Enter your 6-digit code</b>
+          <span class="ml-auto badge-on" data-otp-channel>Email</span>
+        </div>
+        <p class="mt-1.5 text-[11.5px] leading-relaxed text-muted" data-otp-copy>We sent a code to your email inbox.</p>
+        <input class="field mt-2 text-center text-[20px] font-bold" data-otp-input inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" style="letter-spacing:.35em" />
+        <button class="btn btn-dark btn-sm mt-2.5 w-full" type="button" data-otp-verify>Verify my account</button>
+        <div class="mt-1.5 text-[10.5px] text-muted" data-otp-msg></div>
+      </div>
       <div class="mt-4 hidden rounded-lg bg-[#e7f8f0] p-3 text-[11.5px] text-[#0f9b6c]" data-already>
         This account is already verified — you can sign in.
       </div>
@@ -65,17 +74,17 @@
         <div class="mt-2 hidden break-all text-[10px] text-muted" data-tg-link></div>
       </div>
       <div class="mt-5 flex flex-col gap-2">
-        <button class="btn btn-dark btn-sm" data-resend>Resend verification link</button>
+        <button class="btn btn-dark btn-sm" data-resend>Resend code</button>
         <a class="btn btn-ghost btn-sm" href="/login">Go to sign in</a>
       </div>
-      <p class="mt-4 text-[10.5px] text-muted">Didn't get it? Check spam, or resend above. Links stay valid for 24 hours.</p>
+      <p class="mt-4 text-[10.5px] text-muted">Didn't get it? Check spam or your Telegram chat, or resend above. Codes stay valid for 10 minutes.</p>
     </div>
   </div>
 </main>
 <div data-footer></div>
 <script src="/assets/support-dock.js?v=40" defer></script>
 <script src="/assets/chat.js?v=21" defer></script>
-<script type="module" src="/assets/app.js?v=72"></script>
+<script type="module" src="/assets/app.js?v=73"></script>
 <script src="/assets/install.js?v=16" defer></script>
 
 <script>window.$zoho=window.$zoho || {};$zoho.salesiq=$zoho.salesiq||{ready:function(){}}</script><script>(function(){var L=0;function go(){if(L)return;L=1;var s=document.createElement('script');s.id='zsiqscript';s.src='https://salesiq.zohopublic.eu/widget?wc=siqd0f295459884c795139c20dbfa1cb28c31af9b55e5c123cc08234c7ad40d6974';s.async=true;document.body.appendChild(s);}function idle(){if(window.requestIdleCallback)requestIdleCallback(go,{timeout:2500});else setTimeout(go,1500);}if(document.readyState==='complete')idle();else window.addEventListener('load',idle,{once:true});['pointerdown','touchstart','keydown'].forEach(function(e){window.addEventListener(e,go,{once:true,passive:true});});})();</script>
