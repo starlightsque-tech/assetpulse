@@ -84,6 +84,9 @@ test('daily pool post is not duplicated by the hourly scheduler', () => {
   const dueFn = sliceBetween('async function postPoolIfDue(env, cfgIn = null) {', '__name(postPoolIfDue, "postPoolIfDue");');
   assert.ok(/postedPoolDay\(env, settledDay\)/.test(dueFn));
   assert.ok(/claimTgPost\(env, "pool", settledDay\)/.test(dueFn));
+  const postedFn = sliceBetween('async function postedPoolDay(env, day) {', '__name(postedPoolDay, "postedPoolDay");');
+  assert.ok(/niceDate\(target\)/.test(postedFn));
+  assert.ok(/txt\.includes\(label\)/.test(postedFn));
 });
 
 test('news refresh uses the connected NewsAPI key and stores coins', () => {

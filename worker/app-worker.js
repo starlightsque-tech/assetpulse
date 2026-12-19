@@ -19523,9 +19523,17 @@ async function ensureNewsLive(db) {
     `CREATE TABLE IF NOT EXISTS news_live (
          id         INTEGER PRIMARY KEY,
          payload    TEXT NOT NULL,
-         fetched_at INTEGER NOT NULL
+         fetched_at BIGINT NOT NULL
        )`
   ).run();
+  /* The live Postgres table was first created with a 32-bit INTEGER
+     fetched_at, which overflowed on Date.now() (1.79e12) and made every cache
+     write fail silently, so Telegram kept re-posting old stories. Widen it
+     once; D1/SQLite rejects the ALTER and is ignored. */
+  try {
+    await db.prepare(`ALTER TABLE news_live ALTER COLUMN fetched_at TYPE BIGINT`).run();
+  } catch (_) {
+  }
 }
 __name(ensureNewsLive, "ensureNewsLive");
 function pageArticles(data) {
@@ -22307,11 +22315,18 @@ async function latestPoolDay(env) {
 }
 __name(latestPoolDay, "latestPoolDay");
 async function postedPoolDay(env, day) {
+  const target = String(day || "").slice(0, 10);
+  if (!target) return false;
+  const label = niceDate(target);
   try {
-    const row = await env.DB.prepare(
-      `SELECT id FROM tg_posts WHERE kind = 'pool' AND day = ? AND status = 'sent' ORDER BY id DESC LIMIT 1`
-    ).bind(day).first();
-    return !!row;
+    const { results } = await env.DB.prepare(
+      `SELECT id, day, text FROM tg_posts WHERE kind = 'pool' AND status = 'sent' ORDER BY id DESC LIMIT 40`
+    ).all();
+    return (results || []).some((r) => {
+      const txt = String(r && r.text || "");
+      if (txt && label && txt.includes(label)) return true;
+      return String(r && r.day || "").slice(0, 10) === target && (!txt || txt.includes(target));
+    });
   } catch (_) {
     return false;
   }
@@ -37817,7 +37832,8 @@ var worker = {
               slot: out?.slot || null,
               sent: out?.sent?.length ? out.sent : null,
               failed: out?.failed?.length ? out.failed : null,
-              skipped: out?.skipped || null
+              skipped: out?.skipped || null,
+              pool: out?.pool || null
             }
           });
         } catch (e) {
