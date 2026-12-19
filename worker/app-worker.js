@@ -19709,12 +19709,17 @@ async function fetchPages(key, maxPages = MAX_PAGES) {
   return { collected, pages, lastError };
 }
 __name(fetchPages, "fetchPages");
+var lastNewsCacheError = null;
 async function writeNewsCache(env, payload) {
   try {
     await ensureNewsLive(env.DB);
-    await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
+    const res = await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(JSON.stringify(payload), Date.now()).run();
-  } catch (_) {
+    lastNewsCacheError = null;
+    return res;
+  } catch (e) {
+    lastNewsCacheError = String(e && e.message || e).slice(0, 240);
+    return null;
   }
 }
 __name(writeNewsCache, "writeNewsCache");
@@ -19764,13 +19769,16 @@ async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
   return { ok: true, payload };
 }
 __name(refreshNewsLive, "refreshNewsLive");
+var lastNewsReadError = null;
 async function readCache(env) {
   try {
     await ensureNewsLive(env.DB);
     const row = await env.DB.prepare(`SELECT payload, fetched_at FROM news_live WHERE id = 1`).first();
+    lastNewsReadError = null;
     if (!row) return null;
     return { payload: JSON.parse(row.payload), fetched_at: Number(row.fetched_at) || 0 };
-  } catch (_) {
+  } catch (e) {
+    lastNewsReadError = String(e && e.message || e).slice(0, 240);
     return null;
   }
 }
@@ -19858,7 +19866,7 @@ async function liveNews(env) {
   try {
     const out = await refreshNewsLive(env);
     if (out.ok) {
-      return json({ ok: true, ...out.payload, cached: false, fetched_at: Date.now() });
+      return json({ ok: true, ...out.payload, cached: false, fetched_at: Date.now(), _debug: { read: lastNewsReadError, write: lastNewsCacheError } });
     }
     const viaNewsApi = await newsApiLivePayload(env).catch(() => null);
     if (viaNewsApi && viaNewsApi.articles.length) {
