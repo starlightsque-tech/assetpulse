@@ -5397,7 +5397,7 @@ function guideFlowIntent(raw) {
   const statusAsk = /\b(status|pending|not credited|credited|failed|declined|stuck|still|reversed|wrong network|how long|why (is|has|was|did))\b/.test(t2);
   const helpAsk = /\b(help|guide|how (do|can|to|should)|show me|walk|steps?|please)\b/.test(t2);
   if (statusAsk && !helpAsk) return null;
-  if (/\b(deposit|fund (my|the) account|top ?up|add money|payment slip)\b/.test(t2)) return "deposit";
+  if (/\b(deposit|fund (my |the )?(account|wallet)|top ?up|topup|add money|put money|payment slip)\b/.test(t2)) return "deposit";
   if (/\b(withdraw\w*|cash ?out)\b/.test(t2)) return "withdraw";
   if (/\b(invest|activate|activation|open (a|the) plan|start (a|the) plan|investment plan|buy (a|the) plan|active plan)\b/.test(t2)) return "invest";
   if (/\b(change (my )?password|reset (my )?password|forgot (my )?password)\b/.test(t2)) return "password";
@@ -30899,7 +30899,16 @@ async function emranRetrieve(env, query, opts = {}) {
     if (hasVec) score = 0.58 * Math.max(0, Math.min(1, (cos - 0.22) / 0.6)) + 0.42 * lex.norm;
     else score = lex.norm;
     if (intentCat && intentCat !== "general" && String(e.topic || "").toLowerCase().includes(intentCat)) score += 0.28;
-    if (String(e.source || "") === "admin") score += 0.03;
+    const topicLow = String(e.topic || "").toLowerCase();
+    const qSet = new Set(q.tokens);
+    const eqSet = new Set(emranTokens(e.question));
+    let qHits = 0;
+    for (const t of qSet) if (eqSet.has(t)) qHits += 1;
+    if (qSet.size && qHits === qSet.size && eqSet.size <= qSet.size + 2) score += 0.6;
+    if (/brain box|assetpulse-emran|internal|assistant settings|worker training/.test(topicLow)) score *= 0.3;
+    if (String(e.source || "") === "page") score *= 0.85;
+    if (String(e.source || "") === "emran500" || String(e.source || "") === "emran500-embedded") score += 0.04;
+    if (String(e.source || "") === "admin") score += 0.08;
     if (lex.matched > 0 || score >= 0.3) {
       scored.push({ entry: e, score: Math.round(score * 1000) / 1000, lex: Math.round(lex.norm * 1000) / 1000, cos: Math.round(cos * 1000) / 1000, matched: lex.matched, vec: hasVec });
     }
@@ -31083,6 +31092,10 @@ async function emranAdminRoutes(ctx) {
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge WHERE source = 'emran500'").first(); qa = Number(r && r.n) || 0; } catch (_) {}
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge WHERE COALESCE(active,1) <> 0").first(); kb = Number(r && r.n) || 0; } catch (_) {}
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM support_knowledge_vectors").first(); vecs = Number(r && r.n) || 0; } catch (_) {}
+    try {
+      const c = ctx && ctx.ctx ? ctx.ctx : globalThis.__AP_LAST_CTX;
+      if (vecs < 600 && c && typeof c.waitUntil === "function") c.waitUntil(emranIndexVectors(env, { limit: 300 }).catch(() => {}));
+    } catch (_) {}
     return json({
       ok: true,
       qa_500_entries: qa,
@@ -34052,7 +34065,7 @@ ${reply.body}` };
     } catch (_) {}
     try {
       const c = globalThis.__AP_LAST_CTX;
-      if (c && typeof c.waitUntil === "function") c.waitUntil(emranIndexVectors(env, { limit: 120 }).catch(() => {}));
+      if (c && typeof c.waitUntil === "function") c.waitUntil(emranIndexVectors(env, { limit: 260 }).catch(() => {}));
     } catch (_) {}
     const replyId = reply ? (await env.DB.prepare(`SELECT id FROM chat_messages WHERE thread_id = ? AND role = 'support' ORDER BY id DESC LIMIT 1`).bind(thread.id).first().catch(() => null) || {}).id || null : null;
     const liveState = await getEmranState(env, thread.id).catch(() => null);
