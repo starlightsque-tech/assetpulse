@@ -37337,6 +37337,47 @@ var worker = {
         } catch (_) {
         }
       }
+      if (daily) {
+        const dayReport = { days: 0, plans: 0, paid: 0, settled: 0, maturedPlans: 0 };
+        try {
+          dayReport.desk = await runTradeBookPipeline(env, { closeDay: false, maxProposals: 8 });
+        } catch (e) {
+          dayReport.desk_error = String(e && e.message || e).slice(0, 300);
+        }
+        try {
+          await ensureEngine(env);
+          const built = await ensurePoolDays(env, 90);
+          dayReport.pool_days = (built || []).length;
+          const paid = await distributePending(env, 60);
+          for (const d of paid || []) {
+            dayReport.days += 1;
+            dayReport.plans += Number(d?.plans) || 0;
+            dayReport.paid = Math.round((dayReport.paid + (Number(d?.paid) || 0)) * 1e8) / 1e8;
+          }
+        } catch (e) {
+          dayReport.distribute_error = String(e && e.message || e).slice(0, 300);
+        }
+        try {
+          const settled = await settleMatured(env);
+          dayReport.settled = (settled || []).length;
+          dayReport.maturedPlans = (settled || []).filter((x) => x.reinvested).length;
+        } catch (e) {
+          dayReport.settle_error = String(e && e.message || e).slice(0, 300);
+        }
+        try {
+          const st5 = await settleStocks(env);
+          dayReport.stock_settled = Array.isArray(st5) ? st5.length : Number(st5?.settled) || 0;
+        } catch (e) {
+          dayReport.stock_error = String(e && e.message || e).slice(0, 300);
+        }
+        await beat(env, "daily_payout", { ok: !dayReport.distribute_error && !dayReport.settle_error, detail: dayReport });
+        try {
+          const rep = await brainWeekly(env).catch(() => null);
+          if (rep && rep.ok) await beat(env, "brain_weekly", { ok: true, detail: rep.report || { skipped: rep.skipped } });
+        } catch (e) {
+          await beat(env, "brain_weekly", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+      }
       if (cron === "*/10 * * * *") {
         try {
           const trc = await apReconcileTrc20(env, { limit: 50 });
@@ -37440,47 +37481,6 @@ var worker = {
           });
         } catch (e) {
           await beat(env, "price_tick", { ok: false, detail: { error: String(e && e.message || e).slice(0, 300) } });
-        }
-      }
-      if (daily) {
-        const dayReport = { days: 0, plans: 0, paid: 0, settled: 0, maturedPlans: 0 };
-        try {
-          dayReport.desk = await runTradeBookPipeline(env, { closeDay: false, maxProposals: 8 });
-        } catch (e) {
-          dayReport.desk_error = String(e && e.message || e).slice(0, 300);
-        }
-        try {
-          await ensureEngine(env);
-          const built = await ensurePoolDays(env, 90);
-          dayReport.pool_days = (built || []).length;
-          const paid = await distributePending(env, 60);
-          for (const d of paid || []) {
-            dayReport.days += 1;
-            dayReport.plans += Number(d?.plans) || 0;
-            dayReport.paid = Math.round((dayReport.paid + (Number(d?.paid) || 0)) * 1e8) / 1e8;
-          }
-        } catch (e) {
-          dayReport.distribute_error = String(e && e.message || e).slice(0, 300);
-        }
-        try {
-          const settled = await settleMatured(env);
-          dayReport.settled = (settled || []).length;
-          dayReport.maturedPlans = (settled || []).filter((x) => x.reinvested).length;
-        } catch (e) {
-          dayReport.settle_error = String(e && e.message || e).slice(0, 300);
-        }
-        try {
-          const st5 = await settleStocks(env);
-          dayReport.stock_settled = Array.isArray(st5) ? st5.length : Number(st5?.settled) || 0;
-        } catch (e) {
-          dayReport.stock_error = String(e && e.message || e).slice(0, 300);
-        }
-        await beat(env, "daily_payout", { ok: !dayReport.distribute_error && !dayReport.settle_error, detail: dayReport });
-        try {
-          const rep = await brainWeekly(env).catch(() => null);
-          if (rep && rep.ok) await beat(env, "brain_weekly", { ok: true, detail: rep.report || { skipped: rep.skipped } });
-        } catch (e) {
-          await beat(env, "brain_weekly", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
       }
       try {
