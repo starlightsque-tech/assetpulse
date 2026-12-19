@@ -19710,25 +19710,32 @@ async function fetchPages(key, maxPages = MAX_PAGES) {
 }
 __name(fetchPages, "fetchPages");
 var lastNewsCacheError = null;
+var NEWS_KV_KEY = "ap:news:live:v2";
 async function writeNewsCache(env, payload) {
+  const at = Date.now();
   const body = JSON.stringify(payload);
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let kvOk = false;
+  try {
+    if (env.CACHE) {
+      await env.CACHE.put(NEWS_KV_KEY, JSON.stringify({ payload, fetched_at: at }), { expirationTtl: 6 * 3600 });
+      kvOk = true;
+    }
+  } catch (e) {
+    lastNewsCacheError = "kv: " + String(e && e.message || e).slice(0, 180);
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       await ensureNewsLive(env.DB);
-      const res = await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(body, Date.now()).run();
-      lastNewsCacheError = null;
-      return res;
+      await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(body, at).run();
+      if (!kvOk) lastNewsCacheError = null;
+      return { kv: kvOk, db: true };
     } catch (e) {
       lastNewsCacheError = String(e && e.message || e).slice(0, 240);
-      try {
-        if (env.DB && typeof env.DB._resetSql === "function") env.DB._resetSql();
-      } catch (_) {
-      }
-      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
     }
   }
-  return null;
+  return { kv: kvOk, db: false };
 }
 __name(writeNewsCache, "writeNewsCache");
 async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
@@ -19780,9 +19787,19 @@ __name(refreshNewsLive, "refreshNewsLive");
 var lastNewsReadError = null;
 async function readCache(env) {
   try {
+    if (env.CACHE) {
+      const hit = await env.CACHE.get(NEWS_KV_KEY, "json");
+      if (hit && hit.payload && Array.isArray(hit.payload.articles)) {
+        lastNewsReadError = null;
+        return { payload: hit.payload, fetched_at: Number(hit.fetched_at) || 0 };
+      }
+    }
+  } catch (e) {
+    lastNewsReadError = "kv: " + String(e && e.message || e).slice(0, 180);
+  }
+  try {
     await ensureNewsLive(env.DB);
     const row = await env.DB.prepare(`SELECT payload, fetched_at FROM news_live WHERE id = 1`).first();
-    lastNewsReadError = null;
     if (!row) return null;
     return { payload: JSON.parse(row.payload), fetched_at: Number(row.fetched_at) || 0 };
   } catch (e) {
@@ -20894,14 +20911,9 @@ async function newsBatch(env, { refresh = false } = {}) {
     } catch (_) {
     }
   }
-  try {
-    const row = await env.DB.prepare("SELECT payload, fetched_at FROM news_live WHERE id = 1").first();
-    if (!row) return null;
-    const payload = JSON.parse(row.payload);
-    return { ...payload, fetched_at: num2(row.fetched_at) };
-  } catch (_) {
-    return null;
-  }
+  const cached = await readCache(env);
+  if (!cached || !cached.payload) return null;
+  return { ...cached.payload, fetched_at: num2(cached.fetched_at) };
 }
 __name(newsBatch, "newsBatch");
 var sentimentMark = /* @__PURE__ */ __name((s2) => s2 === "positive" ? "\u{1F7E2}" : s2 === "negative" ? "\u{1F534}" : "\u26AA", "sentimentMark");
