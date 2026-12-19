@@ -30956,27 +30956,6 @@ async function api(request, env, url) {
     ).bind(tok).first().catch(() => null);
     return json3({ ok: true, admin: !!(row && String(row.role) === "admin") });
   }
-  if (path === "/api/__diag_perf" && request.headers.get("x-diag-key") === "1e13cb61b0b4d22c8f081311b40931d8") {
-    const user2 = await currentUser(request, env, { fresh: true });
-    if (!user2) return json3({ ok: false, error: "no_user" });
-    const uid = user2.id;
-    const timed = async (name, fn) => {
-      const t0 = Date.now();
-      try {
-        const r = await Promise.race([fn(), new Promise((_, rej) => setTimeout(() => rej(new Error("diag_timeout_20s")), 20000))]);
-        return { name, ms: Date.now() - t0, ok: true, sample: r && r.results ? r.results.length : (r ? Object.keys(r).slice(0, 6) : null) };
-      } catch (e) {
-        return { name, ms: Date.now() - t0, ok: false, error: String(e && e.message || e).slice(0, 120) };
-      }
-    };
-    const out = [];
-    out.push(await timed("parallel_selects_12", () => Promise.all([...Array(12)].map(() => env.DB.prepare("SELECT 1 AS x").first()))));
-    out.push(await timed("parallel_same_table_8", () => Promise.all([...Array(8)].map(() => env.DB.prepare("SELECT key, value FROM settings WHERE key = ?").bind("price_BTC").first()))));
-    out.push(await timed("engineState_full", () => engineState(env, uid)));
-    out.push(await timed("settleMatured", () => settleMatured(env, uid)));
-    out.push(await timed("engineState_after", () => engineState(env, uid)));
-    return json3({ ok: true, uid, out });
-  }
   if (path === "/api/me" && method === "GET") {
     const user2 = await currentUser(request, env, { fresh: true });
     if (!user2) return json3({ ok: true, user: null });
