@@ -19711,16 +19711,24 @@ async function fetchPages(key, maxPages = MAX_PAGES) {
 __name(fetchPages, "fetchPages");
 var lastNewsCacheError = null;
 async function writeNewsCache(env, payload) {
-  try {
-    await ensureNewsLive(env.DB);
-    const res = await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(JSON.stringify(payload), Date.now()).run();
-    lastNewsCacheError = null;
-    return res;
-  } catch (e) {
-    lastNewsCacheError = String(e && e.message || e).slice(0, 240);
-    return null;
+  const body = JSON.stringify(payload);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await ensureNewsLive(env.DB);
+      const res = await env.DB.prepare(`INSERT INTO news_live (id, payload, fetched_at) VALUES (1, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`).bind(body, Date.now()).run();
+      lastNewsCacheError = null;
+      return res;
+    } catch (e) {
+      lastNewsCacheError = String(e && e.message || e).slice(0, 240);
+      try {
+        if (env.DB && typeof env.DB._resetSql === "function") env.DB._resetSql();
+      } catch (_) {
+      }
+      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+    }
   }
+  return null;
 }
 __name(writeNewsCache, "writeNewsCache");
 async function refreshNewsLive(env, { maxPages = MAX_PAGES } = {}) {
@@ -26100,7 +26108,7 @@ function makeDirectSql(connectionString) {
        endpoint (login, /api/me, /api/invest/engine) take 25s or fail 503. */
     max: 1,
     prepare: false,
-    idle_timeout: 5,
+    idle_timeout: 60,
     connect_timeout: 10,
     keep_alive: 30,
     fetch_types: false,
