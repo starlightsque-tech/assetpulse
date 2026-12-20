@@ -31909,6 +31909,8 @@ async function apTronAutoRoutes(ctx) {
       cron: AP_TRON_POLL_CRON,
       cron_note: "Cloudflare cron minimum is 1 minute; * * * * * runs every minute. Admin trigger: POST /api/admin/tron-poll.",
       lock_ms: AP_TRON_LOCK_MS,
+      last_cron_tick: await apTronStateGet(env, "last_cron_tick"),
+      lock_value: await apTronStateGet(env, "lock"),
       state
     };
     if (url.searchParams.get("probe") === "1") {
@@ -39340,6 +39342,7 @@ var worker = {
         try {
           await env.DB.prepare("SELECT 1 AS ok").first();
         } catch (_) {}
+        try { await apTronStateSet(env, "last_cron_tick", apUtcNowStr()); } catch (_) {}
         try {
           const tron = await apTronPoll(env, { trigger: "cron" });
           await beat(env, "tron_poller", { ok: !!tron.ok, detail: { skipped: tron.skipped || null, fetched: tron.transfers_fetched || 0, credited: tron.credited || 0, unmatched: tron.unmatched || 0, error: tron.error || null } });
