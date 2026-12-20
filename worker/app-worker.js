@@ -31784,7 +31784,7 @@ async function apTronCreateIntent(env, userId, amountRaw) {
         `INSERT INTO deposit_intents (user_id, requested_amount, expected_exact_amount, expected_micro, status, expires_at, created_at)
          VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING id`
       ).bind(userId, Number(apMicroToDecimal(baseMicro)), expectedStr, String(expectedMicro), expiresStr, nowStr).run();
-      const id = ins && ins.meta ? ins.meta.last_row_id : null;
+      const id = (ins && ins.results && ins.results[0] && (ins.results[0].id !== undefined ? ins.results[0].id : ins.results[0].ID)) || (ins && ins.meta ? ins.meta.last_row_id : null) || null;
       const expectedTrim = apMicroToTrim(expectedMicro);
       const exampleWithFee = apMicroToTrim(expectedMicro + 1000000n);
       return {
