@@ -1,4 +1,4 @@
-var AP_BUILD_VERSION = '2026.12.20-1106';
+var AP_BUILD_VERSION = '2026.12.20-1121';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -32893,6 +32893,24 @@ async function apTronAutoRoutes(ctx) {
       lock_value: await apTronStateGet(env, "lock"),
       state_read_error: await (async () => { try { await env.DB.prepare("SELECT value FROM tron_poller_state WHERE key = 'state'").first(); return null; } catch (e) { return String(e && e.message || e).slice(0, 200); } })(),
       credit_repair: await apLastCreditRepair(env),
+      /* Persistent, non-sensitive proof of which deposits were credited by the
+         self-healing repair: counts and totals by source, plus the most recent
+         repair rows (deposit id + exact amount, no user identity). */
+      credit_repair_marks: await (async () => {
+        try {
+          const r = await env.DB.prepare(
+            "SELECT source, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS total, MAX(credited_at) AS last_at FROM deposit_credit_marks GROUP BY source"
+          ).all();
+          const bySource = {};
+          for (const x of r.results || []) {
+            bySource[String(x.source || "unknown")] = { count: Number(x.n) || 0, total_usdt: Math.round((Number(x.total) || 0) * 1e6) / 1e6, last_at: x.last_at || null };
+          }
+          const lr = await env.DB.prepare(
+            "SELECT kind, deposit_id, amount, source, credited_at FROM deposit_credit_marks WHERE source IN ('repair', 'bootstrap-already-credited') ORDER BY credited_at DESC, deposit_id DESC LIMIT 10"
+          ).all();
+          return { by_source: bySource, recent_repairs: (lr.results || []).map((x) => ({ kind: x.kind, deposit_id: Number(x.deposit_id), amount: Number(x.amount), source: x.source, credited_at: x.credited_at })) };
+        } catch (_) { return null; }
+      })(),
       state
     };
     if (url.searchParams.get("probe") === "1") {

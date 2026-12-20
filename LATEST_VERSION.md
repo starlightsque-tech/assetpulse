@@ -6,20 +6,62 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.20-1106` |
-| Published at | `2026-12-20 11:07 UTC` |
+| Version | `2026.12.20-1121` |
+| Published at | `2026-12-20 11:21 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `06410d06` → https://06410d06.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1106` |
+| Pages deployment | `da8cb4b8` → https://da8cb4b8.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1121` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `d3895511c6f8c8850c6e49d1d7499b3856b10a2c` — TRC-20 auto-credit + admin deposits records |
+| Build commit | `ba2b130e8036bfd097033df36d6a014072d5466a` — TRC-20 deposit credit fix + self-healing repair |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `3ab4c42c-e76c-402e-890d-f99fcb2078b3`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
-| Deposit assets | USDT (TRC-20) primary address from the admin list in `settings.admin_usdt_trc20_addresses` (seeded `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); TRC-20 deposits auto-credit on verification / reconciler |
-| Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts`; now credits matched TRC-20 deposits and logs unmatched transfers |
+| API Worker | `app` — content-only upload, worker deployments `7e02be35f51d4fc680ed44e08c7f85e9` then `71dd504519bd4295bdf2e8ef2cbf5f20` (diagnostic); **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| Deposit assets | USDT (TRC-20) primary address from the admin list in `settings.admin_usdt_trc20_addresses` (seeded `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); TRC-20 deposits auto-credit on verification / poller, with self-healing credit repair on the every-minute cron and `POST /api/admin/deposits/repair-credits` |
+| Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts`; credits matched TRC-20 deposits and logs unmatched transfers |
+| Credit repair | `deposit_credit_marks` marker table + `apRepairDepositCredits()` on the `* * * * *` cron (2-min throttle) and `*/10` cron (forced); admin `GET/POST /api/admin/deposits/repair-credits`; safe diagnostic on `GET /api/tron/status` (`credit_repair`, `credit_repair_marks`) |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.20-1121 — TRC-20 deposit credited but USDT balance stayed 0.00
+
+### Root cause (reproduced against the real worker source)
+
+A TRC-20 deposit was marked `credited` (intent `completed`, success overlay shown) while `asset_balances` never got the USDT and no `ledger` row was written, so `/api/me` (which sums `asset_balances`) returned `units.USDT = 0.00`.
+
+1. **`guardDatabase()` hid the Postgres handle from `env.DB`.** `hardenEnv()` wraps the PgDb in a guard object that exposed only `prepare/batch/exec/dump/withSession` — not `__apPg` or `sql`. `apTronWithTx()` checks `db.__apPg && db.sql.begin` to open a transaction, so on Postgres it silently took the **D1 fallback branch**: every statement autocommitted, no transaction.
+2. **The fallback `q()` misread `RETURNING` results.** It returned `r.meta.last_row_id ? [...] : []`, but on Postgres `PgStatement.run()` puts `RETURNING` rows in `r.results` and leaves `meta.last_row_id = null`. So every `UPDATE … RETURNING id` inside `apTronWithTx` looked empty:
+   - `apTronSubmitTxid`: the claim `UPDATE crypto_deposits … status='credited' … RETURNING id` committed, `upd.length === 0`, the code re-read the row, saw `credited`, returned `{already: true}` and **returned early before the ledger insert and the `asset_balances` credit**.
+   - `apTronCreditTransfer` (the `* * * * *` poller): the `INSERT INTO crypto_deposits … status='credited'` and the `UPDATE deposit_intents … 'completed'` committed; the `RETURNING id` update looked empty, the code tried to un-credit with `WHERE id = undefined` (postgres.js `UNDEFINED_VALUE`), the catch saw the `crypto_deposits` row and returned `{duplicate: true}` — again **no ledger, no balance**.
+3. **`INSERT INTO asset_balances … ON CONFLICT (user_id, asset) DO UPDATE` cannot work on the live Postgres DB.** `asset_balances` has no unique constraint on `(user_id, asset)` (documented in `worker-patches/deposit-approval-credit.md`, 2026-12-03; the repo has no DDL creating it), so Postgres raises `there is no unique or exclusion constraint matching the ON CONFLICT specification`. The same pattern existed in the Pix credit CTE and the admin asset adjustment.
+4. **The UI treated `status: 'credited'` as success even when the balance was missing.** `apTronSubmitTxid`'s already-credited branch returned `balance_usdt` from `SELECT amount … LIMIT 1` (undefined with no row) and `assets/deposit-flow.js` rendered the green “Payment successful … credited to your balance” overlay for any `status === 'credited'` (and for `intent-status` `credited: true`).
+
+Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source with a Postgres-like shim (guarded DB, no unique constraint, `PgStatement.run()` semantics) and shows `crypto_deposits.status='credited'`, intent `completed`, **ledger empty, asset_balances 0**, and `apTronSubmitTxid` returning `{ok:true,status:'credited',already_credited:true}` — exactly the reported screenshots.
+
+### Fix
+
+- **`guardDatabase()` now exposes `__apPg`, `sql`, `connStr`** so `apTronWithTx()` opens a real Postgres transaction (`sql.begin` + `tx.unsafe(translateSql(sql), params)`); the fallback `q()` also reads `r.results` for `RETURNING` rows.
+- **No `ON CONFLICT (user_id, asset)` anywhere**: new `apBalanceCreditQ()` (UPDATE … RETURNING user_id, INSERT only when no row matched) used by `apTronCreditTransfer` and `apTronSubmitTxid`; the Pix credit CTE and approve CTE now use `bal_upd` + `bal_ins` data-modifying CTEs; the admin asset adjustment uses update-then-insert.
+- **`deposit_credit_marks`** (PK `(kind, deposit_id)`) records each balance credit; `apRepairDepositCredits()` scans credited `crypto_deposits` and approved `pix_deposits`:
+  - missing ledger row → insert ledger row + credit the exact amount to `asset_balances` + mark (this was the state of every broken deposit);
+  - ledger row present but unmarked → only credits what the user's real shortfall (`deposited − converted − asset_balances`) covers, then marks the rest as already reflected; never double-credits (unique ledger index + marker).
+  Runs on the `* * * * *` cron (2-minute throttle), the `*/10` cron (forced), and admin `GET/POST /api/admin/deposits/repair-credits`; `apTronSubmitTxid` and `/api/deposits/intent-status` self-heal the specific deposit before reporting the balance. `GET /api/tron/status` exposes a non-sensitive summary (`credit_repair`, `credit_repair_marks`: counts/totals by source + recent repair deposit ids and amounts, no user identity).
+- **Scoped intent match in `apTronCreditTransfer`**: matches only when exactly one pending intent has the exact `expected_micro`, is unexpired, and its `wallet_address` matches the transfer's `to_address`; ambiguous amounts or wallet mismatch → left `unmatched` for TXID claim, never credits a guessed user.
+- **Honest success UI**: `apTronSubmitTxid` / `/api/deposits/intent-status` return a real `balance_usdt` (SUM) and `balance_ok`; `assets/deposit-flow.js` shows the green success overlay only when the balance actually includes the credited amount (and displays the balance), otherwise shows a “Payment verified on-chain — your USDT balance is being updated” pending overlay and keeps polling. Cache bump `deposit-flow.js` v11 → v12.
+- **Self-test** `apPixSelfTest` updated for the balance-gated responses.
+
+### Verified live
+
+- `GET /api/tron/status` → `credit_repair_marks.by_source = {"repair": {"count": 7, "total_usdt": 1343.513565, "last_at": "2026-12-20 11:22:35"}}`; `recent_repairs` includes **`{"kind":"crypto","deposit_id":26,"amount":291.08327,"source":"repair","credited_at":"2026-12-20 11:22:35"}`** — the user's 291.08327 USDT deposit was credited automatically by the repair on the first cron tick after the worker deploy (the repair inserts the ledger row and credits `asset_balances` before writing a `source='repair'` mark).
+- `GET/POST /api/admin/deposits/repair-credits` unauthenticated → **401** `{"ok":false,"error":"Please sign in to continue."}`.
+- `/api/providers`, `/api/pix/config`, `/api/checkout/assets` → 200 with `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; `/version.json` → `2026.12.20-1121`.
+- Live worker bundle contains `apBalanceCreditQ`, `apRepairDepositCredits`, `apEnsureDepositCreditMarks`, `apMarkDepositCreditQ`, `apUsdtBalanceOf`, `deposit_credit_marks`, `balance_ok`, `__apPg: !!db.__apPg`; no `ON CONFLICT (user_id, asset)` statement remains. Worker bindings 48 → 48 and 4 crons identical before/after upload.
+- Harnesses: `work/test_deposit_balance.mjs` **38/38**, `work/test_pix_autocredit.mjs` **46/46**, `work/test_trc20_addresses.mjs` **19/19**.
+
+### Not verified live
+
+- No admin-authenticated call (admin sessions live in Postgres; no credentials in the sandbox) — the admin repair endpoint is covered by the harness and by the 401 guard.
+- No direct Postgres query: the Postgres transaction path is validated by the guarded-DB + transaction shim and by `translateSql` output checks, not against a live Postgres server. The 7 live repairs prove the runtime repair SQL works on the live database.
+- The exact per-user balance after repair was not read directly (no user session); it follows from `source='repair'` only being written after `apCreditUsdtBalance` succeeded.
 
 ## What changed in 2026.12.20-1106
 
