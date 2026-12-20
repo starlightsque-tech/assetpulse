@@ -91,6 +91,9 @@ jobs:
           node cloudflare/migrations/run-migration.mjs \
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-17-telegram-admin-terms.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-20-tron-auto-deposits.sql
 
       - name: Seed Emran 500 Q&A knowledge (idempotent)
         if: env.CF_TOKEN != ''
@@ -192,6 +195,27 @@ jobs:
           put PRIVY_APP_SECRET "$PRIVY_APP_SECRET"
           put PRIVY_WEBHOOK_SECRET "$PRIVY_WEBHOOK_SECRET"
 
+      - name: Set TRONSCAN API key on the API Worker (when repository secret exists)
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TRONSCAN_API_KEY: ${{ secrets.TRONSCAN_API_KEY }}
+        run: |
+          if [ -z "${TRONSCAN_API_KEY}" ]; then
+            echo "::warning::TRONSCAN_API_KEY is not set in repository secrets — using any existing Worker secret."
+            exit 0
+          fi
+          printf '{"name":"TRONSCAN_API_KEY","type":"secret_text","text":"%s"}' "$TRONSCAN_API_KEY" > /tmp/tronscan-secret.json
+          curl --fail --silent --show-error -X PUT \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H 'content-type: application/json' \
+            --data-binary @/tmp/tronscan-secret.json \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/app/secrets"
+          rm -f /tmp/tronscan-secret.json
+          echo "TRONSCAN_API_KEY secret synced."
+
       - name: Deploy API Worker (new version inheriting all bindings)
         if: env.CF_TOKEN != ''
         continue-on-error: true
@@ -233,6 +257,40 @@ jobs:
           nid = nv["result"]["id"]
           dep = call("POST", f"{base}/workers/scripts/app/deployments", {"strategy": "percentage", "versions": [{"version_id": nid, "percentage": 100}]})
           print("worker version", nid, "deployed", bool(dep.get("success")), "bindings inherited", len(bindings))
+          PY
+
+      - name: Ensure every-minute TRONSCAN poller cron on the API Worker
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          acc = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+          tok = os.environ["CLOUDFLARE_API_TOKEN"]
+          url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/workers/scripts/app/schedules"
+          hdr = {"Authorization": f"Bearer {tok}", "content-type": "application/json"}
+          def call(method, u, data=None):
+              req = urllib.request.Request(u, method=method, headers=hdr,
+                                           data=json.dumps(data).encode() if data is not None else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  return {"success": False, "errors": [{"message": e.read().decode()[:300]}]}
+          cur = call("GET", url)
+          crons = []
+          if cur.get("success"):
+              crons = [x.get("cron") for x in (cur.get("result") or {}).get("schedules") or [] if x.get("cron")]
+          for want in ["* * * * *", "*/5 * * * *", "*/10 * * * *", "*/30 * * * *", "0 * * * *"]:
+              if want not in crons:
+                  crons.append(want)
+          # Cloudflare allows 5 cron triggers on the account plan
+          crons = crons[:5]
+          out = call("PUT", url, {"schedules": [{"cron": c} for c in crons]})
+          print("worker schedules:", crons, "updated:", bool(out.get("success")), out.get("errors") or "")
           PY
 
       - name: Deploy Emran CrewAI bridge Worker (Cloudflare Workers AI)

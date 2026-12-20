@@ -28332,7 +28332,7 @@ var AP_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55
 var AP_DEFAULT_ARB_WALLET = "0xC52848f92e2a778E3099908F3e9c01c2106375E0";
 var AP_DEFAULT_BTC_WALLET = "bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt";
 var AP_TRC20_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
-var AP_DEFAULT_TRC20_WALLET = "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP";
+var AP_DEFAULT_TRC20_WALLET = "TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8";
 function apDefaultProviders() {
   return [
     { id: "fonbnk", name: "Fonbnk", logo: "https://www.google.com/s2/favicons?sz=64&domain=fonbnk.com", website: "https://pay.fonbnk.com", best_for: "NGN Bank, BRL Pix, Airtime", fee: "~1%", fee_detail: "", time: "1-5 mins", methods: ["Bank", "Pix", "Mobile Money"], countries: ["NG", "BR"], enabled: true, order: 1, order_br: 1, order_ng: 1, rating: 4.8, description: "Fast local bank, Pix and mobile money checkout with low fees.", warning: "", supports_wallet_query: true, supports_pix_br: true },
@@ -28466,8 +28466,10 @@ async function apSaveProviders(env, list) {
   await setSetting2(env, "providers", JSON.stringify(list));
 }
 async function apWalletSettings(env) {
+  const trcRecv = String(await setting3(env, "tron_receiving_wallet", "") || "").trim();
+  const trcOld = String(await setting3(env, "admin_usdt_trc20", "") || "").trim();
   const trc20Raw = String(
-    await setting3(env, "admin_usdt_trc20", "") || env && env.ADMIN_USDT_TRC20_ADDRESS || env && env.ADMIN_TRON_WALLET || AP_DEFAULT_TRC20_WALLET
+    trcRecv || (trcOld && trcOld !== "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP" ? trcOld : "") || env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || AP_DEFAULT_TRC20_WALLET
   ).trim();
   const arbRaw = String(
     await setting3(env, "admin_usdt_arb", "") || await setting3(env, "admin_usdt_evm", "") || await setting3(env, "admin_usdt_bsc", "") || env && env.ADMIN_EVM_ADDRESS || AP_DEFAULT_ARB_WALLET
@@ -29813,6 +29815,7 @@ Provider: ${esc(providerName)}`
     const btc = String(btcIn || "").trim();
     if (btc && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(btc)) return bad3("Enter a valid Bitcoin wallet address (bc1... or 1.../3...), or leave it empty.", 400);
     await setSetting2(env, "admin_usdt_trc20", trc);
+    await setSetting2(env, "tron_receiving_wallet", trc);
     if (arb) {
       await setSetting2(env, "admin_usdt_arb", arb);
       await setSetting2(env, "admin_usdt_evm", arb);
@@ -31314,6 +31317,726 @@ async function emranAdminRoutes(ctx) {
 }
 
 
+/* ==========================================================================
+   Automated TRONSCAN polling for USDT TRC-20 deposits.
+   - Fractional deposit intents (unique 4-decimal micro-tag)
+   - Exact integer (BigInt micro-USDT) on-chain amount handling
+   - Atomic matching + crediting to user USDT balance (asset_balances + ledger)
+   - Unmatched transfers saved for TXID self-claim
+   - Poller lock in DB (Postgres) + KV fallback, 429 backoff, intent expiry
+   ========================================================================== */
+var AP_TRON_AUTO_WALLET = "TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8";
+var AP_TRON_AUTO_USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+var AP_TRON_AUTO_HOSTS = ["https://apilist.tronscanapi.com", "https://apilist.tronscan.org", "https://tronscanapi.com"];
+var AP_TRON_POLL_CRON = "* * * * *";
+var AP_TRON_LOCK_MS = 50000;
+var AP_TRON_BACKOFF_MS = 5 * 60 * 1000;
+var apTronSchemaReady = false;
+
+function apUtcNowStr(d = new Date()) {
+  return new Date(d.getTime()).toISOString().slice(0, 19).replace("T", " ");
+}
+function apDecimalToMicro(v) {
+  let s = String(v === undefined || v === null ? "" : v).trim().replace(/,/g, "");
+  if (!s) return null;
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  let parts = s.split(".");
+  let whole = parts[0] || "0";
+  let frac = (parts[1] || "").padEnd(6, "0").slice(0, 6);
+  try {
+    return BigInt(whole) * 1000000n + BigInt(frac || "0");
+  } catch (_) {
+    return null;
+  }
+}
+function apMicroToDecimal(m) {
+  let neg = m < 0n;
+  let abs = neg ? -m : m;
+  let s = abs.toString().padStart(7, "0");
+  let out = s.slice(0, -6) + "." + s.slice(-6);
+  return (neg ? "-" : "") + out;
+}
+function apMicroToTrim(m) {
+  let s = apMicroToDecimal(m);
+  s = s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+  return s || "0";
+}
+function apQuantToMicro(quant, decimals) {
+  let q = String(quant === undefined || quant === null ? "" : quant).trim();
+  if (!/^\d+$/.test(q)) return null;
+  let d = Number.isFinite(Number(decimals)) ? Number(decimals) : 6;
+  if (d < 0 || d > 18) d = 6;
+  let raw = BigInt(q);
+  if (d === 6) return raw;
+  if (d < 6) return raw * (10n ** BigInt(6 - d));
+  return raw / (10n ** BigInt(d - 6));
+}
+async function apTronReceiveWallet(env) {
+  try {
+    let s = String(await setting3(env, "tron_receiving_wallet", "") || "").trim();
+    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return s;
+  } catch (_) {}
+  let e = String(env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || "").trim();
+  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(e)) return e;
+  return AP_TRON_AUTO_WALLET;
+}
+async function apEnsureTronAutoSchema(env) {
+  if (apTronSchemaReady) return;
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS deposit_intents (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER NOT NULL,
+       requested_amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+       expected_exact_amount DECIMAL(18,6) NOT NULL DEFAULT 0,
+       expected_micro TEXT NOT NULL DEFAULT '0',
+       status TEXT NOT NULL DEFAULT 'pending',
+       expires_at TEXT NOT NULL,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       completed_at TEXT,
+       tx_hash TEXT,
+       credited_amount TEXT
+     )`,
+    `CREATE TABLE IF NOT EXISTS crypto_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id INTEGER,
+       deposit_intent_id INTEGER,
+       tx_hash TEXT NOT NULL UNIQUE,
+       from_address TEXT,
+       to_address TEXT,
+       raw_quant TEXT,
+       confirmed_amount_usdt DECIMAL(18,6) NOT NULL DEFAULT 0,
+       confirmed_micro TEXT NOT NULL DEFAULT '0',
+       status TEXT NOT NULL DEFAULT 'unmatched',
+       reason TEXT,
+       block_ts BIGINT,
+       confirmed_at TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now')),
+       claimed_at TEXT
+     )`,
+    `CREATE TABLE IF NOT EXISTS tron_poller_state (
+       key TEXT PRIMARY KEY,
+       value TEXT,
+       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`,
+    "CREATE INDEX IF NOT EXISTS ix_deposit_intents_user ON deposit_intents (user_id, status, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_deposit_intents_status ON deposit_intents (status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS ix_deposit_intents_micro ON deposit_intents (expected_micro, status)",
+    "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_status ON crypto_deposits (status, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_user ON crypto_deposits (user_id, id DESC)",
+    "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_intent ON crypto_deposits (deposit_intent_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_deposit_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_DEPOSIT'"
+  ];
+  for (const sql of stmts) {
+    try { await env.DB.prepare(sql).run(); } catch (_) {}
+  }
+  apTronSchemaReady = true;
+}
+async function apTronStateGet(env, key) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM tron_poller_state WHERE key = ?").bind(key).first();
+    return row ? row.value : null;
+  } catch (_) { return null; }
+}
+async function apTronStateSet(env, key, value) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO tron_poller_state (key, value, updated_at) VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`
+    ).bind(key, typeof value === "string" ? value : JSON.stringify(value)).run();
+  } catch (_) {}
+}
+async function apTronAcquireLock(env, nowMs) {
+  try {
+    const res = await env.DB.prepare(
+      `INSERT INTO tron_poller_state (key, value, updated_at) VALUES ('lock', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+       WHERE tron_poller_state.value IS NULL OR tron_poller_state.value = ''
+          OR CAST(tron_poller_state.value AS BIGINT) < ?`
+    ).bind(String(nowMs), String(nowMs - AP_TRON_LOCK_MS)).run();
+    return Number(res && res.meta && res.meta.changes || 0) > 0;
+  } catch (e) {
+    /* fallback: KV lock when the DB row lock fails */
+    try {
+      if (env.CACHE) {
+        const hit = await env.CACHE.get("tron_poller:lock");
+        if (hit) return false;
+        await env.CACHE.put("tron_poller:lock", String(nowMs), { expirationTtl: 50 });
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+}
+async function apTronReleaseLock(env) {
+  try { await env.DB.prepare("UPDATE tron_poller_state SET value = '0', updated_at = datetime('now') WHERE key = 'lock'").run(); } catch (_) {}
+}
+async function apTronScanFetch(env, pathQuery) {
+  const key = String(env && env.TRONSCAN_API_KEY || "").trim();
+  let last = { ok: false, status: 0, error: "no_host", host: null, key_used: !!key };
+  for (const host of AP_TRON_AUTO_HOSTS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const useKey = attempt === 0 && !!key;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 10000);
+        const headers = { accept: "application/json", "user-agent": "AssetPulse/1.0" };
+        if (useKey) headers["TRON-PRO-API-KEY"] = key;
+        const res = await fetch(host + pathQuery, { headers, signal: ctrl.signal });
+        clearTimeout(timer);
+        if (res.status === 429) { last = { ok: false, status: 429, error: "rate_limited", host, key_used: useKey }; return last; }
+        if ((res.status === 401 || res.status === 403) && useKey) { last = { ok: false, status: res.status, error: "auth_" + res.status, host, key_used: true }; continue; }
+        if (!res.ok) { last = { ok: false, status: res.status, error: "http_" + res.status, host, key_used: useKey }; break; }
+        const j = await res.json().catch(() => null);
+        if (j && typeof j === "object") return { ok: true, status: 200, host, data: j, key_used: useKey };
+        last = { ok: false, status: 200, error: "bad_json", host, key_used: useKey };
+        break;
+      } catch (e) {
+        last = { ok: false, status: 0, error: String(e && e.message || e).slice(0, 120), host, key_used: useKey };
+        break;
+      }
+    }
+  }
+  return last;
+}
+function apTronVerifyRow(row, wallet) {
+  if (!row || typeof row !== "object") return { ok: false, reason: "invalid_row" };
+  const txid = String(row.transaction_id || row.txid || row.hash || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(txid)) return { ok: false, reason: "bad_txid" };
+  const to = String(row.to_address || "").trim();
+  if (to !== wallet) return { ok: false, reason: "wrong_to_address" };
+  const contract = String(row.contract_address || (row.tokenInfo && row.tokenInfo.tokenId) || "").trim();
+  if (contract !== AP_TRON_AUTO_USDT) return { ok: false, reason: "wrong_contract" };
+  const evt = String(row.event_type || row.type || "Transfer");
+  if (evt !== "Transfer") return { ok: false, reason: "not_transfer" };
+  if (row.confirmed !== true) return { ok: false, reason: "not_confirmed" };
+  const fr = String(row.finalResult || "").toUpperCase();
+  const cr = String(row.contractRet || "").toUpperCase();
+  if (fr && fr !== "SUCCESS") return { ok: false, reason: "final_" + fr };
+  if (cr && cr !== "SUCCESS") return { ok: false, reason: "ret_" + cr };
+  if (!fr && !cr) return { ok: false, reason: "no_result_status" };
+  if (row.status !== undefined && row.status !== null && Number(row.status) !== 0 && String(row.status).toLowerCase() !== "success") {
+    return { ok: false, reason: "status_" + row.status };
+  }
+  const decRaw = row.tokenInfo && row.tokenInfo.tokenDecimal !== undefined ? row.tokenInfo.tokenDecimal : (row.decimals !== undefined ? row.decimals : 6);
+  const dec = Number(decRaw);
+  const rawQ = row.quant !== undefined ? row.quant : (row.amount_str !== undefined ? row.amount_str : row.amount);
+  const micro = apQuantToMicro(rawQ, dec);
+  if (micro === null || micro <= 0n) return { ok: false, reason: "bad_amount" };
+  return {
+    ok: true,
+    txid,
+    from_address: String(row.from_address || "").trim() || null,
+    to_address: to,
+    contract,
+    raw_quant: String(rawQ),
+    decimals: dec,
+    micro,
+    block_ts: Number(row.block_ts || row.timestamp || 0) || null
+  };
+}
+function apTronRowsFromTxInfo(info, txHash) {
+  if (!info || typeof info !== "object") return [];
+  const txid = String(info.hash || info.transaction_id || txHash || "").trim().toLowerCase();
+  const list = Array.isArray(info.trc20TransferInfo) && info.trc20TransferInfo.length
+    ? info.trc20TransferInfo
+    : (Array.isArray(info.tokenTransferInfo) ? info.tokenTransferInfo : (info.tokenTransferInfo ? [info.tokenTransferInfo] : []));
+  const ret = String(info.contractRet || info.receipt && info.receipt.result || "").toUpperCase();
+  return list.map((t) => ({
+    transaction_id: txid,
+    event_type: "Transfer",
+    confirmed: info.confirmed === true,
+    contractRet: ret,
+    finalResult: ret,
+    status: 0,
+    from_address: t.from_address || info.ownerAddress || "",
+    to_address: t.to_address || t.toAddress || "",
+    contract_address: t.contract_address || t.tokenAddress || "",
+    quant: t.amount_str !== undefined ? t.amount_str : (t.amount !== undefined ? t.amount : t.quant),
+    decimals: Number(t.decimals !== undefined ? t.decimals : (t.tokenInfo && t.tokenInfo.tokenDecimal)) || 6,
+    tokenInfo: { tokenId: t.contract_address || t.tokenAddress || "", tokenDecimal: Number(t.decimals !== undefined ? t.decimals : 6) },
+    block_ts: Number(info.timestamp || info.block_ts || 0) || null
+  }));
+}
+async function apTronFetchTxInfo(env, txHash) {
+  const h = String(txHash || "").trim().toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{64}$/.test(h)) return null;
+  const r = await apTronScanFetch(env, "/api/transaction-info?hash=" + encodeURIComponent(h));
+  if (!r.ok || !r.data || !Object.keys(r.data).length) return null;
+  return r.data;
+}
+/* Atomic credit inside a Postgres transaction (fallback: sequential D1 batch). */
+async function apTronWithTx(env, fn) {
+  const db = env.DB;
+  if (db && db.__apPg && db.sql && typeof db.sql.begin === "function") {
+    return await db.sql.begin(async (tx) => {
+      const q = async (sql, params = []) => {
+        const out = await tx.unsafe(translateSql(sql), params);
+        return Array.isArray(out) ? out : [];
+      };
+      return await fn(q);
+    });
+  }
+  const q = async (sql, params = []) => {
+    const st = env.DB.prepare(sql).bind(...params);
+    if (/^\s*SELECT/i.test(sql)) return (await st.all()).results || [];
+    const r = await st.run();
+    return r && r.meta && r.meta.last_row_id ? [{ id: r.meta.last_row_id }] : [];
+  };
+  return await fn(q);
+}
+async function apTronInsertUnmatched(env, tr) {
+  const nowStr = apUtcNowStr();
+  const amountStr = apMicroToDecimal(tr.micro);
+  const res = await env.DB.prepare(
+    `INSERT INTO crypto_deposits (user_id, deposit_intent_id, tx_hash, from_address, to_address, raw_quant, confirmed_amount_usdt, confirmed_micro, status, reason, block_ts, confirmed_at, created_at)
+     VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, 'unmatched', ?, ?, ?, ?)
+     ON CONFLICT(tx_hash) DO NOTHING`
+  ).bind(tr.txid, tr.from_address || null, tr.to_address, tr.raw_quant, amountStr, String(tr.micro), "No matching active deposit intent (expired or fee-deducted) — claimable with TXID", tr.block_ts || null, nowStr, nowStr).run().catch(() => null);
+  return { inserted: !!(res && res.meta && res.meta.changes > 0), amount: amountStr };
+}
+async function apTronCreditTransfer(env, tr) {
+  const nowStr = apUtcNowStr();
+  const amountStr = apMicroToDecimal(tr.micro);
+  const amountNum = Number(amountStr);
+  let out;
+  try {
+    out = await apTronWithTx(env, async (q) => {
+      const exist = await q("SELECT id, status, user_id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1", [tr.txid]);
+      if (exist.length) return { duplicate: true, deposit: exist[0] };
+      const intents = await q(
+        `SELECT id, user_id, expected_micro, expires_at FROM deposit_intents
+          WHERE expected_micro = ? AND status = 'pending' AND expires_at > ? ORDER BY id ASC LIMIT 1 FOR UPDATE`,
+        [String(tr.micro), nowStr]
+      );
+      const intent = intents[0] || null;
+      const status = intent ? "credited" : "unmatched";
+      const reason = intent
+        ? "Matched pending intent — auto-credited exact on-chain amount"
+        : "No matching active deposit intent (expired or fee-deducted) — claimable with TXID";
+      const ins = await q(
+        `INSERT INTO crypto_deposits (user_id, deposit_intent_id, tx_hash, from_address, to_address, raw_quant, confirmed_amount_usdt, confirmed_micro, status, reason, block_ts, confirmed_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        [intent ? intent.user_id : null, intent ? intent.id : null, tr.txid, tr.from_address || null, tr.to_address, tr.raw_quant, amountStr, String(tr.micro), status, reason, tr.block_ts || null, nowStr, nowStr]
+      );
+      const depId = ins[0] && ins[0].id;
+      if (!intent) return { credited: false, unmatched: true, deposit_id: depId, amount: amountStr, tx_hash: tr.txid };
+      const upd = await q(
+        "UPDATE deposit_intents SET status = 'completed', completed_at = ?, tx_hash = ?, credited_amount = ? WHERE id = ? AND status = 'pending' RETURNING id",
+        [nowStr, tr.txid, amountStr, intent.id]
+      );
+      if (!upd.length) {
+        await q("UPDATE crypto_deposits SET status = 'unmatched', user_id = NULL, deposit_intent_id = NULL, reason = ? WHERE id = ?", ["Intent was already completed — unmatched, claimable with TXID", depId]);
+        return { credited: false, unmatched: true, deposit_id: depId, amount: amountStr, tx_hash: tr.txid };
+      }
+      await q(
+        `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+         VALUES (?, 'deposit', 'CRYPTO_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_DEPOSIT', ?, ?, 'tronscan-auto', ?)`,
+        [intent.user_id, amountNum, "USDT TRC20 deposit " + tr.txid.slice(0, 12) + "… (exact on-chain amount)", depId, tr.txid, nowStr]
+      );
+      await q(
+        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)
+         ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount`,
+        [intent.user_id, amountNum]
+      );
+      await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, ?) WHERE id = ?", [nowStr, intent.user_id]);
+      return { credited: true, deposit_id: depId, intent_id: intent.id, user_id: intent.user_id, amount: amountStr, tx_hash: tr.txid };
+    });
+  } catch (e) {
+    /* Unique tx_hash race: another isolate processed it first. */
+    const ex = await env.DB.prepare("SELECT id, status, user_id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(tr.txid).first().catch(() => null);
+    if (ex) return { duplicate: true, deposit: ex };
+    return { error: String(e && e.message || e).slice(0, 200), tx_hash: tr.txid };
+  }
+  if (out && out.credited && out.user_id) {
+    try {
+      await notify(env, out.user_id, {
+        title: "Deposit credited",
+        body: apMicroToTrim(tr.micro) + " USDT TRC20 was credited to your deposit balance automatically (TX " + tr.txid.slice(0, 10) + "…).",
+        kind: "success",
+        action_url: "/dashboard",
+        action_lbl: "Open dashboard"
+      });
+    } catch (_) {}
+  }
+  return out;
+}
+async function apTronPoll(env, opts = {}) {
+  await apEnsureTronAutoSchema(env);
+  const wallet = await apTronReceiveWallet(env);
+  const nowMs = Date.now();
+  const nowStr = apUtcNowStr();
+  try {
+    await env.DB.prepare("UPDATE deposit_intents SET status = 'expired' WHERE status = 'pending' AND expires_at <= ?").bind(nowStr).run();
+  } catch (_) {}
+  const locked = await apTronAcquireLock(env, nowMs);
+  if (!locked) return { ok: true, skipped: "locked", wallet, contract: AP_TRON_AUTO_USDT };
+  const started = Date.now();
+  try {
+    const rl = Number(await apTronStateGet(env, "rate_limit_until")) || 0;
+    if (!opts.force && rl > nowMs) {
+      return { ok: true, skipped: "rate_limited", rate_limit_until: new Date(rl).toISOString(), wallet };
+    }
+    const pathQ = "/api/token_trc20/transfers?relatedAddress=" + encodeURIComponent(wallet) +
+      "&limit=50&start=0&sort=-timestamp&count=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
+    const r = await apTronScanFetch(env, pathQ);
+    if (!r.ok) {
+      if (r.status === 429) await apTronStateSet(env, "rate_limit_until", String(nowMs + AP_TRON_BACKOFF_MS));
+      const state = {
+        last_run: nowStr,
+        last_ok: false,
+        wallet,
+        contract: AP_TRON_AUTO_USDT,
+        host: r.host || null,
+        http_status: r.status,
+        error: r.error,
+        tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
+        tronscan_key_used: !!r.key_used,
+        rate_limited: r.status === 429,
+        rate_limit_until: r.status === 429 ? new Date(nowMs + AP_TRON_BACKOFF_MS).toISOString() : null
+      };
+      await apTronStateSet(env, "state", state);
+      return { ok: false, ...state };
+    }
+    const data = r.data || {};
+    const rows = Array.isArray(data.token_transfers) ? data.token_transfers : (Array.isArray(data.data) ? data.data : []);
+    let verified = 0, credited = 0, unmatched = 0, duplicate = 0, rejected = 0;
+    const rejectedReasons = {};
+    const lastCredited = [];
+    for (const row of rows) {
+      const v = apTronVerifyRow(row, wallet);
+      if (!v.ok) { rejected++; rejectedReasons[v.reason] = (rejectedReasons[v.reason] || 0) + 1; continue; }
+      verified++;
+      const res = await apTronCreditTransfer(env, v);
+      if (res && res.duplicate) { duplicate++; continue; }
+      if (res && res.credited) {
+        credited++;
+        if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, user_id: res.user_id, deposit_id: res.deposit_id, intent_id: res.intent_id });
+      } else if (res && res.unmatched) {
+        unmatched++;
+        if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, unmatched: true, deposit_id: res.deposit_id });
+      }
+    }
+    await apTronStateSet(env, "rate_limit_until", "0");
+    const state = {
+      last_run: nowStr,
+      last_ok: true,
+      wallet,
+      contract: AP_TRON_AUTO_USDT,
+      host: r.host || null,
+      http_status: r.status,
+      tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
+      tronscan_key_used: !!r.key_used,
+      transfers_fetched: rows.length,
+      verified,
+      credited,
+      unmatched,
+      duplicate,
+      rejected,
+      rejected_reasons: rejectedReasons,
+      last_credited: lastCredited,
+      duration_ms: Date.now() - started,
+      error: null,
+      rate_limited: false,
+      rate_limit_until: null
+    };
+    await apTronStateSet(env, "state", state);
+    return { ok: true, ...state };
+  } catch (e) {
+    const state = { last_run: nowStr, last_ok: false, wallet, contract: AP_TRON_AUTO_USDT, error: String(e && e.message || e).slice(0, 240) };
+    await apTronStateSet(env, "state", state);
+    return { ok: false, ...state };
+  } finally {
+    await apTronReleaseLock(env);
+  }
+}
+async function apTronCreateIntent(env, userId, amountRaw) {
+  await apEnsureTronAutoSchema(env);
+  const wallet = await apTronReceiveWallet(env);
+  let reqMicro = apDecimalToMicro(amountRaw);
+  if (reqMicro === null || reqMicro <= 0n) return { error: "Enter a valid USDT amount.", status: 400 };
+  if (reqMicro < 1000000n) return { error: "Minimum deposit intent is 1 USDT.", status: 400 };
+  if (reqMicro > 1000000000000n) return { error: "Maximum deposit intent is 1,000,000 USDT.", status: 400 };
+  /* round requested amount to 4 decimals so the 4-decimal tag is clean */
+  let baseMicro = (reqMicro / 100n) * 100n;
+  if (baseMicro <= 0n) baseMicro = 1000000n;
+  const nowStr = apUtcNowStr();
+  const expiresStr = apUtcNowStr(new Date(Date.now() + 45 * 60 * 1000));
+  /* expire any previous pending intent from the same user for the same base amount */
+  try {
+    await env.DB.prepare(
+      "UPDATE deposit_intents SET status = 'expired' WHERE user_id = ? AND status = 'pending' AND expected_micro IN (SELECT expected_micro FROM deposit_intents WHERE user_id = ? AND status = 'pending' AND CAST(expected_exact_amount AS DOUBLE PRECISION) = ?)"
+    ).bind(userId, userId, Number(apMicroToDecimal(baseMicro))).run().catch(() => {});
+  } catch (_) {}
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const tag = Math.floor(Math.random() * 9999) + 1;
+    const expectedMicro = baseMicro + BigInt(tag) * 100n;
+    const expectedStr = apMicroToDecimal(expectedMicro);
+    const taken = await env.DB.prepare(
+      "SELECT id FROM deposit_intents WHERE expected_micro = ? AND status = 'pending' AND expires_at > ? LIMIT 1"
+    ).bind(String(expectedMicro), nowStr).first().catch(() => null);
+    if (taken) continue;
+    const takenTx = await env.DB.prepare(
+      "SELECT id FROM crypto_deposits WHERE confirmed_micro = ? LIMIT 1"
+    ).bind(String(expectedMicro)).first().catch(() => null);
+    if (takenTx) continue;
+    try {
+      const ins = await env.DB.prepare(
+        `INSERT INTO deposit_intents (user_id, requested_amount, expected_exact_amount, expected_micro, status, expires_at, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING id`
+      ).bind(userId, Number(apMicroToDecimal(baseMicro)), expectedStr, String(expectedMicro), expiresStr, nowStr).run();
+      const id = ins && ins.meta ? ins.meta.last_row_id : null;
+      const expectedTrim = apMicroToTrim(expectedMicro);
+      const exampleWithFee = apMicroToTrim(expectedMicro + 1000000n);
+      return {
+        ok: true,
+        id,
+        intent_id: id,
+        requested_amount: Number(apMicroToDecimal(baseMicro)),
+        expected_exact_amount: expectedTrim,
+        expected_exact_amount_6dp: expectedStr,
+        expected_micro: String(expectedMicro),
+        address: wallet,
+        contract: AP_TRON_AUTO_USDT,
+        network: "TRC20",
+        status: "pending",
+        expires_at: expiresStr,
+        expires_in_seconds: 45 * 60,
+        warning: `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${expectedTrim} USDT (e.g., withdraw ${exampleWithFee} USDT if the fee is 1 USDT).`,
+        instructions: `Send exactly ${expectedTrim} USDT (TRC-20) to ${wallet} within 45 minutes. The deposit is credited automatically once confirmed on-chain.`
+      };
+    } catch (e) {
+      const msg = String(e && e.message || "");
+      if (/unique|duplicate/i.test(msg)) continue;
+      return { error: "Could not create the deposit intent right now. Please try again.", status: 500 };
+    }
+  }
+  return { error: "Could not allocate a unique amount tag. Please try again.", status: 503 };
+}
+async function apTronClaimTxid(env, userId, txHashRaw) {
+  await apEnsureTronAutoSchema(env);
+  const wallet = await apTronReceiveWallet(env);
+  const hash = String(txHashRaw || "").trim().toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{64}$/.test(hash)) return { error: "Enter a valid 64-character TRON transaction hash (TXID).", status: 400 };
+  let dep = await env.DB.prepare("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(hash).first().catch(() => null);
+  if (!dep) {
+    const info = await apTronFetchTxInfo(env, hash);
+    if (!info) return { error: "Transaction not found on TRONSCAN yet. Wait for confirmation and try again.", status: 404 };
+    const rows = apTronRowsFromTxInfo(info, hash);
+    let verified = null;
+    for (const row of rows) {
+      const v = apTronVerifyRow(row, wallet);
+      if (v.ok) { verified = v; break; }
+    }
+    if (!verified) return { error: "That transaction is not a confirmed USDT (TRC-20) transfer to the AssetPulse receiving wallet.", status: 422 };
+    const insRes = await apTronInsertUnmatched(env, verified);
+    dep = await env.DB.prepare("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(hash).first().catch(() => null);
+    if (!dep) return { error: "Could not record that transaction. Please try again.", status: 500 };
+  }
+  if (String(dep.status).toLowerCase() === "credited") {
+    if (Number(dep.user_id) === Number(userId)) {
+      return { ok: true, already_credited: true, status: "credited", tx_hash: hash, amount: apMicroToTrim(BigInt(dep.confirmed_micro || "0")), deposit: dep };
+    }
+    return { error: "This transaction has already been claimed.", status: 409 };
+  }
+  const nowStr = apUtcNowStr();
+  const micro = BigInt(String(dep.confirmed_micro || "0"));
+  if (micro <= 0n) return { error: "That deposit has no verified amount.", status: 422 };
+  const amountStr = apMicroToDecimal(micro);
+  const amountNum = Number(amountStr);
+  let out;
+  try {
+    out = await apTronWithTx(env, async (q) => {
+      const cur = await q("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1 FOR UPDATE", [hash]);
+      const row = cur[0];
+      if (!row) return { error: "Deposit not found.", status: 404 };
+      if (String(row.status).toLowerCase() === "credited") return { already: true, user_id: row.user_id };
+      const upd = await q(
+        "UPDATE crypto_deposits SET user_id = ?, status = 'credited', claimed_at = ?, reason = ? WHERE id = ? AND status = 'unmatched' RETURNING id",
+        [userId, nowStr, "Claimed by user with TXID — exact confirmed amount credited", row.id]
+      );
+      if (!upd.length) return { error: "This deposit was already claimed.", status: 409 };
+      await q(
+        `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+         VALUES (?, 'deposit', 'CRYPTO_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_DEPOSIT', ?, ?, 'txid-claim', ?)`,
+        [userId, amountNum, "USDT TRC20 deposit " + hash.slice(0, 12) + "… (claimed by TXID, exact on-chain amount)", row.id, hash, nowStr]
+      );
+      await q(
+        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)
+         ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount`,
+        [userId, amountNum]
+      );
+      await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, ?) WHERE id = ?", [nowStr, userId]);
+      return { credited: true, deposit_id: row.id };
+    });
+  } catch (e) {
+    return { error: String(e && e.message || e).slice(0, 200), status: 500 };
+  }
+  if (out && out.already) {
+    if (Number(out.user_id) === Number(userId)) {
+      return { ok: true, already_credited: true, status: "credited", tx_hash: hash, amount: apMicroToTrim(micro) };
+    }
+    return { error: "This transaction has already been claimed.", status: 409 };
+  }
+  if (out && out.error) return out;
+  if (out && out.credited) {
+    try {
+      await notify(env, userId, {
+        title: "Deposit credited",
+        body: apMicroToTrim(micro) + " USDT TRC20 was credited to your deposit balance (claimed by TXID).",
+        kind: "success",
+        action_url: "/dashboard",
+        action_lbl: "Open dashboard"
+      });
+    } catch (_) {}
+    return { ok: true, status: "credited", tx_hash: hash, amount: apMicroToTrim(micro), amount_6dp: amountStr, deposit_id: out.deposit_id, message: `${apMicroToTrim(micro)} USDT credited to your deposit balance.` };
+  }
+  return { error: "Could not claim that deposit. Please try again.", status: 500 };
+}
+async function apTronAutoRoutes(ctx) {
+  const { request, env, url, path, method, body, json, bad } = ctx;
+  if (path === "/api/tron/status" && method === "GET") {
+    await apEnsureTronAutoSchema(env).catch(() => {});
+    let state = null;
+    try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) { state = null; }
+    const wallet = await apTronReceiveWallet(env);
+    return json({
+      ok: true,
+      service: "tron-usdt-poller",
+      wallet,
+      contract: AP_TRON_AUTO_USDT,
+      tronscan_hosts: AP_TRON_AUTO_HOSTS,
+      tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
+      cron: AP_TRON_POLL_CRON,
+      cron_note: "Cloudflare cron minimum is 1 minute; * * * * * runs every minute. Admin trigger: POST /api/admin/tron-poll.",
+      lock_ms: AP_TRON_LOCK_MS,
+      state
+    });
+  }
+  if (path === "/api/deposits/create-intent" && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body();
+    const amount = b.amount !== undefined ? b.amount : (b.requested_amount !== undefined ? b.requested_amount : b.usdt);
+    const out = await apTronCreateIntent(env, user.id, amount);
+    if (out.error) return bad(out.error, out.status || 400);
+    return json(out);
+  }
+  if (path === "/api/deposits/intent-status" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureTronAutoSchema(env);
+    const id = Number(url.searchParams.get("id") || url.searchParams.get("intent_id") || 0);
+    if (!id) return bad("Intent id is required.", 400);
+    const intent = await env.DB.prepare("SELECT * FROM deposit_intents WHERE id = ? AND user_id = ? LIMIT 1").bind(id, user.id).first().catch(() => null);
+    if (!intent) return bad("Deposit intent not found.", 404);
+    const dep = await env.DB.prepare(
+      "SELECT id, tx_hash, from_address, to_address, confirmed_amount_usdt, confirmed_micro, status, confirmed_at, created_at FROM crypto_deposits WHERE deposit_intent_id = ? ORDER BY id DESC LIMIT 1"
+    ).bind(id).first().catch(() => null);
+    const nowMs = Date.now();
+    const expMs = Date.parse(String(intent.expires_at || "").replace(" ", "T") + "Z");
+    return json({
+      ok: true,
+      intent: {
+        id: intent.id,
+        user_id: intent.user_id,
+        requested_amount: intent.requested_amount,
+        expected_exact_amount: apMicroToTrim(BigInt(String(intent.expected_micro || apDecimalToMicro(intent.expected_exact_amount) || "0"))),
+        expected_micro: String(intent.expected_micro || ""),
+        status: intent.status,
+        expires_at: intent.expires_at,
+        expires_in_seconds: Number.isFinite(expMs) ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0,
+        tx_hash: intent.tx_hash || null,
+        completed_at: intent.completed_at || null,
+        credited_amount: intent.credited_amount || null,
+        address: await apTronReceiveWallet(env),
+        network: "TRC20"
+      },
+      deposit: dep || null,
+      credited: String(intent.status || "").toLowerCase() === "completed" || !!(dep && String(dep.status || "").toLowerCase() === "credited")
+    });
+  }
+  if (path === "/api/deposits/intents" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    await apEnsureTronAutoSchema(env);
+    const { results } = await env.DB.prepare(
+      "SELECT id, requested_amount, expected_exact_amount, expected_micro, status, expires_at, created_at, completed_at, tx_hash, credited_amount FROM deposit_intents WHERE user_id = ? ORDER BY id DESC LIMIT 20"
+    ).bind(user.id).all().catch(() => ({ results: [] }));
+    return json({ ok: true, intents: (results || []).map((x) => ({ ...x, expected_exact_amount: apMicroToTrim(BigInt(String(x.expected_micro || apDecimalToMicro(x.expected_exact_amount) || "0"))) })) });
+  }
+  if (path === "/api/deposits/claim-txid" && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body();
+    const out = await apTronClaimTxid(env, user.id, b.tx_hash || b.txid || b.txHash || b.hash);
+    if (out.error) return bad(out.error, out.status || 400);
+    return json(out);
+  }
+  if ((path === "/api/deposits/poll-tron" || path === "/api/admin/tron-poll") && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const out = await apTronPoll(env, { trigger: "admin", force: true });
+    return json(out);
+  }
+  if (path === "/api/admin/tron-poller" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureTronAutoSchema(env);
+    let state = null;
+    try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) {}
+    const rl = Number(await apTronStateGet(env, "rate_limit_until")) || 0;
+    const lockRaw = await apTronStateGet(env, "lock");
+    return json({
+      ok: true,
+      wallet: await apTronReceiveWallet(env),
+      contract: AP_TRON_AUTO_USDT,
+      cron: AP_TRON_POLL_CRON,
+      tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
+      rate_limit_until: rl > Date.now() ? new Date(rl).toISOString() : null,
+      lock_active: Number(lockRaw || 0) > Date.now() - AP_TRON_LOCK_MS,
+      state
+    });
+  }
+  if (path === "/api/admin/tron-status" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    let state = null;
+    try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) {}
+    return json({ ok: true, wallet: await apTronReceiveWallet(env), contract: AP_TRON_AUTO_USDT, cron: AP_TRON_POLL_CRON, state });
+  }
+  if (path === "/api/admin/crypto-deposits" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureTronAutoSchema(env);
+    const { results } = await env.DB.prepare(
+      `SELECT d.*, u.full_name AS user_name, u.username, u.email AS user_email, i.expected_exact_amount AS intent_expected_amount, i.status AS intent_status
+         FROM crypto_deposits d
+         LEFT JOIN users u ON u.id = d.user_id
+         LEFT JOIN deposit_intents i ON i.id = d.deposit_intent_id
+        ORDER BY d.id DESC LIMIT 200`
+    ).all().catch(() => ({ results: [] }));
+    const rows = (results || []).map((r) => ({
+      ...r,
+      amount_display: apMicroToTrim(BigInt(String(r.confirmed_micro || apDecimalToMicro(r.confirmed_amount_usdt) || "0"))),
+      tronscan_url: "https://tronscan.org/#/transaction/" + String(r.tx_hash || "")
+    }));
+    const credited = rows.filter((r) => String(r.status).toLowerCase() === "credited");
+    const unmatched = rows.filter((r) => String(r.status).toLowerCase() === "unmatched");
+    const sumMicro = credited.reduce((s, r) => s + BigInt(String(r.confirmed_micro || "0")), 0n);
+    return json({
+      ok: true,
+      deposits: rows,
+      summary: {
+        total: rows.length,
+        credited: credited.length,
+        unmatched: unmatched.length,
+        total_credited_usdt: apMicroToTrim(sumMicro)
+      }
+    });
+  }
+  return null;
+}
+
 async function api(request, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -31343,6 +32066,10 @@ async function api(request, env, url, ctx) {
   {
     const fxRes = await apFxRoute({ request, env, url, path, method, body, json: json3, bad });
     if (fxRes) return fxRes;
+  }
+  {
+    const tronAuto = await apTronAutoRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
+    if (tronAuto) return tronAuto;
   }
   {
     const provRes = await apProviderRoutes({ request, env, url, path, method, body, json: json3, bad });
@@ -38593,10 +39320,14 @@ var worker = {
       if (cron === "* * * * *") {
         try {
           await env.DB.prepare("SELECT 1 AS ok").first();
-          return;
-        } catch (_) {
-          return;
+        } catch (_) {}
+        try {
+          const tron = await apTronPoll(env, { trigger: "cron" });
+          await beat(env, "tron_poller", { ok: !!tron.ok, detail: { skipped: tron.skipped || null, fetched: tron.transfers_fetched || 0, credited: tron.credited || 0, unmatched: tron.unmatched || 0, error: tron.error || null } });
+        } catch (e) {
+          await beat(env, "tron_poller", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
+        return;
       }
       const hourly = cron === "0 * * * *" || cron === "";
       const priceTick = cron === "*/5 * * * *" || cron === "";

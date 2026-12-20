@@ -14,7 +14,7 @@ workers_dev = true
 keep_vars = true
 
 [triggers]
-crons = ["0 * * * *", "*/10 * * * *", "*/30 * * * *", "*/5 * * * *"]
+crons = ["* * * * *", "*/5 * * * *", "*/10 * * * *", "*/30 * * * *", "0 * * * *"]
 
 [[d1_databases]]
 binding = "DB"
@@ -29,3 +29,6 @@ database_id = "5ab4a5bd-077f-4e56-b99e-1c6e1a9ae4c7"
 [[kv_namespaces]]
 binding = "CACHE"
 id = "b9400488a06e4003bc896489382c6d2c"
+
+# TRONSCAN_API_KEY is a Cloudflare Worker secret (never committed).
+# The automated TRC-20 USDT poller uses it as the TRON-PRO-API-KEY header.
