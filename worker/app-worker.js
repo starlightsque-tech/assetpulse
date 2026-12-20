@@ -32006,7 +32006,7 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw) {
     dep = await env.DB.prepare("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(hash).first().catch(() => null);
     if (!dep) return { error: "Could not record that transaction. Please try again.", status: 500 };
   }
-  const existingStatus = String(dep.status || "").toLowerCase();
+  const existingStatus = String(dep.status || "").trim().toLowerCase();
   if (existingStatus === "credited") {
     if (Number(dep.user_id) === Number(userId)) {
       const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(userId).first().catch(() => null);
@@ -32028,7 +32028,7 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw) {
       const cur = await q("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1 FOR UPDATE", [hash]);
       const row = cur[0];
       if (!row) return { error: "Deposit not found.", status: 404 };
-      if (String(row.status).toLowerCase() === "credited") return { already: true, user_id: row.user_id, deposit_intent_id: row.deposit_intent_id };
+      if (String(row.status || "").trim().toLowerCase() === "credited") return { already: true, user_id: row.user_id, deposit_intent_id: row.deposit_intent_id };
       let intent = null;
       if (wantedIntentId) {
         const ir = await q("SELECT * FROM deposit_intents WHERE id = ? AND user_id = ? LIMIT 1", [wantedIntentId, userId]);
@@ -32045,10 +32045,14 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw) {
         ? `Submitted TXID — matched intent #${intent.id}, exact on-chain amount credited`
         : "Submitted TXID — exact on-chain amount credited (no matching active intent)";
       const upd = await q(
-        "UPDATE crypto_deposits SET user_id = ?, deposit_intent_id = COALESCE(deposit_intent_id, ?), status = 'credited', claimed_at = ?, reason = ? WHERE id = ? AND status = 'unmatched' RETURNING id",
+        "UPDATE crypto_deposits SET user_id = ?, deposit_intent_id = COALESCE(deposit_intent_id, ?), status = 'credited', claimed_at = ?, reason = ? WHERE id = ? AND LOWER(TRIM(COALESCE(status,''))) = 'unmatched' RETURNING id",
         [userId, intent ? intent.id : null, nowStr, reason, row.id]
       );
-      if (!upd.length) return { error: "This deposit was already claimed.", status: 409 };
+      if (!upd.length) {
+        const fresh = await q("SELECT * FROM crypto_deposits WHERE id = ? LIMIT 1", [row.id]);
+        if (fresh[0] && String(fresh[0].status || "").trim().toLowerCase() === "credited") return { already: true, user_id: fresh[0].user_id, deposit_intent_id: fresh[0].deposit_intent_id };
+        return { error: "This deposit could not be updated (unexpected status).", status: 409 };
+      }
       if (intent) {
         await q(
           "UPDATE deposit_intents SET status = 'completed', completed_at = ?, tx_hash = ?, credited_amount = ? WHERE id = ?",
