@@ -588,17 +588,19 @@ export async function renderDepositView() {
       <div class="ap-pay-card">
         <div class="ap-pay-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6 15h4"/></svg></div>
         <div class="ap-pay-kicker">SECURE PAYMENT REQUEST</div>
+        ${isTrcUsdt() ? `<div data-intent-top></div>` : `
         <div class="ap-pay-amount">${esc(L(lang, 'Amount', 'Valor'))}: ${esc(fmtLocal(local, state.currency))}</div>
         <div class="ap-pay-usd">≈ ${esc(fmtUSD(usd))} USD · ${esc(state.currency)}</div>
-        <div class="ap-pay-meta">Crypto: ${esc(state.coin)}<br/>Network: ${esc(netLabel)}</div>
+        <div class="ap-pay-meta">Crypto: ${esc(state.coin)}<br/>Network: ${esc(netLabel)}</div>`}
         <div class="ap-pay-order">Order <b>#${esc(state.orderId)}</b> · ${esc(L(lang, 'Awaiting payment', 'Aguardando pagamento'))}</div>
+        ${isTrcUsdt() ? '' : `
         <div class="ap-pay-wallet" data-pay-wallet>
           <div class="ap-pay-wallet-label">${esc(L(lang, 'Admin receiving address', 'Endereço admin de recebimento'))} · ${esc(netLabel)}</div>
           <div class="ap-pay-wallet-row">
             <code data-pay-addr>${esc(netAddr)}</code>
             <button type="button" data-pay-copy>${esc(L(lang, 'Copy', 'Copiar'))}</button>
           </div>
-        </div>
+        </div>`}
         <div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
         <div data-prov-host></div>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>
@@ -662,17 +664,26 @@ export async function renderDepositView() {
       } catch (_) {}
     };
     const paintIntentBox = () => {
-      if (!trxHost) return;
-      let box = trxHost.querySelector('[data-intent-box]');
-      if (!box) { trxHost.innerHTML = '<div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>'; box = trxHost.querySelector('[data-intent-box]'); }
+      if (!isTrcUsdt()) return;
+      const topHost = host.querySelector('[data-intent-top]');
+      const txidHost = trxHost && trxHost.querySelector('[data-txid-host]');
+      if (!topHost) return;
+      let box = topHost.querySelector('[data-intent-box]');
+      if (!box) { topHost.innerHTML = '<div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>'; box = topHost.querySelector('[data-intent-box]'); }
+      const clearTxBox = () => { if (txidHost && txidHost.dataset.sig !== '') { txidHost.innerHTML = ''; txidHost.dataset.sig = ''; } };
       const it = state.intent;
-      if (state.intentLoading) { box.innerHTML = `<div class="ap-intent-kicker">Exact arrival amount</div><div class="ap-intent-status">Generating your unique exact amount…</div>`; return; }
-      if (state.intentError && !it) {
-        box.innerHTML = `<div class="ap-intent-kicker">Exact arrival amount</div><div class="ap-intent-status err">${esc(state.intentError)}</div><button type="button" class="ap-ib-btn" data-intent-retry style="margin-top:8px">Retry</button>`;
-        const rt = box.querySelector('[data-intent-retry]'); if (rt) rt.onclick = () => ensureIntent(true);
+      if (state.intentLoading) {
+        box.innerHTML = `<div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div><div class="ap-intent-status" data-intent-loading>${esc(L(lang, 'Generating your unique exact amount…', 'Gerando seu valor exato exclusivo…'))}</div>`;
+        clearTxBox();
         return;
       }
-      if (!it) return;
+      if (state.intentError && !it) {
+        box.innerHTML = `<div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div><div class="ap-intent-status err">${esc(state.intentError)}</div><button type="button" class="ap-ib-btn" data-intent-retry style="margin-top:8px">${esc(L(lang, 'Retry', 'Tentar novamente'))}</button>`;
+        const rt = box.querySelector('[data-intent-retry]'); if (rt) rt.onclick = () => ensureIntent(true);
+        clearTxBox();
+        return;
+      }
+      if (!it) { box.innerHTML = ''; clearTxBox(); return; }
       const remaining = it.expires_in_seconds !== undefined ? it.expires_in_seconds : Math.max(0, Math.round((Date.parse(String(it.expires_at || '').replace(' ', 'T') + 'Z') - Date.now()) / 1000));
       const mm = Math.floor(remaining / 60), ss = remaining % 60;
       const credited = it.status === 'completed' || it.credited;
@@ -684,47 +695,53 @@ export async function renderDepositView() {
       else if (expired) statusMsg = L(lang, 'This intent expired. Paste your TXID below to verify, or generate a new exact amount.', 'Esta intenção expirou. Cole seu TXID abaixo para verificar ou gere um novo valor exato.');
       else statusMsg = L(lang, `Waiting for your transfer… expires in ${mm}:${String(ss).padStart(2, '0')}`, `Aguardando sua transferência… expira em ${mm}:${String(ss).padStart(2, '0')}`);
       const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">USDT balance: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
-      const txStatus = state.txMsg ? `<div class="ap-txid-status ${state.txKind || 'pending'}" data-tx-status>${esc(state.txMsg)}</div>` : `<div class="ap-txid-status" data-tx-status></div>`;
       box.innerHTML = `
         <div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div>
         <div class="ap-intent-amount" data-intent-amount>${esc(it.expected_exact_amount)}<small>USDT</small></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
-          <button type="button" class="ap-ib-btn" data-intent-copy-amount style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy exact amount', 'Copiar valor exato'))}</button>
+          <button type="button" class="ap-ib-btn" data-intent-copy-amount style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy exact value', 'Copiar valor exato'))}</button>
           <button type="button" class="ap-ib-btn" data-intent-copy-addr style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy address', 'Copiar endereço'))}</button>
         </div>
-        <div class="ap-intent-kicker" style="margin-top:14px">${esc(L(lang, 'Receiving address (TRC20)', 'Endereço de recebimento (TRC20)'))}</div>
+        <div class="ap-intent-kicker" style="margin-top:14px">${esc(L(lang, 'Delivery address (TRC20)', 'Endereço de entrega (TRC20)'))}</div>
         <div class="ap-intent-addr" data-intent-addr>${esc(it.address || walletTrc20)}</div>
         <div class="ap-intent-warn">${esc(warning)}</div>
         <div class="ap-intent-status${statusCls}" data-intent-status>${esc(statusMsg)}</div>
-        ${credited ? `<div style="margin-top:10px"><a class="btn btn-dark btn-sm" href="/dashboard">${esc(L(lang, 'Open dashboard', 'Abrir painel'))}</a></div>${balLine}` : `
+        ${credited ? `<div style="margin-top:10px"><a class="btn btn-dark btn-sm" href="/dashboard">${esc(L(lang, 'Open dashboard', 'Abrir painel'))}</a></div>${balLine}` : ''}`;
+      const cpA = box.querySelector('[data-intent-copy-amount]');
+      if (cpA) cpA.onclick = async () => { const ok = await copyToClipboard(String(it.expected_exact_amount)); toast(ok ? L(lang, 'Exact amount copied.', 'Valor exato copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpA.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
+      const cpB = box.querySelector('[data-intent-copy-addr]');
+      if (cpB) cpB.onclick = async () => { const ok = await copyToClipboard(String(it.address || walletTrc20)); toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpB.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
+      if (!txidHost) return;
+      if (credited) { clearTxBox(); return; }
+      const txSig = `${it.id || ''}|${expired ? 1 : 0}`;
+      if (txidHost.dataset.sig !== txSig) {
+        txidHost.dataset.sig = txSig;
+        txidHost.innerHTML = `
         <div class="ap-txid-box">
           <label for="ap-txid-input">${esc(L(lang, 'Paste TXID / Transaction Hash', 'Cole o TXID / Hash da transação'))}</label>
           <input id="ap-txid-input" data-txid-input type="text" autocomplete="off" spellcheck="false" placeholder="${esc(L(lang, 'Paste the 64-character TRON TXID here', 'Cole aqui o TXID TRON de 64 caracteres'))}" value="${esc(state.txidInput || '')}" />
           <button type="button" class="ap-txid-btn" data-txid-submit ${state.txBusy ? 'disabled' : ''}>${esc(state.txBusy ? L(lang, 'Verifying on Tronscan…', 'Verificando no Tronscan…') : L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'))}</button>
           <div class="ap-txid-warn">⚠ ${esc(L(lang, 'Delayed TXID: if your exchange shows Pending / Processing, wait 1–5 minutes until it shows Completed, then copy the actual blockchain TXID (Transaction Hash) — not the exchange’s internal withdrawal ID.', 'TXID com atraso: se a exchange mostrar Pendente / Processando, aguarde 1–5 minutos até aparecer Concluído e copie o TXID real da blockchain (Transaction Hash) — não o ID interno de saque da exchange.'))}</div>
-          ${txStatus}
-          ${expired && !credited ? `<div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>` : ''}
-        </div>`}`;
-      const cpA = box.querySelector('[data-intent-copy-amount]');
-      if (cpA) cpA.onclick = async () => { const ok = await copyToClipboard(String(it.expected_exact_amount)); toast(ok ? L(lang, 'Exact amount copied.', 'Valor exato copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpA.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
-      const cpB = box.querySelector('[data-intent-copy-addr]');
-      if (cpB) cpB.onclick = async () => { const ok = await copyToClipboard(String(it.address || walletTrc20)); toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpB.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
-      const nw = box.querySelector('[data-intent-new]');
-      if (nw) nw.onclick = () => ensureIntent(true);
-      const inp = box.querySelector('[data-txid-input]');
-      if (inp) {
-        inp.oninput = () => { state.txidInput = inp.value; saveState(); };
-        inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitTxid(); } };
+          <div class="ap-txid-status${state.txMsg ? ' ' + (state.txKind || 'pending') : ''}" data-tx-status>${esc(state.txMsg || '')}</div>
+          ${expired ? `<div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>` : ''}
+        </div>`;
+        const nw = txidHost.querySelector('[data-intent-new]');
+        if (nw) nw.onclick = () => ensureIntent(true);
+        const inp = txidHost.querySelector('[data-txid-input]');
+        if (inp) {
+          inp.oninput = () => { state.txidInput = inp.value; saveState(); };
+          inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitTxid(); } };
+        }
+        const sub = txidHost.querySelector('[data-txid-submit]');
+        if (sub) sub.onclick = () => submitTxid();
       }
-      const sub = box.querySelector('[data-txid-submit]');
-      if (sub) sub.onclick = () => submitTxid();
     };
     const paintTxStatus = () => {
-      const box = trxHost && trxHost.querySelector('[data-intent-box]');
-      if (!box) { paintIntentBox(); return; }
-      const st = box.querySelector('[data-tx-status]');
-      if (st) { st.className = 'ap-txid-status ' + (state.txKind || 'pending'); st.textContent = state.txMsg || ''; }
-      const sub = box.querySelector('[data-txid-submit]');
+      const txidHost = trxHost && trxHost.querySelector('[data-txid-host]');
+      if (!txidHost) return;
+      const st = txidHost.querySelector('[data-tx-status]');
+      if (st) { st.className = 'ap-txid-status' + (state.txMsg ? ' ' + (state.txKind || 'pending') : ''); st.textContent = state.txMsg || ''; }
+      const sub = txidHost.querySelector('[data-txid-submit]');
       if (sub) { sub.disabled = !!state.txBusy; sub.textContent = state.txBusy ? L(lang, 'Verifying on Tronscan…', 'Verificando no Tronscan…') : L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'); }
     };
     const submitTxid = async (silent) => {
@@ -858,8 +875,8 @@ export async function renderDepositView() {
     if (isTrcUsdt()) {
       trxHost.innerHTML = `<div class="ap-direct-box" style="border-color:#c9b8f7;background:#fff;margin-top:12px">
         <div style="font-size:12px;font-weight:800;color:#5b21b6">${esc(L(lang, 'USDT TRC20 — automatic verification', 'USDT TRC20 — verificação automática'))}</div>
-        <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, 'Send the exact amount below to the admin address, then paste the TXID to verify on Tronscan and get credited automatically. No payment slip needed.', 'Envie o valor exato abaixo para o endereço admin e cole o TXID para verificar no Tronscan e receber o crédito automaticamente. Não precisa de comprovante.'))}</div>
-        <div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>
+        <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, 'Send the exact amount above to the admin address, then paste the TXID to verify on Tronscan and get credited automatically. No payment slip needed.', 'Envie o valor exato acima para o endereço admin e cole o TXID para verificar no Tronscan e receber o crédito automaticamente. Não precisa de comprovante.'))}</div>
+        <div data-txid-host></div>
         <div class="ap-intent-warn" style="margin-top:10px">${esc(L(lang, 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.', 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.'))}</div>
       </div>`;
       paintIntentBox();
