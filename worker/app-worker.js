@@ -34564,15 +34564,9 @@ Status: pending admin review`
        VALUES (?, ?, '!', '!', 'Visitor', 'guest', 0, 'verified', 1, 'active')`
     ).bind(email, uname).run();
     const user2 = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(res.meta.last_row_id).first();
-    const caseId = await newCaseId(env);
-    const tr = await env.DB.prepare(
-      `INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, 'Visitor support session', 'open')`
-    ).bind(user2.id, caseId).run();
-    const thread = { id: tr.meta.last_row_id, case_id: caseId, case_name: "Visitor support session", status: "open" };
-    await ensureWelcomeMessage(env, user2, thread);
     const session = await createSession(env, user2.id);
     return json3(
-      { ok: true, guest: true, user: { id: user2.id, role: "guest", fullName: "Visitor" }, thread },
+      { ok: true, guest: true, user: { id: user2.id, role: "guest", fullName: "Visitor" }, thread: null },
       200,
       { "set-cookie": sessionCookie(session) }
     );
@@ -34581,21 +34575,10 @@ Status: pending admin review`
     await ensureChatSupport(env);
     const { user: user2, error } = await requireUser(request, env);
     if (error) return error;
-    let thread = await env.DB.prepare(
+    const thread = await env.DB.prepare(
       `SELECT * FROM chat_threads WHERE user_id = ? AND status = 'open' ORDER BY id DESC LIMIT 1`
     ).bind(user2.id).first();
-    let openedNow = false;
-    if (!thread) {
-      const caseId = await newCaseId(env);
-      const res = await env.DB.prepare(
-        `INSERT INTO chat_threads (user_id, case_id, case_name, status) VALUES (?, ?, 'Support session', 'open')`
-      ).bind(user2.id, caseId).run();
-      thread = { id: res.meta.last_row_id, case_id: caseId, case_name: "Support session", status: "open" };
-      openedNow = true;
-    }
-    await ensureWelcomeMessage(env, user2, thread);
-    if (openedNow) await apTgAdminForwardUserMessage(env, { thread, user: user2, body: "Opened a support chat session", hasAttachment: false }).catch(() => {});
-    return json3({ ok: true, thread });
+    return json3({ ok: true, thread: thread || null });
   }
   if (path === "/api/chat/end" && method === "POST") {
     const { user: user2, error } = await requireUser(request, env);
@@ -37513,7 +37496,8 @@ ${eesc(etext)}` });
     if (path === "/api/admin/chat" && method === "GET") {
       await touchSupportPresence(env, auth.user.id);
       const st5 = String(url.searchParams.get("status") || "open").toLowerCase();
-      const filt = st5 === "all" ? "" : "WHERE t.status = ?";
+      const hasUser = "EXISTS (SELECT 1 FROM chat_messages um WHERE um.thread_id = t.id AND um.role = 'user')";
+      const filt = st5 === "all" ? `WHERE ${hasUser}` : `WHERE t.status = ? AND ${hasUser}`;
       const { results } = await env.DB.prepare(
         `SELECT t.id, t.case_id, t.case_name, t.status, t.created_at, t.updated_at, t.resolved_at, t.resolved_by,
                 u.username, u.full_name, u.email,
@@ -37526,7 +37510,8 @@ ${eesc(etext)}` });
           ORDER BY t.updated_at DESC LIMIT 100`
       ).bind(...st5 === "all" ? [] : [st5]).all();
       const counts = await env.DB.prepare(
-        `SELECT COUNT(*) FILTER (WHERE status = 'open') AS open, COUNT(*) FILTER (WHERE status != 'open') AS archived FROM chat_threads`
+        `SELECT COUNT(*) FILTER (WHERE t.status = 'open') AS open, COUNT(*) FILTER (WHERE t.status != 'open') AS archived
+           FROM chat_threads t WHERE ${hasUser}`
       ).first().catch(() => null);
       return json3({ ok: true, threads: results || [], counts: { open: Number(counts && counts.open) || 0, archived: Number(counts && counts.archived) || 0 } });
     }
@@ -37684,6 +37669,7 @@ ${eesc(etext)}` });
                 (SELECT body FROM chat_messages m WHERE m.thread_id = t.id ORDER BY id DESC LIMIT 1) AS last_message
            FROM chat_threads t JOIN users u ON u.id = t.user_id
           WHERE t.status = 'open'
+            AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = t.id AND m.role = 'user')
             AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = t.id AND m.role IN ('support','user','auto','guide','offer','livechat'))
             AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = t.id AND m.role = 'admin')
           ORDER BY t.updated_at DESC LIMIT 50`
