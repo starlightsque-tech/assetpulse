@@ -95,6 +95,17 @@ jobs:
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-20-tron-auto-deposits.sql
 
+      - name: Apply TRON auto-deposits migration (guarded)
+        if: env.CF_TOKEN != ''
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-20-tron-auto-deposits.sql
+
       - name: Seed Emran 500 Q&A knowledge (idempotent)
         if: env.CF_TOKEN != ''
         continue-on-error: true
@@ -289,7 +300,7 @@ jobs:
                   crons.append(want)
           # Cloudflare allows 5 cron triggers on the account plan
           crons = crons[:5]
-          out = call("PUT", url, {"schedules": [{"cron": c} for c in crons]})
+          out = call("PUT", url, [{"cron": c} for c in crons])
           print("worker schedules:", crons, "updated:", bool(out.get("success")), out.get("errors") or "")
           PY
 
