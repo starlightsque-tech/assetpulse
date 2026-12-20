@@ -651,6 +651,7 @@ export async function renderDepositView() {
         <div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
         <div data-prov-host></div>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>
+        <div data-offramp-note style="display:none;margin-top:10px;border:1px solid #c9b8f7;background:#faf8ff;border-radius:12px;padding:11px 12px;font-size:11.5px;line-height:1.55;color:#3b2a66"></div>
         <div class="ap-pay-warn">⚠ <b>${esc(L(lang, 'warning', 'aviso'))}</b><br/>${esc(L(lang, `Send only ${netFull} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netFull} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
         <div data-direct-host></div>
         <div data-trx-host></div>
@@ -1224,6 +1225,43 @@ export async function renderDepositView() {
         });
       } catch (_) {}
       const prov = target && /^https?:\/\//i.test(target) ? { ...p, launch_url: target, website: target } : p;
+      const isOfframp = String(p.type || p.provider_type || '').toLowerCase() === 'offramp';
+      const noteEl = host.querySelector('[data-offramp-note]');
+      if (isOfframp) {
+        /* Off-ramp / exchange providers (Bitget, Binance, Bybit, or any provider
+           the admin marked off-ramp) open directly in an external browser tab
+           so the user can complete the payment on the provider's website and
+           then come back to this same AssetPulse page to upload the slip/TXID. */
+        const externalUrl = String(target || p.launch_url || p.website || '').trim();
+        if (!externalUrl || !/^https?:\/\//i.test(externalUrl)) {
+          toast(L(lang, 'This provider has no website configured yet.', 'Este provedor ainda não tem site configurado.'), 'err');
+          return;
+        }
+        let opened = null;
+        try { opened = window.open(externalUrl, '_blank', 'noopener,noreferrer'); } catch (_) { opened = null; }
+        if (!opened) {
+          try {
+            const a = document.createElement('a');
+            a.href = externalUrl; a.target = '_blank'; a.rel = 'noopener noreferrer';
+            document.body.appendChild(a); a.click(); a.remove();
+          } catch (_) {}
+        }
+        if (noteEl) {
+          const pname = p.name || 'the provider';
+          noteEl.style.display = 'block';
+          noteEl.innerHTML = `<b>${esc(pname)}</b> ${esc(L(lang, 'opened in a new browser tab. Complete your payment there, then return here to upload your payment slip or TXID for verification.', `${pname} foi aberto em uma nova aba do navegador. Conclua o pagamento lá e volte aqui para enviar seu comprovante ou TXID para verificação.`))}<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-offramp-return style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Return & upload payment slip / TXID', 'Voltar e enviar comprovante / TXID'))}</button></div>`;
+          const retBtn = noteEl.querySelector('[data-offramp-return]');
+          if (retBtn) retBtn.onclick = () => {
+            if (isTrcUsdt()) { try { trxHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {} focusTxInput(); }
+            else {
+              const card = host.querySelector('[data-slip-card]');
+              if (card) { card.style.display = ''; try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {} }
+            }
+          };
+        }
+        saveState();
+        return;
+      }
       openInternalBrowserTab({
         provider: prov,
         walletAddress: netAddr,
