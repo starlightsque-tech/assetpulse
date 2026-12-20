@@ -3,7 +3,7 @@
    sandboxed iframe; native Android in-app WebView via the AssetPulseAndroid
    bridge). Never uses window.open / target=_blank. Closing the overlay returns
    to the same AssetPulse page with all state preserved. */
-import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=28';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=29';
 
 const DEFAULT_TRC20 = 'TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8';
 const DEFAULT_ARB = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';

@@ -7,9 +7,9 @@ import { api, toast, esc, fmtUSD } from './app.js?v=75';
 import {
   PROVIDER_DEFAULTS, normalizeProviders, createProviderDropdown, providerLogoHtml,
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
-} from './deposit-ui.js?v=28';
+} from './deposit-ui.js?v=29';
 import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=4';
-import { openInternalBrowserTab } from './internal-browser.js?v=10';
+import { openInternalBrowserTab } from './internal-browser.js?v=11';
 import { resolveLang } from './lang.js?v=1';
 
 const FALLBACK = {
@@ -339,7 +339,7 @@ export async function renderDepositView() {
     coin: 'USDT',
     network: 'trc20',
     amountUsd: '',
-    provider: 'direct',
+    provider: allProviders.some((p) => p.id === 'bitget') ? 'bitget' : (allProviders[0] ? allProviders[0].id : 'direct'),
     orderId: (() => {
       try {
         const k = 'ap_fund_order_v2';
@@ -373,6 +373,7 @@ export async function renderDepositView() {
     txBusy: false,
     balanceUsdt: null
   };
+  const STATE_KEY = 'ap_deposit_state_v3';
   try {
     const rawSaved = sessionStorage.getItem(STATE_KEY);
     if (rawSaved) {
@@ -400,7 +401,6 @@ export async function renderDepositView() {
   };
   const isTronDirect = () => state.provider === 'direct' && state.coin === 'USDT' && state.network === 'trc20';
   const isTrcUsdt = () => state.coin === 'USDT' && state.network === 'trc20';
-  const STATE_KEY = 'ap_deposit_state_v3';
   const saveState = () => {
     try {
       sessionStorage.setItem(STATE_KEY, JSON.stringify({
@@ -554,7 +554,6 @@ export async function renderDepositView() {
     const opts = [{
       value: 'direct',
       label: L(lang, 'Direct crypto deposit', 'Depósito direto em cripto'),
-      sub: L(lang, 'Send to the AssetPulse admin address', 'Enviar para o endereço admin da AssetPulse'),
       logoHtml: `<span class="ap-sel-ico" style="background:#ede9fe;color:#5b21b6">AP</span>`,
       search: 'direct crypto deposit admin address'
     }];
@@ -562,8 +561,6 @@ export async function renderDepositView() {
       opts.push({
         value: p.id,
         label: p.name,
-        sub: `${p.best_for || ''}${p.fee ? ' · ' + p.fee : ''}${p.time ? ' · ' + p.time : ''}`,
-        right: p.rating ? `★ ${Number(p.rating).toFixed(1)}` : '',
         logoHtml: providerLogoHtml(p, 30),
         search: `${p.name} ${p.best_for || ''} ${p.methods || ''} ${p.countries || ''}`
       });
@@ -647,6 +644,7 @@ export async function renderDepositView() {
         state.provider = v;
         state.directRevealed = v === 'direct';
         paintDirect();
+        saveState();
       }
     });
     state._providerSelect = sel;
