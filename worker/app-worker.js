@@ -31330,6 +31330,8 @@ var AP_TRON_AUTO_USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
 var AP_TRON_AUTO_HOSTS = ["https://apilist.tronscanapi.com", "https://apilist.tronscan.org", "https://tronscanapi.com"];
 var AP_TRON_POLL_CRON = "* * * * *";
 var AP_TRON_LOCK_MS = 50000;
+var AP_TRON_INTENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+var AP_TRON_VERIFY_WINDOW_MS = 30 * 60 * 1000;
 var AP_TRON_BACKOFF_MS = 5 * 60 * 1000;
 var apTronSchemaReady = false;
 
@@ -31919,7 +31921,9 @@ async function apTronCreateIntent(env, userId, amountRaw) {
   let baseMicro = (reqMicro / 100n) * 100n;
   if (baseMicro <= 0n) baseMicro = 1000000n;
   const nowStr = apUtcNowStr();
-  const expiresStr = apUtcNowStr(new Date(Date.now() + 45 * 60 * 1000));
+  /* Intents do not count down while the user is buying/sending crypto. The
+     30-minute verification window starts only after a TXID is submitted. */
+  const expiresStr = apUtcNowStr(new Date(Date.now() + AP_TRON_INTENT_TTL_MS));
   /* expire any previous pending intent from the same user for the same base amount */
   try {
     await env.DB.prepare(
@@ -31959,9 +31963,10 @@ async function apTronCreateIntent(env, userId, amountRaw) {
         network: "TRC20",
         status: "pending",
         expires_at: expiresStr,
-        expires_in_seconds: 45 * 60,
+        expires_in_seconds: Math.round(AP_TRON_INTENT_TTL_MS / 1000),
+        verify_window_seconds: Math.round(AP_TRON_VERIFY_WINDOW_MS / 1000),
         warning: `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${expectedTrim} USDT (e.g., withdraw ${exampleWithFee} USDT if the fee is 1 USDT).`,
-        instructions: `Send exactly ${expectedTrim} USDT (TRC-20) to ${wallet} within 45 minutes. The deposit is credited automatically once confirmed on-chain.`
+        instructions: `Send exactly ${expectedTrim} USDT (TRC-20) to ${wallet}. The deposit is credited automatically once confirmed on-chain. Paste your TXID after sending to start verification.`
       };
     } catch (e) {
       const msg = String(e && e.message || "");
@@ -31971,20 +31976,69 @@ async function apTronCreateIntent(env, userId, amountRaw) {
   }
   return { error: "Could not allocate a unique amount tag. Please try again.", status: 503 };
 }
-async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw) {
+async function apTronVerifyWindow(env, userId, intentIdRaw, restart) {
+  const nowMs = Date.now();
+  const nowStr = apUtcNowStr();
+  const wantedId = Number(intentIdRaw) || 0;
+  let intent = null;
+  try {
+    if (wantedId) {
+      intent = await env.DB.prepare("SELECT id, status, expires_at FROM deposit_intents WHERE id = ? AND user_id = ? LIMIT 1").bind(wantedId, userId).first();
+    } else {
+      intent = await env.DB.prepare(
+        "SELECT id, status, expires_at FROM deposit_intents WHERE user_id = ? AND status IN ('pending','expired') ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, id DESC LIMIT 1"
+      ).bind(userId).first();
+    }
+  } catch (_) { intent = null; }
+  if (!intent) return null;
+  const status = String(intent.status || "").trim().toLowerCase();
+  if (status === "completed") return null;
+  let expMs = Date.parse(String(intent.expires_at || "").replace(" ", "T") + "Z");
+  if (!Number.isFinite(expMs)) expMs = 0;
+  if (restart) {
+    /* User submitted/retried a TXID: (re)start the 30-minute verification window. */
+    const newExp = apUtcNowStr(new Date(nowMs + AP_TRON_VERIFY_WINDOW_MS));
+    await env.DB.prepare(
+      "UPDATE deposit_intents SET status = 'pending', expires_at = ? WHERE id = ? AND user_id = ? AND status IN ('pending','expired')"
+    ).bind(newExp, intent.id, userId).run().catch(() => {});
+    return { intent_id: intent.id, expires_at: newExp, expires_in_seconds: Math.round(AP_TRON_VERIFY_WINDOW_MS / 1000) };
+  }
+  /* Polling must not extend an already-running verification window. If the
+     window has not started yet (far-future pre-submit expiry), start it once. */
+  if (status === "pending" && expMs > nowMs + AP_TRON_VERIFY_WINDOW_MS + 60000) {
+    const newExp = apUtcNowStr(new Date(nowMs + AP_TRON_VERIFY_WINDOW_MS));
+    await env.DB.prepare(
+      "UPDATE deposit_intents SET expires_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'"
+    ).bind(newExp, intent.id, userId).run().catch(() => {});
+    return { intent_id: intent.id, expires_at: newExp, expires_in_seconds: Math.round(AP_TRON_VERIFY_WINDOW_MS / 1000) };
+  }
+  return {
+    intent_id: intent.id,
+    expires_at: intent.expires_at,
+    expires_in_seconds: expMs > 0 ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0
+  };
+}
+async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) {
   await apEnsureTronAutoSchema(env);
   const wallet = await apTronReceiveWallet(env);
   const hash = String(txHashRaw || "").trim().toLowerCase().replace(/^0x/, "");
   if (!/^[0-9a-f]{64}$/.test(hash)) return { error: "Enter a valid 64-character TRON transaction hash (TXID).", status: 400 };
+  const restartWindow = !(opts && opts.poll);
   const pendingMsg = "Transaction not found yet. If your exchange shows Pending / Processing, wait 1-5 minutes until it shows Completed, then copy the actual blockchain TXID (Transaction Hash) - not the exchange's internal withdrawal ID.";
   let dep = await env.DB.prepare("SELECT * FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(hash).first().catch(() => null);
   let source = "existing";
   if (!dep) {
     const info = await apTronFetchTxInfo(env, hash);
-    if (!info) return { ok: true, status: "pending", pending: true, tx_hash: hash, message: pendingMsg };
+    if (!info) {
+      const win = await apTronVerifyWindow(env, userId, intentIdRaw, restartWindow);
+      return { ok: true, status: "pending", pending: true, tx_hash: hash, message: pendingMsg, ...(win || {}) };
+    }
     source = info.__source || "tronscan";
     const rows = apTronRowsFromTxInfo(info, hash);
-    if (info.confirmed !== true) return { ok: true, status: "pending", pending: true, tx_hash: hash, message: pendingMsg };
+    if (info.confirmed !== true) {
+      const win = await apTronVerifyWindow(env, userId, intentIdRaw, restartWindow);
+      return { ok: true, status: "pending", pending: true, tx_hash: hash, message: pendingMsg, ...(win || {}) };
+    }
     const ret = String(info.contractRet || info.finalResult || "").toUpperCase();
     if (ret && ret !== "SUCCESS") return { error: "That transaction failed on-chain (reverted) and cannot be credited.", status: 422 };
     let verified = null;
@@ -32178,8 +32232,10 @@ async function apTronAutoRoutes(ctx) {
     ).bind(id).first().catch(() => null);
     const nowMs = Date.now();
     const expMs = Date.parse(String(intent.expires_at || "").replace(" ", "T") + "Z");
+    const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(user.id).first().catch(() => null);
     return json({
       ok: true,
+      balance_usdt: balRow ? Number(balRow.amount) : undefined,
       intent: {
         id: intent.id,
         user_id: intent.user_id,
@@ -32212,7 +32268,7 @@ async function apTronAutoRoutes(ctx) {
     const { user, error } = await requireUser(request, env);
     if (error) return error;
     const b = await body();
-    const out = await apTronSubmitTxid(env, user.id, b.tx_hash || b.txid || b.txHash || b.hash, b.intent_id || b.intentId);
+    const out = await apTronSubmitTxid(env, user.id, b.tx_hash || b.txid || b.txHash || b.hash, b.intent_id || b.intentId, { poll: !!(b.poll || b.poll_only) });
     if (out.error) return bad(out.error, out.status || 400);
     return json(out);
   }

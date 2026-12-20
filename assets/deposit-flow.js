@@ -53,6 +53,20 @@ function langOf() {
   return resolveLang(['en', 'pt']);
 }
 function L(lang, en, pt) { return lang === 'pt' ? pt : en; }
+function parseServerTime(v) {
+  const str = String(v || '').trim();
+  if (!str) return 0;
+  const iso = /Z|[+-]\d\d:?\d\d$/.test(str) ? str.replace(' ', 'T') : str.replace(' ', 'T') + 'Z';
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : 0;
+}
+function fmtMMSS(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function makeOrderId() {
+  return 'AP' + Date.now().toString(36).toUpperCase().slice(-6) + Math.random().toString(36).slice(2, 4).toUpperCase();
+}
 
 function fmtLocal(amount, code) {
   const n = Number(amount);
@@ -234,6 +248,28 @@ function injectV2Styles() {
   .ap-fund-v2 .ap-txid-status.ok{display:block;border:1px solid #a7f3d0;background:#ecfdf5;color:#065f46;font-weight:600}
   .ap-fund-v2 .ap-txid-status.err{display:block;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;font-weight:600}
   .ap-fund-v2 .ap-txid-status.pending{display:block;border:1px solid #fde68a;background:#fffbeb;color:#92400e;font-weight:600}
+  #ap-trx-overlay.ap-trx-overlay{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:calc(26px + env(safe-area-inset-top,0px)) 22px calc(26px + env(safe-area-inset-bottom,0px));color:#fff;text-align:center;overflow-y:auto;font-family:Inter,system-ui,-apple-system,sans-serif}
+  #ap-trx-overlay.ap-trx-blue{background:linear-gradient(160deg,#2563eb 0%,#1a6def 55%,#1557c0 100%)}
+  #ap-trx-overlay.ap-trx-green{background:linear-gradient(160deg,#16a34a 0%,#059669 100%)}
+  #ap-trx-overlay.ap-trx-red{background:linear-gradient(160deg,#dc2626 0%,#991b1b 100%)}
+  #ap-trx-overlay.ap-trx-timeout{background:linear-gradient(160deg,#1e3a8a 0%,#1a6def 100%)}
+  #ap-trx-overlay .ap-trx-inner{width:100%;max-width:420px;display:flex;flex-direction:column;align-items:center;gap:14px}
+  #ap-trx-overlay .ap-trx-spinner{width:54px;height:54px;border-radius:999px;border:5px solid rgba(255,255,255,.28);border-top-color:#fff;animation:apTrxSpin 1s linear infinite}
+  @keyframes apTrxSpin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){#ap-trx-overlay .ap-trx-spinner{animation:none}}
+  #ap-trx-overlay .ap-trx-check,#ap-trx-overlay .ap-trx-icon{width:72px;height:72px;border-radius:999px;background:rgba(255,255,255,.18);border:2px solid rgba(255,255,255,.55);display:grid;place-items:center;font-size:38px;font-weight:800;line-height:1}
+  #ap-trx-overlay .ap-trx-title{margin:0;font-family:Poppins,Inter,sans-serif;font-size:clamp(23px,6.2vw,30px);font-weight:800;line-height:1.22;color:#fff;letter-spacing:-.01em}
+  #ap-trx-overlay .ap-trx-countdown{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:46px;font-weight:800;letter-spacing:.03em;color:#fff;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.28);border-radius:18px;padding:10px 22px;min-width:180px}
+  #ap-trx-overlay .ap-trx-amount{font-family:Poppins,Inter,sans-serif;font-size:30px;font-weight:800;color:#fff}
+  #ap-trx-overlay .ap-trx-sub{font-size:14px;line-height:1.55;color:rgba(255,255,255,.9);max-width:360px}
+  #ap-trx-overlay .ap-trx-txid{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;line-height:1.5;word-break:break-all;color:rgba(255,255,255,.78);background:rgba(255,255,255,.1);border-radius:10px;padding:8px 10px;max-width:100%}
+  #ap-trx-overlay .ap-trx-actions{width:100%;display:flex;flex-direction:column;gap:10px;margin-top:8px}
+  #ap-trx-overlay .ap-trx-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:50px;border-radius:14px;padding:13px 18px;font-size:15px;font-weight:800;text-decoration:none;cursor:pointer;border:2px solid transparent;box-sizing:border-box}
+  #ap-trx-overlay .ap-trx-btn-primary{background:#fff;color:#111827}
+  #ap-trx-overlay.ap-trx-blue .ap-trx-btn-primary{color:#1a6def}
+  #ap-trx-overlay.ap-trx-green .ap-trx-btn-primary{color:#059669}
+  #ap-trx-overlay .ap-trx-btn-secondary{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.7);color:#fff}
+  #ap-trx-overlay .ap-trx-btn-ghost{background:transparent;border-color:transparent;color:rgba(255,255,255,.85);font-weight:700;min-height:42px}
   `;
   document.head.appendChild(st);
 }
@@ -371,6 +407,11 @@ export async function renderDepositView() {
     txMsg: '',
     txKind: '',
     txBusy: false,
+    verifying: false,
+    verifyDeadline: 0,
+    verifyError: '',
+    verifyTimedOut: false,
+    verifyTickTimer: null,
     balanceUsdt: null
   };
   const STATE_KEY = 'ap_deposit_state_v3';
@@ -389,15 +430,19 @@ export async function renderDepositView() {
         if (sv.txid) state.txidInput = String(sv.txid);
         if (sv.txMsg) state.txMsg = String(sv.txMsg);
         if (sv.txKind) state.txKind = String(sv.txKind);
+        if (sv.verifying && sv.intent && String(sv.intent.status || '') === 'pending' && sv.txid) state.verifying = true;
+        if (Number(sv.verifyDeadline) > 0) state.verifyDeadline = Number(sv.verifyDeadline);
         state.directRevealed = !!sv.directRevealed;
         state._resumeStep = Number(sv.step) === 2 ? 2 : 1;
       }
     }
   } catch (_) {}
+  const removeTrxOverlay = () => { const el = document.getElementById('ap-trx-overlay'); if (el) el.remove(); };
   const stopIntentTimers = () => {
     if (state.intentPollTimer) { clearInterval(state.intentPollTimer); state.intentPollTimer = null; }
     if (state.intentCountdownTimer) { clearInterval(state.intentCountdownTimer); state.intentCountdownTimer = null; }
     if (state.txPollTimer) { clearInterval(state.txPollTimer); state.txPollTimer = null; }
+    if (state.verifyTickTimer) { clearInterval(state.verifyTickTimer); state.verifyTickTimer = null; }
   };
   const isTronDirect = () => state.provider === 'direct' && state.coin === 'USDT' && state.network === 'trc20';
   const isTrcUsdt = () => state.coin === 'USDT' && state.network === 'trc20';
@@ -407,7 +452,8 @@ export async function renderDepositView() {
         ts: Date.now(), step: state.step, currency: state.currency, coin: state.coin,
         network: state.network, amountUsd: state.amountUsd, provider: state.provider,
         orderId: state.orderId, directRevealed: state.directRevealed,
-        intent: state.intent, txid: state.txidInput || '', txMsg: state.txMsg || '', txKind: state.txKind || ''
+        intent: state.intent, txid: state.txidInput || '', txMsg: state.txMsg || '', txKind: state.txKind || '',
+        verifying: !!state.verifying, verifyDeadline: state.verifyDeadline || 0
       }));
     } catch (_) {}
   };
@@ -459,6 +505,7 @@ export async function renderDepositView() {
   /* ------------------------------------------------------------- STEP 1 */
   function renderStep1() {
     stopIntentTimers();
+    removeTrxOverlay();
     state.step = 1;
     state.verify = false;
     const nets = networksForCoin(state.coin);
@@ -570,6 +617,7 @@ export async function renderDepositView() {
 
   function renderStep2() {
     stopIntentTimers();
+    removeTrxOverlay();
     if (state.intent && (String(state.intent.requested_amount) !== String(Number(state.amountUsd)) || state.intent.network !== 'TRC20')) {
       state.intent = null;
     }
@@ -656,6 +704,142 @@ export async function renderDepositView() {
       if (state.intentCountdownTimer) { clearInterval(state.intentCountdownTimer); state.intentCountdownTimer = null; }
     };
     const stopTxPolling = () => { if (state.txPollTimer) { clearInterval(state.txPollTimer); state.txPollTimer = null; } };
+    const stopVerifyTick = () => { if (state.verifyTickTimer) { clearInterval(state.verifyTickTimer); state.verifyTickTimer = null; } };
+    const hideOverlay = () => { removeTrxOverlay(); };
+    const getOverlay = () => {
+      let el = document.getElementById('ap-trx-overlay');
+      if (!el) { el = document.createElement('div'); el.id = 'ap-trx-overlay'; document.body.appendChild(el); }
+      return el;
+    };
+    const updateOverlayCountdown = () => {
+      const el = document.getElementById('ap-trx-overlay');
+      if (!el) return;
+      const cd = el.querySelector('[data-verify-countdown]');
+      if (!cd) return;
+      const remaining = Math.max(0, Math.ceil((Number(state.verifyDeadline || 0) - Date.now()) / 1000));
+      cd.textContent = fmtMMSS(remaining);
+      if (remaining <= 0 && state.verifying) renderTimeoutOverlay();
+    };
+    const startVerifyTick = () => {
+      stopVerifyTick();
+      state.verifyTickTimer = setInterval(updateOverlayCountdown, 1000);
+      updateOverlayCountdown();
+    };
+    const renderProcessingOverlay = () => {
+      const el = getOverlay();
+      el.className = 'ap-trx-overlay ap-trx-blue';
+      const remaining = Math.max(0, Math.ceil((Number(state.verifyDeadline || 0) - Date.now()) / 1000));
+      el.innerHTML = `<div class="ap-trx-inner">
+        <div class="ap-trx-spinner" aria-hidden="true"></div>
+        <h2 class="ap-trx-title">${esc(L(lang, 'Please wait while your payment is processing....', 'Aguarde enquanto seu pagamento está sendo processado....'))}</h2>
+        <div class="ap-trx-countdown" data-verify-countdown>${fmtMMSS(remaining)}</div>
+        <div class="ap-trx-sub">${esc(L(lang, 'We are checking your transaction on Tronscan. Keep this screen open.', 'Estamos verificando sua transação no Tronscan. Mantenha esta tela aberta.'))}</div>
+        ${state.txidInput ? `<div class="ap-trx-txid">${esc(state.txidInput)}</div>` : ''}
+      </div>`;
+    };
+    const resetForMoreDeposit = () => {
+      stopIntentTimers();
+      hideOverlay();
+      state.intent = null;
+      state.intentLoading = false;
+      state.intentError = '';
+      state.txidInput = '';
+      state.txMsg = '';
+      state.txKind = '';
+      state.txBusy = false;
+      state.verifying = false;
+      state.verifyDeadline = 0;
+      state.verifyError = '';
+      state.verifyTimedOut = false;
+      state.balanceUsdt = null;
+      state.amountUsd = '';
+      state.directRevealed = false;
+      state.verify = false;
+      state.orderId = makeOrderId();
+      try { sessionStorage.setItem('ap_fund_order_v2', state.orderId); } catch (_) {}
+      state.step = 1;
+      renderStep1();
+      saveState();
+      try { window.scrollTo(0, 0); } catch (_) {}
+      try { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; } catch (_) {}
+      try { host.scrollIntoView({ behavior: 'auto', block: 'start' }); } catch (_) {}
+    };
+    const renderSuccessOverlay = (info) => {
+      stopVerifyTick(); stopTxPolling(); stopIntentPolling();
+      state.verifying = false;
+      state.verifyTimedOut = false;
+      state.verifyError = '';
+      const el = getOverlay();
+      el.className = 'ap-trx-overlay ap-trx-green';
+      const amt = info && info.amount ? String(info.amount) : '';
+      const bal = info ? info.balance : undefined;
+      const amtLine = amt ? `<div class="ap-trx-amount">${esc(amt)} USDT</div>` : '';
+      const balLine = (bal !== undefined && bal !== null && bal !== '' && Number.isFinite(Number(bal)))
+        ? `<div class="ap-trx-sub">${esc(L(lang, 'Current USDT balance', 'Saldo USDT atual'))}: ${esc(Number(bal).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
+      el.innerHTML = `<div class="ap-trx-inner">
+        <div class="ap-trx-check" aria-hidden="true">✓</div>
+        <h2 class="ap-trx-title">${esc(L(lang, 'Payment successful', 'Pagamento bem-sucedido'))}</h2>
+        ${amtLine}
+        <div class="ap-trx-sub">${esc(L(lang, 'Your payment has been verified and credited to your balance.', 'Seu pagamento foi verificado e creditado ao seu saldo.'))}</div>
+        ${balLine}
+        <div class="ap-trx-actions">
+          <button type="button" class="ap-trx-btn ap-trx-btn-primary" data-more-deposit>${esc(L(lang, 'More deposit', 'Mais depósito'))}</button>
+          <a class="ap-trx-btn ap-trx-btn-secondary" data-return-dashboard href="/dashboard">${esc(L(lang, 'Return to dashboard', 'Voltar ao painel'))}</a>
+        </div>
+      </div>`;
+      const more = el.querySelector('[data-more-deposit]');
+      if (more) more.onclick = () => resetForMoreDeposit();
+      const dash = el.querySelector('[data-return-dashboard]');
+      if (dash) dash.onclick = (e) => { e.preventDefault(); try { location.href = '/dashboard'; } catch (_) {} };
+      saveState();
+    };
+    const renderErrorOverlay = (msg) => {
+      stopVerifyTick(); stopTxPolling();
+      state.verifying = false;
+      state.verifyError = msg || '';
+      const el = getOverlay();
+      el.className = 'ap-trx-overlay ap-trx-red';
+      el.innerHTML = `<div class="ap-trx-inner">
+        <div class="ap-trx-icon" aria-hidden="true">!</div>
+        <h2 class="ap-trx-title">${esc(L(lang, 'Verification failed', 'Falha na verificação'))}</h2>
+        <div class="ap-trx-sub">${esc(msg || L(lang, 'We could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.'))}</div>
+        <div class="ap-trx-actions">
+          <button type="button" class="ap-trx-btn ap-trx-btn-secondary" data-overlay-back>${esc(L(lang, 'Back', 'Voltar'))}</button>
+          <button type="button" class="ap-trx-btn ap-trx-btn-primary" data-overlay-retry>${esc(L(lang, 'Retry', 'Tentar novamente'))}</button>
+        </div>
+      </div>`;
+      const back = el.querySelector('[data-overlay-back]');
+      if (back) back.onclick = () => {
+        hideOverlay(); state.verifyError = ''; state.txKind = 'err'; state.txMsg = msg || '';
+        saveState(); paintIntentBox(); paintTxStatus();
+      };
+      const retry = el.querySelector('[data-overlay-retry]');
+      if (retry) retry.onclick = () => { hideOverlay(); submitTxid(false); };
+      saveState();
+    };
+    const renderTimeoutOverlay = () => {
+      if (!state.verifying) return;
+      stopVerifyTick(); stopTxPolling();
+      state.verifying = false;
+      state.verifyTimedOut = true;
+      const el = getOverlay();
+      el.className = 'ap-trx-overlay ap-trx-timeout';
+      el.innerHTML = `<div class="ap-trx-inner">
+        <div class="ap-trx-icon" aria-hidden="true">⏱</div>
+        <h2 class="ap-trx-title">${esc(L(lang, 'Verification timed out', 'Tempo de verificação esgotado'))}</h2>
+        <div class="ap-trx-sub">${esc(L(lang, 'We have not seen your transaction confirmed yet. Your deposit intent is still saved — retry verification or contact support.', 'Ainda não vimos sua transação confirmada. Sua intenção de depósito continua salva — tente verificar novamente ou fale com o suporte.'))}</div>
+        <div class="ap-trx-actions">
+          <button type="button" class="ap-trx-btn ap-trx-btn-primary" data-overlay-retry>${esc(L(lang, 'Retry verification', 'Verificar novamente'))}</button>
+          <a class="ap-trx-btn ap-trx-btn-secondary" href="/support">${esc(L(lang, 'Contact support', 'Falar com suporte'))}</a>
+          <button type="button" class="ap-trx-btn ap-trx-btn-ghost" data-overlay-back>${esc(L(lang, 'Back to payment', 'Voltar ao pagamento'))}</button>
+        </div>
+      </div>`;
+      const retry = el.querySelector('[data-overlay-retry]');
+      if (retry) retry.onclick = () => { hideOverlay(); submitTxid(false); };
+      const back = el.querySelector('[data-overlay-back]');
+      if (back) back.onclick = () => { hideOverlay(); saveState(); paintIntentBox(); };
+      saveState();
+    };
     const focusTxInput = () => {
       try {
         const el = trxHost && trxHost.querySelector('[data-txid-input]');
@@ -683,10 +867,8 @@ export async function renderDepositView() {
         return;
       }
       if (!it) { box.innerHTML = ''; clearTxBox(); return; }
-      const remaining = it.expires_in_seconds !== undefined ? it.expires_in_seconds : Math.max(0, Math.round((Date.parse(String(it.expires_at || '').replace(' ', 'T') + 'Z') - Date.now()) / 1000));
-      const mm = Math.floor(remaining / 60), ss = remaining % 60;
       const credited = it.status === 'completed' || it.credited;
-      const expired = it.status === 'expired' || (remaining <= 0 && it.status === 'pending');
+      const expired = it.status === 'expired';
       const defaultWarnEn = `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${it.expected_exact_amount} USDT (e.g., withdraw ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT if the fee is 1 USDT).`;
       const defaultWarnPt = `Se sacar da Binance, Bybit ou outra exchange, inclua a taxa de saque para que o valor exato recebido pela Assetpulse seja ${it.expected_exact_amount} USDT (ex.: saque ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT se a taxa for 1 USDT).`;
       const rawWarn = String(it.warning || '').trim();
@@ -696,7 +878,7 @@ export async function renderDepositView() {
       let statusMsg;
       if (credited) statusMsg = L(lang, `Credited ✓ ${it.credited_amount || it.expected_exact_amount} USDT added to your deposit balance.`, `Creditado ✓ ${it.credited_amount || it.expected_exact_amount} USDT adicionados ao seu saldo.`);
       else if (expired) statusMsg = L(lang, 'This intent expired. Paste your TXID below to verify, or generate a new exact amount.', 'Esta intenção expirou. Cole seu TXID abaixo para verificar ou gere um novo valor exato.');
-      else statusMsg = L(lang, `Waiting for your transfer… expires in ${mm}:${String(ss).padStart(2, '0')}`, `Aguardando sua transferência… expira em ${mm}:${String(ss).padStart(2, '0')}`);
+      else statusMsg = L(lang, 'Send the exact amount, then paste your TXID below to verify.', 'Envie o valor exato e depois cole seu TXID abaixo para verificar.');
       const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">${esc(L(lang, 'USDT balance', 'Saldo USDT'))}: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
       box.innerHTML = `
         <div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div>
@@ -726,7 +908,7 @@ export async function renderDepositView() {
           <button type="button" class="ap-txid-btn" data-txid-submit ${state.txBusy ? 'disabled' : ''}>${esc(state.txBusy ? L(lang, 'Verifying on Tronscan…', 'Verificando no Tronscan…') : L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'))}</button>
           <div class="ap-txid-warn">⚠ ${esc(L(lang, 'Delayed TXID: if your exchange shows Pending / Processing, wait 1–5 minutes until it shows Completed, then copy the actual blockchain TXID (Transaction Hash) — not the exchange’s internal withdrawal ID.', 'TXID com atraso: se a exchange mostrar Pendente / Processando, aguarde 1–5 minutos até aparecer Concluído e copie o TXID real da blockchain (Transaction Hash) — não o ID interno de saque da exchange.'))}</div>
           <div class="ap-txid-status${state.txMsg ? ' ' + (state.txKind || 'pending') : ''}" data-tx-status>${esc(state.txMsg || '')}</div>
-          ${expired ? `<div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>` : ''}
+          <div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>
         </div>`;
         const nw = txidHost.querySelector('[data-intent-new]');
         if (nw) nw.onclick = () => ensureIntent(true);
@@ -751,59 +933,101 @@ export async function renderDepositView() {
       if (!isTrcUsdt()) return;
       const tx = String(state.txidInput || '').trim();
       if (!/^[0-9a-fA-F]{64}$/.test(tx.replace(/^0x/i, ''))) {
-        state.txKind = 'err'; state.txMsg = L(lang, 'Enter a valid 64-character TRON transaction hash (TXID).', 'Digite um TXID TRON válido de 64 caracteres.');
-        paintTxStatus(); return;
+        const msg = L(lang, 'Enter a valid 64-character TRON transaction hash (TXID).', 'Digite um TXID TRON válido de 64 caracteres.');
+        state.txKind = 'err'; state.txMsg = msg;
+        paintTxStatus();
+        if (!silent) renderErrorOverlay(msg);
+        return;
       }
-      if (state.txBusy && !silent) return;
-      state.txBusy = true; state.txKind = ''; if (!silent) state.txMsg = ''; paintTxStatus(); saveState();
+      if (state.txBusy) return;
+      if (!silent) {
+        stopTxPolling();
+        state.txBusy = true;
+        state.verifying = true;
+        state.verifyTimedOut = false;
+        state.verifyError = '';
+        state.txKind = ''; state.txMsg = '';
+        state.txidInput = tx;
+        state.verifyDeadline = Date.now() + 30 * 60 * 1000;
+        saveState();
+        renderProcessingOverlay();
+        startVerifyTick();
+      } else {
+        state.txBusy = true;
+      }
+      paintTxStatus();
       try {
-        const r = await api('/api/deposits/submit-txid', { method: 'POST', body: JSON.stringify({ tx_hash: tx, intent_id: state.intent && state.intent.id ? state.intent.id : undefined }) });
+        const body = { tx_hash: tx, intent_id: state.intent && state.intent.id ? state.intent.id : undefined };
+        if (silent) body.poll = true;
+        const r = await api('/api/deposits/submit-txid', { method: 'POST', body: JSON.stringify(body) });
         state.txBusy = false;
         const status = String(r && r.status || '').toLowerCase();
         if (status === 'credited') {
-          stopTxPolling();
+          stopTxPolling(); stopIntentPolling();
+          state.verifying = false; state.verifyTimedOut = false; state.verifyError = '';
           state.txKind = 'ok';
           state.txMsg = L(lang, (r && r.message) || `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
-          state.balanceUsdt = r && r.balance_usdt !== undefined ? r.balance_usdt : state.balanceUsdt;
-          const amt = r && r.amount || (state.intent && state.intent.expected_exact_amount) || '';
-          state.intent = state.intent ? { ...state.intent, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx, expires_in_seconds: 0 } : { expected_exact_amount: amt, address: walletTrc20, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx };
+          if (r && r.balance_usdt !== undefined) state.balanceUsdt = r.balance_usdt;
+          const amt = (r && r.amount) || (state.intent && state.intent.expected_exact_amount) || '';
+          state.intent = state.intent
+            ? { ...state.intent, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx, expires_in_seconds: 0 }
+            : { expected_exact_amount: amt, address: walletTrc20, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx };
           state.txidInput = tx;
-          stopIntentPolling();
           paintIntentBox();
-          saveState();
+          renderSuccessOverlay({ amount: amt, balance: state.balanceUsdt });
           try { api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount: Number(amt) || 0, asset: 'USDT', network: 'trc20' }) }).catch(() => {}); } catch (_) {}
-        } else if (status === 'pending') {
+          return;
+        }
+        if (status === 'pending') {
           state.txKind = 'pending';
           state.txMsg = L(lang, (r && r.message) || 'Transaction not found yet. If your exchange shows Pending/Processing, wait 1–5 minutes until it shows Completed, then paste the actual blockchain TXID (not the exchange withdrawal ID).', 'Transação ainda não encontrada. Se a exchange mostrar Pendente/Processando, aguarde 1–5 minutos até aparecer Concluído e cole o TXID real da blockchain (não o ID de saque da exchange).');
-          paintTxStatus();
-          saveState();
-          if (!state.txPollTimer) {
-            state.txPollTimer = setInterval(() => { if (state.txidInput === tx && !state.txBusy && !(state.intent && state.intent.credited)) submitTxid(true); else if (state.intent && state.intent.credited) stopTxPolling(); }, 12000);
-          }
-        } else {
-          state.txKind = 'err';
-          state.txMsg = L(lang, (r && r.message) || 'Could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.');
+          const exp = parseServerTime(r && r.expires_at);
+          const now = Date.now();
+          if (exp > now && exp <= now + 31 * 60 * 1000) state.verifyDeadline = exp;
+          else if (r && Number(r.expires_in_seconds) > 0 && Number(r.expires_in_seconds) <= 31 * 60) state.verifyDeadline = Date.now() + Number(r.expires_in_seconds) * 1000;
+          if (!silent) { renderProcessingOverlay(); startVerifyTick(); }
           paintTxStatus(); saveState();
+          if (!state.txPollTimer) {
+            state.txPollTimer = setInterval(() => {
+              if (state.txidInput === tx && !(state.intent && state.intent.credited) && state.verifying) submitTxid(true);
+              else if (state.intent && state.intent.credited) stopTxPolling();
+            }, 10000);
+          }
+          return;
         }
+        const msg = L(lang, (r && r.message) || 'Could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.');
+        state.txKind = 'err'; state.txMsg = msg;
+        paintTxStatus(); saveState();
+        if (!silent || state.verifying) renderErrorOverlay(msg);
       } catch (err) {
         state.txBusy = false;
-        state.txKind = 'err';
-        state.txMsg = L(lang, (err && err.message) || 'Could not verify that TXID right now. Please try again.', 'Não foi possível verificar esse TXID agora. Tente novamente.');
+        const msg = L(lang, (err && err.message) || 'Could not verify that TXID right now. Please try again.', 'Não foi possível verificar esse TXID agora. Tente novamente.');
+        state.txKind = 'err'; state.txMsg = msg;
         paintTxStatus(); saveState();
+        if (!silent || (err && err.status && err.status >= 400 && err.status < 500)) renderErrorOverlay(msg);
       }
     };
     const ensureIntent = async (force) => {
       if (!isTrcUsdt()) return;
       const usd = Number(state.amountUsd) || 0;
       if (!(usd > 0)) return;
-      if (!force && state.intent && state.intent.status === 'pending' && String(state.intent.requested_amount) === String(usd) && !(state.intent.expires_in_seconds <= 0)) {
+      if (!force && state.intent && (state.intent.status === 'pending' || state.intent.status === 'expired') && String(state.intent.requested_amount) === String(usd)) {
         paintIntentBox();
         startIntentPolling();
         return;
       }
-      if (!force && state.intent && state.intent.status === 'completed') { paintIntentBox(); return; }
+      if (!force && state.intent && state.intent.status === 'completed') {
+        paintIntentBox();
+        state.verifying = false;
+        renderSuccessOverlay({ amount: state.intent.credited_amount || state.intent.expected_exact_amount, balance: state.balanceUsdt });
+        return;
+      }
       stopIntentPolling();
+      stopTxPolling();
+      stopVerifyTick();
+      hideOverlay();
       state.intent = null; state.intentError = ''; state.intentLoading = true;
+      state.verifying = false; state.verifyDeadline = 0; state.verifyTimedOut = false; state.verifyError = '';
       paintIntentBox();
       try {
         const r = await api('/api/deposits/create-intent', { method: 'POST', body: JSON.stringify({ amount: usd }) });
@@ -817,7 +1041,7 @@ export async function renderDepositView() {
           network: r.network || 'TRC20',
           status: r.status || 'pending',
           expires_at: r.expires_at,
-          expires_in_seconds: r.expires_in_seconds !== undefined ? Number(r.expires_in_seconds) : 2700,
+          expires_in_seconds: r.expires_in_seconds !== undefined ? Number(r.expires_in_seconds) : 7 * 24 * 3600,
           warning: r.warning,
           credited: false
         };
@@ -834,22 +1058,31 @@ export async function renderDepositView() {
     const startIntentPolling = () => {
       stopIntentPolling();
       if (!state.intent || !state.intent.id) return;
-      const tickCountdown = () => {
-        if (!state.intent) return;
-        const exp = Date.parse(String(state.intent.expires_at || '').replace(' ', 'T') + 'Z');
-        if (Number.isFinite(exp)) state.intent.expires_in_seconds = Math.max(0, Math.round((exp - Date.now()) / 1000));
-      };
       const typingTx = () => { try { const a = document.activeElement; return !!(a && a.matches && a.matches('[data-txid-input]')); } catch (_) { return false; } };
-      state.intentCountdownTimer = setInterval(() => { tickCountdown(); if (!typingTx()) paintIntentBox(); }, 1000);
       state.intentPollTimer = setInterval(async () => {
         if (!state.intent || !state.intent.id) return;
         try {
           const r = await api(`/api/deposits/intent-status?id=${encodeURIComponent(state.intent.id)}`);
           if (r && r.intent) {
             state.intent = { ...state.intent, ...r.intent, credited: !!(r.credited || r.intent.status === 'completed'), credited_amount: r.intent.credited_amount || (r.deposit && r.deposit.confirmed_amount_usdt) || state.intent.credited_amount, tx_hash: r.intent.tx_hash || (r.deposit && r.deposit.tx_hash) || state.intent.tx_hash, warning: state.intent.warning };
-            try { const a = document.activeElement; if (!(a && a.matches && a.matches('[data-txid-input]')) || state.intent.credited) paintIntentBox(); } catch (_) { paintIntentBox(); }
+            if (r.balance_usdt !== undefined) state.balanceUsdt = r.balance_usdt;
+            if (state.verifying) {
+              const exp = parseServerTime(r.intent.expires_at);
+              if (exp > 0 && exp <= Date.now() + 31 * 60 * 1000) state.verifyDeadline = exp;
+            }
+            try { const a = document.activeElement; if (!(a && a.matches && a.matches('[data-txid-input]')) || state.intent.credited) { if (!state.verifying || state.intent.credited) paintIntentBox(); } } catch (_) { if (!state.verifying) paintIntentBox(); }
             saveState();
-            if (state.intent.credited || state.intent.status === 'expired') stopIntentPolling();
+            if (state.intent.credited || state.intent.status === 'completed') {
+              stopIntentPolling(); stopTxPolling(); stopVerifyTick();
+              state.verifying = false;
+              paintIntentBox();
+              renderSuccessOverlay({ amount: state.intent.credited_amount || (r.deposit && r.deposit.confirmed_amount_usdt) || state.intent.expected_exact_amount, balance: state.balanceUsdt });
+              return;
+            }
+            if (state.intent.status === 'expired') {
+              stopIntentPolling();
+              if (state.verifying) updateOverlayCountdown();
+            }
           }
         } catch (_) {}
       }, 8000);
@@ -883,7 +1116,14 @@ export async function renderDepositView() {
         <div class="ap-intent-warn" style="margin-top:10px">${esc(L(lang, 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.', 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.'))}</div>
       </div>`;
       paintIntentBox();
-      ensureIntent(false);
+      ensureIntent(false).then(() => {
+        if (state.verifying && state.txidInput && state.intent && !state.intent.credited) {
+          if (!state.verifyDeadline || state.verifyDeadline <= Date.now()) state.verifyDeadline = Date.now() + 30 * 60 * 1000;
+          renderProcessingOverlay();
+          startVerifyTick();
+          submitTxid(false);
+        }
+      });
     } else {
       trxHost.innerHTML = '';
     }
