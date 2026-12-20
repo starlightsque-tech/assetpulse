@@ -9,10 +9,10 @@ import {
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
 } from './deposit-ui.js?v=27';
 import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=3';
-import { openInternalBrowserTab } from './internal-browser.js?v=9';
+import { openInternalBrowserTab } from './internal-browser.js?v=10';
 
 const FALLBACK = {
-  trc20: 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP',
+  trc20: 'TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8',
   arb: '0xC52848f92e2a778E3099908F3e9c01c2106375E0',
   btc: 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt'
 };

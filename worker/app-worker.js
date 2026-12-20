@@ -28636,14 +28636,14 @@ function apBigToNum(str3, decimals) {
     return 0;
   }
 }
-async function apTronscanFetchJson(url, timeoutMs = 12e3) {
+async function apTronscanFetchJson(url, timeoutMs = 12e3, env = null) {
   try {
     const ctrl = new AbortController();
     const timer2 = setTimeout(() => ctrl.abort(), timeoutMs);
-    const r = await fetch(url, {
-      headers: { accept: "application/json", "user-agent": "Mozilla/5.0 AssetPulse/1.0" },
-      signal: ctrl.signal
-    });
+    const headers = { accept: "application/json", "user-agent": "Mozilla/5.0 AssetPulse/1.0" };
+    const key = apTronScanKey(env);
+    if (key) headers["TRON-PRO-API-KEY"] = key;
+    const r = await fetch(url, { headers, signal: ctrl.signal });
     clearTimeout(timer2);
     if (!r.ok) return null;
     return await r.json().catch(() => null);
@@ -28658,7 +28658,7 @@ async function apTronscanTxInfo(env, txHash) {
     "https://apilist.tronscan.org/api/transaction-info?hash=" + encodeURIComponent(hash)
   ];
   for (const u of urls) {
-    const j = await apTronscanFetchJson(u);
+    const j = await apTronscanFetchJson(u, 12e3, env);
     if (j && typeof j === "object" && Object.keys(j).length) return j;
   }
   return null;
@@ -28745,7 +28745,7 @@ async function apTronscanIncoming(env, adminWallet, limit = 50) {
     out.push({ tx_hash: h, amount, confirmed: !!confirmed, block_ts: Number(blockTs) || null });
   };
   const u1 = "https://apilist.tronscanapi.com/api/token_trc20/transfers?limit=" + limit + "&start=0&sort=-timestamp&count=true&relatedAddress=" + encodeURIComponent(wallet) + "&contract_address=" + encodeURIComponent(AP_TRC20_USDT_CONTRACT);
-  const j1 = await apTronscanFetchJson(u1);
+  const j1 = await apTronscanFetchJson(u1, 12e3, env);
   if (j1) {
     const rows = j1.token_transfers || j1.data || j1.transfers || [];
     for (const r of Array.isArray(rows) ? rows : []) {
@@ -28763,7 +28763,7 @@ async function apTronscanIncoming(env, adminWallet, limit = 50) {
   }
   if (!out.length) {
     const u2 = "https://apilist.tronscanapi.com/api/transaction?sort=-timestamp&count=" + limit + "&address=" + encodeURIComponent(wallet);
-    const j2 = await apTronscanFetchJson(u2);
+    const j2 = await apTronscanFetchJson(u2, 12e3, env);
     const rows = j2 && (j2.data || j2.transactions) || [];
     for (const r of Array.isArray(rows) ? rows : []) {
       const transfers = apTronscanTransfersFromInfo(r, wallet);
@@ -31478,9 +31478,10 @@ async function apTronAcquireLock(env, nowMs) {
 async function apTronReleaseLock(env) {
   try { await env.DB.prepare("UPDATE tron_poller_state SET value = '0', updated_at = datetime('now') WHERE key = 'lock'").run(); } catch (_) {}
 }
+var AP_TRONSCAN_KEY_NAMES = ["TRONSCAN_API_KEY", "TRONSCAN_KEY", "TRON_API_KEY", "TRONSCAN_PRO_API_KEY", "TRON_PRO_API_KEY", "TRONSCAN", "tronscan"];
 function apTronScanKey(env) {
   if (!env) return "";
-  for (const k of ["TRONSCAN_API_KEY", "TRONSCAN_KEY", "TRON_API_KEY", "TRONSCAN_PRO_API_KEY", "TRON_PRO_API_KEY"]) {
+  for (const k of AP_TRONSCAN_KEY_NAMES) {
     const v = String(env[k] || "").trim();
     if (v) return v;
   }
@@ -32121,7 +32122,7 @@ async function apTronAutoRoutes(ctx) {
       contract: AP_TRON_AUTO_USDT,
       tronscan_hosts: AP_TRON_AUTO_HOSTS,
       tronscan_key_configured: !!apTronScanKey(env),
-      tronscan_key_sources: ["TRONSCAN_API_KEY", "TRONSCAN_KEY", "TRON_API_KEY"].filter((k) => !!(env && env[k])),
+      tronscan_key_sources: AP_TRONSCAN_KEY_NAMES.filter((k) => !!(env && env[k])),
       cron: AP_TRON_POLL_CRON,
       cron_note: "Cloudflare cron minimum is 1 minute; * * * * * runs every minute. Admin trigger: POST /api/admin/tron-poll.",
       lock_ms: AP_TRON_LOCK_MS,
