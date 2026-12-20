@@ -9,7 +9,7 @@ import {
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
 } from './deposit-ui.js?v=27';
 import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=3';
-import { openInternalBrowserTab } from './internal-browser.js?v=8';
+import { openInternalBrowserTab } from './internal-browser.js?v=9';
 
 const FALLBACK = {
   trc20: 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP',
@@ -227,6 +227,23 @@ function injectV2Styles() {
   .ap-fund-v2 .ap-intent-claim{margin-top:14px;border-top:1px dashed #e5e7eb;padding-top:12px}
   .ap-fund-v2 .ap-intent-claim input{width:100%;border:1.5px solid #e5e7eb;border-radius:10px;padding:10px 12px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;outline:none}
   .ap-fund-v2 .ap-intent-claim input:focus{border-color:#7c3aed;box-shadow:0 0 0 3px rgba(124,58,237,.14)}
+  .ap-fund-v2 .ap-pay-wallet{margin-top:10px;border:1.5px solid #d8c8fb;background:linear-gradient(180deg,#faf8ff,#fff);border-radius:14px;padding:12px;text-align:left}
+  .ap-fund-v2 .ap-pay-wallet-label{font-size:10.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#5b21b6;margin-bottom:6px}
+  .ap-fund-v2 .ap-pay-wallet-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ap-fund-v2 .ap-pay-wallet-row code{flex:1;min-width:0;font-family:ui-monospace,Menlo,monospace;font-size:12px;font-weight:700;word-break:break-all;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;color:#111418}
+  .ap-fund-v2 .ap-pay-wallet-row button{border:1px solid #5b21b6;background:#5b21b6;color:#fff;border-radius:10px;padding:10px 14px;font-size:12px;font-weight:800;cursor:pointer;white-space:nowrap}
+  .ap-fund-v2 .ap-pay-wallet-row button.copied{background:#16a34a;border-color:#16a34a}
+  .ap-fund-v2 .ap-txid-box{margin-top:12px;border-top:1px dashed #e5e7eb;padding-top:12px}
+  .ap-fund-v2 .ap-txid-box label{display:block;font-size:12px;font-weight:800;color:#111827;margin-bottom:6px}
+  .ap-fund-v2 .ap-txid-box input{width:100%;border:1.5px solid #d1d5db;border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;outline:none;background:#fff}
+  .ap-fund-v2 .ap-txid-box input:focus{border-color:#7c3aed;box-shadow:0 0 0 4px rgba(124,58,237,.16)}
+  .ap-fund-v2 .ap-txid-box .ap-txid-btn{margin-top:10px;width:100%;border:0;border-radius:12px;padding:14px 16px;font-size:14px;font-weight:800;background:linear-gradient(180deg,#6d5df6,#5b4ae8);color:#fff;cursor:pointer}
+  .ap-fund-v2 .ap-txid-box .ap-txid-btn:disabled{opacity:.6;cursor:not-allowed}
+  .ap-fund-v2 .ap-txid-warn{margin-top:10px;border:1px solid #f5d58a;background:#fff8e6;color:#6d5a1d;border-radius:12px;padding:10px 12px;font-size:11.5px;line-height:1.5}
+  .ap-fund-v2 .ap-txid-status{margin-top:10px;border-radius:12px;padding:10px 12px;font-size:12px;line-height:1.5;display:none}
+  .ap-fund-v2 .ap-txid-status.ok{display:block;border:1px solid #a7f3d0;background:#ecfdf5;color:#065f46;font-weight:600}
+  .ap-fund-v2 .ap-txid-status.err{display:block;border:1px solid #fecaca;background:#fef2f2;color:#991b1b;font-weight:600}
+  .ap-fund-v2 .ap-txid-status.pending{display:block;border:1px solid #fde68a;background:#fffbeb;color:#92400e;font-weight:600}
   `;
   document.head.appendChild(st);
 }
@@ -357,13 +374,52 @@ export async function renderDepositView() {
     claimTx: '',
     claimBusy: false,
     claimMsg: '',
-    claimOk: false
+    claimOk: false,
+    txidInput: '',
+    txMsg: '',
+    txKind: '',
+    txBusy: false,
+    balanceUsdt: null
   };
+  try {
+    const rawSaved = sessionStorage.getItem(STATE_KEY);
+    if (rawSaved) {
+      const sv = JSON.parse(rawSaved);
+      if (sv && Date.now() - Number(sv.ts || 0) < 45 * 60 * 1000) {
+        if (sv.currency && CURRENCIES.some((c) => c.code === sv.currency)) state.currency = sv.currency;
+        if (['USDT', 'BTC', 'ETH'].includes(sv.coin)) state.coin = sv.coin;
+        if (sv.network) state.network = sv.network;
+        if (sv.amountUsd) state.amountUsd = String(sv.amountUsd);
+        if (sv.provider) state.provider = sv.provider;
+        if (sv.orderId) state.orderId = sv.orderId;
+        if (sv.intent && typeof sv.intent === 'object') state.intent = sv.intent;
+        if (sv.txid) state.txidInput = String(sv.txid);
+        if (sv.txMsg) state.txMsg = String(sv.txMsg);
+        if (sv.txKind) state.txKind = String(sv.txKind);
+        state.directRevealed = !!sv.directRevealed;
+        state._resumeStep = Number(sv.step) === 2 ? 2 : 1;
+      }
+    }
+  } catch (_) {}
   const stopIntentTimers = () => {
     if (state.intentPollTimer) { clearInterval(state.intentPollTimer); state.intentPollTimer = null; }
     if (state.intentCountdownTimer) { clearInterval(state.intentCountdownTimer); state.intentCountdownTimer = null; }
+    if (state.txPollTimer) { clearInterval(state.txPollTimer); state.txPollTimer = null; }
   };
   const isTronDirect = () => state.provider === 'direct' && state.coin === 'USDT' && state.network === 'trc20';
+  const isTrcUsdt = () => state.coin === 'USDT' && state.network === 'trc20';
+  const STATE_KEY = 'ap_deposit_state_v3';
+  const saveState = () => {
+    try {
+      sessionStorage.setItem(STATE_KEY, JSON.stringify({
+        ts: Date.now(), step: state.step, currency: state.currency, coin: state.coin,
+        network: state.network, amountUsd: state.amountUsd, provider: state.provider,
+        orderId: state.orderId, directRevealed: state.directRevealed,
+        intent: state.intent, txid: state.txidInput || '', txMsg: state.txMsg || '', txKind: state.txKind || ''
+      }));
+    } catch (_) {}
+  };
+  const clearSavedState = () => { try { sessionStorage.removeItem(STATE_KEY); } catch (_) {} };
 
   const walletFor = (net) => {
     if (net === 'trc20') return walletTrc20;
@@ -488,6 +544,7 @@ export async function renderDepositView() {
       renderStep2();
     };
     host.querySelector('[data-open-verify]').onclick = () => renderVerify(null);
+    saveState();
   }
 
   /* ------------------------------------------------------------- STEP 2 */
@@ -535,12 +592,20 @@ export async function renderDepositView() {
         <div class="ap-pay-usd">≈ ${esc(fmtUSD(usd))} USD · ${esc(state.currency)}</div>
         <div class="ap-pay-meta">Crypto: ${esc(state.coin)}<br/>Network: ${esc(netLabel)}</div>
         <div class="ap-pay-order">Order <b>#${esc(state.orderId)}</b> · ${esc(L(lang, 'Awaiting payment', 'Aguardando pagamento'))}</div>
+        <div class="ap-pay-wallet" data-pay-wallet>
+          <div class="ap-pay-wallet-label">${esc(L(lang, 'Admin receiving address', 'Endereço admin de recebimento'))} · ${esc(netLabel)}</div>
+          <div class="ap-pay-wallet-row">
+            <code data-pay-addr>${esc(netAddr)}</code>
+            <button type="button" data-pay-copy>${esc(L(lang, 'Copy', 'Copiar'))}</button>
+          </div>
+        </div>
         <div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
         <div data-prov-host></div>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>
         <div class="ap-pay-warn">⚠ <b>warning</b><br/>${esc(L(lang, `Send only ${netLabel} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netLabel} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
         <div data-direct-host></div>
-        <div class="ap-pay-slip">
+        <div data-trx-host></div>
+        <div class="ap-pay-slip" data-slip-card style="${isTrcUsdt() ? 'display:none' : ''}">
           <div class="ap-pay-slip-head"><b>${esc(L(lang, 'Upload payment slip', 'Enviar comprovante'))}</b><span class="ap-pay-badge">${esc(L(lang, 'Required', 'Obrigatório'))}</span></div>
           <input type="file" accept="image/*" capture="environment" data-slip-photo style="display:none" />
           <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" data-slip-file style="display:none" />
@@ -557,11 +622,17 @@ export async function renderDepositView() {
         <div class="ap-pay-note">${esc(L(lang, 'Notifications enabled for payment updates.', 'Notificações ativadas para atualizações do pagamento.'))}</div>
         <div style="margin-top:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <button type="button" class="ap-ib-btn" data-step2-back>← ${esc(L(lang, 'Back', 'Voltar'))}</button>
-          <button type="button" class="ap-ib-btn" data-open-verify2>${esc(L(lang, 'I have sent — Verify deposit', 'Já enviei — Verificar depósito'))}</button>
+          <button type="button" class="ap-ib-btn" data-open-verify2>${esc(L(lang, "I've already sent it", 'Já enviei'))}</button>
         </div>
       </div>
     </div>`;
 
+    const payCopyBtn = host.querySelector('[data-pay-copy]');
+    if (payCopyBtn) payCopyBtn.onclick = async () => {
+      const ok = await copyToClipboard(netAddr);
+      toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err');
+      if (ok) { payCopyBtn.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); payCopyBtn.classList.add('copied'); }
+    };
     const sel = makeSelect(host.querySelector('[data-prov-host]'), {
       placeholder: L(lang, 'Select a payment provider', 'Selecione um provedor de pagamento'),
       searchPlaceholder: L(lang, 'Search provider...', 'Buscar provedor...'),
@@ -578,17 +649,29 @@ export async function renderDepositView() {
     state._providerSelect = sel;
 
     const directHost = host.querySelector('[data-direct-host]');
+    const trxHost = host.querySelector('[data-trx-host]');
     const stopIntentPolling = () => {
       if (state.intentPollTimer) { clearInterval(state.intentPollTimer); state.intentPollTimer = null; }
       if (state.intentCountdownTimer) { clearInterval(state.intentCountdownTimer); state.intentCountdownTimer = null; }
     };
+    const stopTxPolling = () => { if (state.txPollTimer) { clearInterval(state.txPollTimer); state.txPollTimer = null; } };
+    const focusTxInput = () => {
+      try {
+        const el = trxHost && trxHost.querySelector('[data-txid-input]');
+        if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => { try { el.focus(); } catch (_) {} }, 250); }
+      } catch (_) {}
+    };
     const paintIntentBox = () => {
-      if (!directHost) return;
-      const box = directHost.querySelector('[data-intent-box]');
-      if (!box) return;
+      if (!trxHost) return;
+      let box = trxHost.querySelector('[data-intent-box]');
+      if (!box) { trxHost.innerHTML = '<div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>'; box = trxHost.querySelector('[data-intent-box]'); }
       const it = state.intent;
       if (state.intentLoading) { box.innerHTML = `<div class="ap-intent-kicker">Exact arrival amount</div><div class="ap-intent-status">Generating your unique exact amount…</div>`; return; }
-      if (state.intentError && !it) { box.innerHTML = `<div class="ap-intent-kicker">Exact arrival amount</div><div class="ap-intent-status err">${esc(state.intentError)}</div><button type="button" class="ap-ib-btn" data-intent-retry style="margin-top:8px">Retry</button>`; const rt = box.querySelector('[data-intent-retry]'); if (rt) rt.onclick = () => ensureIntent(true); return; }
+      if (state.intentError && !it) {
+        box.innerHTML = `<div class="ap-intent-kicker">Exact arrival amount</div><div class="ap-intent-status err">${esc(state.intentError)}</div><button type="button" class="ap-ib-btn" data-intent-retry style="margin-top:8px">Retry</button>`;
+        const rt = box.querySelector('[data-intent-retry]'); if (rt) rt.onclick = () => ensureIntent(true);
+        return;
+      }
       if (!it) return;
       const remaining = it.expires_in_seconds !== undefined ? it.expires_in_seconds : Math.max(0, Math.round((Date.parse(String(it.expires_at || '').replace(' ', 'T') + 'Z') - Date.now()) / 1000));
       const mm = Math.floor(remaining / 60), ss = remaining % 60;
@@ -598,8 +681,10 @@ export async function renderDepositView() {
       const statusCls = credited ? ' ok' : (expired || state.intentError ? ' err' : '');
       let statusMsg;
       if (credited) statusMsg = L(lang, `Credited ✓ ${it.credited_amount || it.expected_exact_amount} USDT added to your deposit balance.`, `Creditado ✓ ${it.credited_amount || it.expected_exact_amount} USDT adicionados ao seu saldo.`);
-      else if (expired) statusMsg = L(lang, 'This intent expired. Generate a new exact amount to continue.', 'Esta intenção expirou. Gere um novo valor exato para continuar.');
+      else if (expired) statusMsg = L(lang, 'This intent expired. Paste your TXID below to verify, or generate a new exact amount.', 'Esta intenção expirou. Cole seu TXID abaixo para verificar ou gere um novo valor exato.');
       else statusMsg = L(lang, `Waiting for your transfer… expires in ${mm}:${String(ss).padStart(2, '0')}`, `Aguardando sua transferência… expira em ${mm}:${String(ss).padStart(2, '0')}`);
+      const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">USDT balance: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
+      const txStatus = state.txMsg ? `<div class="ap-txid-status ${state.txKind || 'pending'}" data-tx-status>${esc(state.txMsg)}</div>` : `<div class="ap-txid-status" data-tx-status></div>`;
       box.innerHTML = `
         <div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div>
         <div class="ap-intent-amount" data-intent-amount>${esc(it.expected_exact_amount)}<small>USDT</small></div>
@@ -608,47 +693,87 @@ export async function renderDepositView() {
           <button type="button" class="ap-ib-btn" data-intent-copy-addr style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy address', 'Copiar endereço'))}</button>
         </div>
         <div class="ap-intent-kicker" style="margin-top:14px">${esc(L(lang, 'Receiving address (TRC20)', 'Endereço de recebimento (TRC20)'))}</div>
-        <div class="ap-intent-addr" data-intent-addr>${esc(it.address || netAddr)}</div>
+        <div class="ap-intent-addr" data-intent-addr>${esc(it.address || walletTrc20)}</div>
         <div class="ap-intent-warn">${esc(warning)}</div>
         <div class="ap-intent-status${statusCls}" data-intent-status>${esc(statusMsg)}</div>
-        ${credited ? `<div style="margin-top:10px"><a class="btn btn-dark btn-sm" href="/dashboard">${esc(L(lang, 'Open dashboard', 'Abrir painel'))}</a></div>` : ''}
-        ${(!credited && expired) ? `<div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>` : ''}
-        ${!credited ? `<div class="ap-intent-claim">
-          <div style="font-size:12px;font-weight:700;color:#374151">${esc(L(lang, 'Sent a different amount or intent expired? Claim with TXID', 'Enviou outro valor ou a intenção expirou? Reivindique com o TXID'))}</div>
-          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-            <input data-claim-tx placeholder="${esc(L(lang, 'Paste your 64-character TRON TXID', 'Cole seu TXID TRON de 64 caracteres'))}" value="${esc(state.claimTx || '')}" />
-            <button type="button" class="ap-ib-btn" data-claim-btn style="border-color:#5b21b6;background:#5b21b6;color:#fff;font-weight:700" ${state.claimBusy ? 'disabled' : ''}>${esc(state.claimBusy ? L(lang, 'Claiming…', 'Reivindicando…') : L(lang, 'Claim with TXID', 'Reivindicar com TXID'))}</button>
-          </div>
-          ${state.claimMsg ? `<div class="ap-intent-status ${state.claimOk ? 'ok' : 'err'}" style="margin-top:8px">${esc(state.claimMsg)}</div>` : ''}
-        </div>` : ''}`;
+        ${credited ? `<div style="margin-top:10px"><a class="btn btn-dark btn-sm" href="/dashboard">${esc(L(lang, 'Open dashboard', 'Abrir painel'))}</a></div>${balLine}` : `
+        <div class="ap-txid-box">
+          <label for="ap-txid-input">${esc(L(lang, 'Paste TXID / Transaction Hash', 'Cole o TXID / Hash da transação'))}</label>
+          <input id="ap-txid-input" data-txid-input type="text" autocomplete="off" spellcheck="false" placeholder="${esc(L(lang, 'Paste the 64-character TRON TXID here', 'Cole aqui o TXID TRON de 64 caracteres'))}" value="${esc(state.txidInput || '')}" />
+          <button type="button" class="ap-txid-btn" data-txid-submit ${state.txBusy ? 'disabled' : ''}>${esc(state.txBusy ? L(lang, 'Verifying on Tronscan…', 'Verificando no Tronscan…') : L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'))}</button>
+          <div class="ap-txid-warn">⚠ ${esc(L(lang, 'Delayed TXID: if your exchange shows Pending / Processing, wait 1–5 minutes until it shows Completed, then copy the actual blockchain TXID (Transaction Hash) — not the exchange’s internal withdrawal ID.', 'TXID com atraso: se a exchange mostrar Pendente / Processando, aguarde 1–5 minutos até aparecer Concluído e copie o TXID real da blockchain (Transaction Hash) — não o ID interno de saque da exchange.'))}</div>
+          ${txStatus}
+          ${expired && !credited ? `<div style="margin-top:10px"><button type="button" class="ap-ib-btn" data-intent-new style="border-color:#c9b8f7;color:#5b21b6;font-weight:700">${esc(L(lang, 'Generate new exact amount', 'Gerar novo valor exato'))}</button></div>` : ''}
+        </div>`}`;
       const cpA = box.querySelector('[data-intent-copy-amount]');
       if (cpA) cpA.onclick = async () => { const ok = await copyToClipboard(String(it.expected_exact_amount)); toast(ok ? L(lang, 'Exact amount copied.', 'Valor exato copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpA.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
       const cpB = box.querySelector('[data-intent-copy-addr]');
-      if (cpB) cpB.onclick = async () => { const ok = await copyToClipboard(String(it.address || netAddr)); toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpB.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
+      if (cpB) cpB.onclick = async () => { const ok = await copyToClipboard(String(it.address || walletTrc20)); toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err'); if (ok) cpB.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); };
       const nw = box.querySelector('[data-intent-new]');
       if (nw) nw.onclick = () => ensureIntent(true);
-      const inp = box.querySelector('[data-claim-tx]');
-      if (inp) inp.oninput = () => { state.claimTx = inp.value; };
-      const cb = box.querySelector('[data-claim-btn]');
-      if (cb) cb.onclick = async () => {
-        const tx = String(state.claimTx || '').trim();
-        if (!/^[0-9a-fA-F]{64}$/.test(tx.replace(/^0x/i, ''))) { state.claimMsg = L(lang, 'Enter a valid 64-character TRON transaction hash (TXID).', 'Digite um TXID TRON válido de 64 caracteres.'); state.claimOk = false; paintIntentBox(); return; }
-        state.claimBusy = true; state.claimMsg = ''; paintIntentBox();
-        try {
-          const r = await api('/api/deposits/claim-txid', { method: 'POST', body: JSON.stringify({ tx_hash: tx }) });
-          state.claimBusy = false; state.claimOk = true;
-          state.claimMsg = (r && r.message) || L(lang, `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
-          state.intent = state.intent ? { ...state.intent, status: 'completed', credited: true, credited_amount: r && r.amount, tx_hash: tx } : { expected_exact_amount: r && r.amount, address: walletFor('trc20'), status: 'completed', credited: true, credited_amount: r && r.amount, tx_hash: tx };
+      const inp = box.querySelector('[data-txid-input]');
+      if (inp) {
+        inp.oninput = () => { state.txidInput = inp.value; saveState(); };
+        inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); submitTxid(); } };
+      }
+      const sub = box.querySelector('[data-txid-submit]');
+      if (sub) sub.onclick = () => submitTxid();
+    };
+    const paintTxStatus = () => {
+      const box = trxHost && trxHost.querySelector('[data-intent-box]');
+      if (!box) { paintIntentBox(); return; }
+      const st = box.querySelector('[data-tx-status]');
+      if (st) { st.className = 'ap-txid-status ' + (state.txKind || 'pending'); st.textContent = state.txMsg || ''; }
+      const sub = box.querySelector('[data-txid-submit]');
+      if (sub) { sub.disabled = !!state.txBusy; sub.textContent = state.txBusy ? L(lang, 'Verifying on Tronscan…', 'Verificando no Tronscan…') : L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'); }
+    };
+    const submitTxid = async (silent) => {
+      if (!isTrcUsdt()) return;
+      const tx = String(state.txidInput || '').trim();
+      if (!/^[0-9a-fA-F]{64}$/.test(tx.replace(/^0x/i, ''))) {
+        state.txKind = 'err'; state.txMsg = L(lang, 'Enter a valid 64-character TRON transaction hash (TXID).', 'Digite um TXID TRON válido de 64 caracteres.');
+        paintTxStatus(); return;
+      }
+      if (state.txBusy && !silent) return;
+      state.txBusy = true; state.txKind = ''; if (!silent) state.txMsg = ''; paintTxStatus(); saveState();
+      try {
+        const r = await api('/api/deposits/submit-txid', { method: 'POST', body: JSON.stringify({ tx_hash: tx, intent_id: state.intent && state.intent.id ? state.intent.id : undefined }) });
+        state.txBusy = false;
+        const status = String(r && r.status || '').toLowerCase();
+        if (status === 'credited') {
+          stopTxPolling();
+          state.txKind = 'ok';
+          state.txMsg = (r && r.message) || L(lang, `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
+          state.balanceUsdt = r && r.balance_usdt !== undefined ? r.balance_usdt : state.balanceUsdt;
+          const amt = r && r.amount || (state.intent && state.intent.expected_exact_amount) || '';
+          state.intent = state.intent ? { ...state.intent, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx, expires_in_seconds: 0 } : { expected_exact_amount: amt, address: walletTrc20, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx };
+          state.txidInput = tx;
+          stopIntentPolling();
           paintIntentBox();
-        } catch (err) {
-          state.claimBusy = false; state.claimOk = false;
-          state.claimMsg = (err && err.message) || L(lang, 'Could not claim that deposit. Please try again.', 'Não foi possível reivindicar esse depósito. Tente novamente.');
-          paintIntentBox();
+          saveState();
+          try { api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount: Number(amt) || 0, asset: 'USDT', network: 'trc20' }) }).catch(() => {}); } catch (_) {}
+        } else if (status === 'pending') {
+          state.txKind = 'pending';
+          state.txMsg = (r && r.message) || L(lang, 'Transaction not found yet. If your exchange shows Pending/Processing, wait 1–5 minutes until it shows Completed, then paste the actual blockchain TXID (not the exchange withdrawal ID).', 'Transação ainda não encontrada. Se a exchange mostrar Pendente/Processando, aguarde 1–5 minutos até aparecer Concluído e cole o TXID real da blockchain (não o ID de saque da exchange).');
+          paintTxStatus();
+          saveState();
+          if (!state.txPollTimer) {
+            state.txPollTimer = setInterval(() => { if (state.txidInput === tx && !state.txBusy && !(state.intent && state.intent.credited)) submitTxid(true); else if (state.intent && state.intent.credited) stopTxPolling(); }, 12000);
+          }
+        } else {
+          state.txKind = 'err';
+          state.txMsg = (r && r.message) || L(lang, 'Could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.');
+          paintTxStatus(); saveState();
         }
-      };
+      } catch (err) {
+        state.txBusy = false;
+        state.txKind = 'err';
+        state.txMsg = (err && err.message) || L(lang, 'Could not verify that TXID right now. Please try again.', 'Não foi possível verificar esse TXID agora. Tente novamente.');
+        paintTxStatus(); saveState();
+      }
     };
     const ensureIntent = async (force) => {
-      if (!isTronDirect()) return;
+      if (!isTrcUsdt()) return;
       const usd = Number(state.amountUsd) || 0;
       if (!(usd > 0)) return;
       if (!force && state.intent && state.intent.status === 'pending' && String(state.intent.requested_amount) === String(usd) && !(state.intent.expires_in_seconds <= 0)) {
@@ -656,6 +781,7 @@ export async function renderDepositView() {
         startIntentPolling();
         return;
       }
+      if (!force && state.intent && state.intent.status === 'completed') { paintIntentBox(); return; }
       stopIntentPolling();
       state.intent = null; state.intentError = ''; state.intentLoading = true;
       paintIntentBox();
@@ -675,16 +801,9 @@ export async function renderDepositView() {
           warning: r.warning,
           credited: false
         };
-        if (isTronDirect()) {
-          const da = directHost.querySelector('[data-intent-addr]');
-          if (da) da.textContent = state.intent.address;
-          if (state.intent.address) {
-            // keep direct address display in sync with intent
-            const ad = directHost.querySelector('[data-direct-addr]');
-            if (ad) ad.textContent = state.intent.address;
-          }
-        }
+        state.txMsg = ''; state.txKind = '';
         paintIntentBox();
+        saveState();
         startIntentPolling();
       } catch (err) {
         state.intentLoading = false;
@@ -700,14 +819,16 @@ export async function renderDepositView() {
         const exp = Date.parse(String(state.intent.expires_at || '').replace(' ', 'T') + 'Z');
         if (Number.isFinite(exp)) state.intent.expires_in_seconds = Math.max(0, Math.round((exp - Date.now()) / 1000));
       };
-      state.intentCountdownTimer = setInterval(() => { tickCountdown(); paintIntentBox(); }, 1000);
+      const typingTx = () => { try { const a = document.activeElement; return !!(a && a.matches && a.matches('[data-txid-input]')); } catch (_) { return false; } };
+      state.intentCountdownTimer = setInterval(() => { tickCountdown(); if (!typingTx()) paintIntentBox(); }, 1000);
       state.intentPollTimer = setInterval(async () => {
         if (!state.intent || !state.intent.id) return;
         try {
           const r = await api(`/api/deposits/intent-status?id=${encodeURIComponent(state.intent.id)}`);
           if (r && r.intent) {
             state.intent = { ...state.intent, ...r.intent, credited: !!(r.credited || r.intent.status === 'completed'), credited_amount: r.intent.credited_amount || (r.deposit && r.deposit.confirmed_amount_usdt) || state.intent.credited_amount, tx_hash: r.intent.tx_hash || (r.deposit && r.deposit.tx_hash) || state.intent.tx_hash, warning: state.intent.warning };
-            paintIntentBox();
+            try { const a = document.activeElement; if (!(a && a.matches && a.matches('[data-txid-input]')) || state.intent.credited) paintIntentBox(); } catch (_) { paintIntentBox(); }
+            saveState();
             if (state.intent.credited || state.intent.status === 'expired') stopIntentPolling();
           }
         } catch (_) {}
@@ -715,19 +836,8 @@ export async function renderDepositView() {
     };
     const paintDirect = () => {
       if (!directHost) return;
-      if (state.provider !== 'direct' || !state.directRevealed) { directHost.innerHTML = ''; stopIntentPolling(); return; }
-      if (isTronDirect()) {
-        directHost.innerHTML = `<div class="ap-direct-box" style="border-color:#c9b8f7;background:#fff">
-          <div style="font-size:12px;font-weight:800;color:#5b21b6">${esc(L(lang, 'AssetPulse Secure Wallet', 'Carteira Segura AssetPulse'))}</div>
-          <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, 'Direct USDT TRC20 deposit is credited automatically once confirmed on-chain. Send the exact amount below.', 'O depósito direto de USDT TRC20 é creditado automaticamente após confirmação na rede. Envie o valor exato abaixo.'))}</div>
-          <div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>
-          <div class="ap-intent-warn" style="margin-top:10px">${esc(L(lang, 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.', 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.'))}</div>
-          <div class="ap-dep-note" style="margin-top:8px">${esc(L(lang, 'The exact amount includes a unique 4-decimal tag that identifies your deposit automatically. Deposits with a different amount are saved and can be claimed with your TXID below.', 'O valor exato inclui uma marca única de 4 casas decimais que identifica seu depósito automaticamente. Depósitos com outro valor são salvos e podem ser reivindicados com o TXID abaixo.'))}</div>
-        </div>`;
-        paintIntentBox();
-        ensureIntent(false);
-        return;
-      }
+      if (state.provider !== 'direct' || !state.directRevealed) { directHost.innerHTML = ''; return; }
+      if (isTrcUsdt()) { directHost.innerHTML = ''; return; }
       directHost.innerHTML = `<div class="ap-direct-box">
         <div style="font-size:12px;font-weight:800;color:#5b21b6">${esc(L(lang, 'AssetPulse Secure Wallet', 'Carteira Segura AssetPulse'))}</div>
         <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, `Send ${state.coin} on ${netFull} to this address:`, `Envie ${state.coin} na rede ${netFull} para este endereço:`))}</div>
@@ -745,15 +855,35 @@ export async function renderDepositView() {
         if (ok) cp.textContent = '✓ ' + L(lang, 'Copied', 'Copiado');
       };
     };
+    if (isTrcUsdt()) {
+      trxHost.innerHTML = `<div class="ap-direct-box" style="border-color:#c9b8f7;background:#fff;margin-top:12px">
+        <div style="font-size:12px;font-weight:800;color:#5b21b6">${esc(L(lang, 'USDT TRC20 — automatic verification', 'USDT TRC20 — verificação automática'))}</div>
+        <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, 'Send the exact amount below to the admin address, then paste the TXID to verify on Tronscan and get credited automatically. No payment slip needed.', 'Envie o valor exato abaixo para o endereço admin e cole o TXID para verificar no Tronscan e receber o crédito automaticamente. Não precisa de comprovante.'))}</div>
+        <div data-intent-box class="ap-intent-box" style="margin-top:12px"></div>
+        <div class="ap-intent-warn" style="margin-top:10px">${esc(L(lang, 'Send ONLY USDT on TRC20 (Tron), not another network, or funds will be lost.', 'Envie SOMENTE USDT na rede TRC20 (Tron), não em outra rede, ou os fundos serão perdidos.'))}</div>
+      </div>`;
+      paintIntentBox();
+      ensureIntent(false);
+    } else {
+      trxHost.innerHTML = '';
+    }
     paintDirect();
 
-    /* provider continue */
+    /* provider continue — opens inside AssetPulse (internal browser overlay),
+       never a new tab; closing returns to this exact Secure Payment Request. */
     host.querySelector('[data-pay-continue]').onclick = () => {
       if (!(usd > 0)) { toast(L(lang, 'Enter the amount in USD on the previous step.', 'Digite o valor em USD na etapa anterior.'), 'err'); return; }
+      saveState();
       if (state.provider === 'direct') {
-        state.directRevealed = true;
-        paintDirect();
-        try { directHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        if (isTrcUsdt()) {
+          try { trxHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+          focusTxInput();
+        } else {
+          state.directRevealed = true;
+          paintDirect();
+          try { directHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        }
+        saveState();
         return;
       }
       const p = allProviders.find((x) => x.id === state.provider);
@@ -777,8 +907,12 @@ export async function renderDepositView() {
         lang,
         fiatCurrency: state.currency,
         amount: usd,
-        onClose: () => {},
-        onSent: (used) => renderVerify(used || p)
+        onClose: () => { saveState(); },
+        onSent: (used) => {
+          saveState();
+          if (isTrcUsdt()) { try { trxHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {} focusTxInput(); }
+          else renderVerify(used || p);
+        }
       });
     };
 
@@ -915,8 +1049,13 @@ export async function renderDepositView() {
       try { if (typeof window.openSupportChat === 'function') return window.openSupportChat(); } catch (_) {}
       location.href = '/chat';
     };
-    host.querySelector('[data-step2-back]').onclick = () => renderStep1();
-    host.querySelector('[data-open-verify2]').onclick = () => renderVerify(allProviders.find((x) => x.id === state.provider) || null);
+    host.querySelector('[data-step2-back]').onclick = () => { stopTxPolling(); renderStep1(); };
+    saveState();
+    host.querySelector('[data-open-verify2]').onclick = () => {
+      saveState();
+      if (isTrcUsdt()) { try { trxHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {} focusTxInput(); }
+      else renderVerify(allProviders.find((x) => x.id === state.provider) || null);
+    };
   }
 
   /* -------------------------------------------------------- VERIFY screen */
@@ -1017,5 +1156,10 @@ export async function renderDepositView() {
     host.querySelector('[data-verify-back]').onclick = () => { stopPoll(); renderStep1(); };
   }
 
-  renderStep1();
+  if (state._resumeStep === 2 && Number(state.amountUsd) > 0) {
+    try { sessionStorage.removeItem('ap_deposit_returning_v1'); } catch (_) {}
+    renderStep2();
+  } else {
+    renderStep1();
+  }
 }
