@@ -208,9 +208,6 @@ function injectV2Styles() {
   .ap-fund-v2 .ap-pay-slip-status.ok{color:#047857;font-weight:600}
   .ap-fund-v2 .ap-pay-slip-status.err{color:#b91c1c;font-weight:600}
   .ap-fund-v2 .ap-pay-slip img{max-width:100%;max-height:200px;border-radius:10px;border:1px solid #e5e7eb;margin-top:8px;display:block}
-  .ap-fund-v2 .ap-livechat-inline{display:inline-flex;align-items:center;gap:8px;margin-top:12px;background:#fff;border:1px solid #dbe6ff;border-radius:999px;padding:7px 10px 7px 14px;cursor:pointer;color:#2563eb;font-weight:700;font-size:14px}
-  .ap-fund-v2 .ap-livechat-inline .ap-lc-ico{width:26px;height:26px;border-radius:99px;background:#2563eb;color:#fff;display:grid;place-items:center}
-  .ap-fund-v2 .ap-livechat-inline span.ap-lc-txt{text-decoration:underline}
   .ap-fund-v2 .ap-pay-note{font-size:11.5px;color:#6b7280;margin-top:12px}
   .ap-fund-v2 .ap-direct-box{margin-top:14px;border:1px solid #d8c8fb;background:#faf8ff;border-radius:14px;padding:14px;text-align:left}
   .ap-fund-v2 .ap-direct-box .addr{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;font-weight:700;word-break:break-all;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin:8px 0}
@@ -620,7 +617,6 @@ export async function renderDepositView() {
           <div class="ap-pay-slip-status" data-slip-status style="display:none"></div>
           <button type="button" class="ap-dep-purple ap-fund-btn" data-slip-submit style="display:none;margin-top:12px;padding:12px 14px;font-size:13px">${esc(L(lang, 'Upload slip for confirmation', 'Enviar comprovante para confirmação'))}</button>
         </div>
-        <button type="button" class="ap-livechat-inline" data-inline-livechat><span class="ap-lc-txt">👋 Livechat</span><span class="ap-lc-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.9A8 8 0 1 1 21 12z"/></svg></span></button>
         <div class="ap-pay-note">${esc(L(lang, 'Notifications enabled for payment updates.', 'Notificações ativadas para atualizações do pagamento.'))}</div>
         <div style="margin-top:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <button type="button" class="ap-ib-btn" data-step2-back>← ${esc(L(lang, 'Back', 'Voltar'))}</button>
@@ -1062,10 +1058,6 @@ export async function renderDepositView() {
       }
     };
 
-    host.querySelector('[data-inline-livechat]').onclick = () => {
-      try { if (typeof window.openSupportChat === 'function') return window.openSupportChat(); } catch (_) {}
-      location.href = '/chat';
-    };
     host.querySelector('[data-step2-back]').onclick = () => { stopTxPolling(); renderStep1(); };
     saveState();
     host.querySelector('[data-open-verify2]').onclick = () => {
