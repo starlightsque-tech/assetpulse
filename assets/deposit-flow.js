@@ -1,0 +1,841 @@
+/* AssetPulse — Fund Account two-step checkout.
+   Step 1: country/currency, payment method (coin), network, USD amount with
+   live local-currency equivalent (/api/fx). Step 2: Secure Payment Request
+   with provider dropdown (onramp opens inside AssetPulse internal tab; direct
+   crypto shows admin address), payment slip upload + verification. */
+import { api, toast, esc, fmtUSD } from './app.js?v=74';
+import {
+  PROVIDER_DEFAULTS, normalizeProviders, createProviderDropdown, providerLogoHtml,
+  injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
+} from './deposit-ui.js?v=27';
+import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=3';
+import { openInternalBrowserTab } from './internal-browser.js?v=8';
+
+const FALLBACK = {
+  trc20: 'TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP',
+  arb: '0xC52848f92e2a778E3099908F3e9c01c2106375E0',
+  btc: 'bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt'
+};
+const COINS = [
+  { value: 'USDT', label: 'USDT', sub: 'Tether USD' },
+  { value: 'BTC', label: 'BTC', sub: 'Bitcoin' },
+  { value: 'ETH', label: 'ETH', sub: 'Ethereum' }
+];
+const NETWORKS = {
+  USDT: [
+    { value: 'trc20', label: 'TRC20', sub: 'Tron (default)', icon: 'TR' },
+    { value: 'arb', label: 'Arbitrum One', sub: 'USDT · ARB', icon: 'AR' },
+    { value: 'base', label: 'Base', sub: 'USDT · Base', icon: 'BA' },
+    { value: 'polygon', label: 'Polygon', sub: 'USDT · Polygon', icon: 'PO' },
+    { value: 'ethereum', label: 'Ethereum', sub: 'USDT · ERC20', icon: 'ET' },
+    { value: 'solana', label: 'Solana', sub: 'USDT · SOL', icon: 'SO', requiresSolana: true }
+  ],
+  BTC: [
+    { value: 'btc', label: 'Bitcoin', sub: 'BTC · on-chain', icon: 'BT' }
+  ],
+  ETH: [
+    { value: 'ethereum', label: 'Ethereum', sub: 'ETH · ERC20', icon: 'ET' },
+    { value: 'arb', label: 'Arbitrum One', sub: 'ETH · Arbitrum', icon: 'AR' },
+    { value: 'base', label: 'Base', sub: 'ETH · Base', icon: 'BA' }
+  ]
+};
+const NETWORK_LABEL = {
+  trc20: 'TRC20', arb: 'Arbitrum One', base: 'Base', polygon: 'Polygon',
+  ethereum: 'Ethereum', btc: 'Bitcoin', solana: 'Solana'
+};
+const NETWORK_DISPLAY = {
+  trc20: 'Trc20', arb: 'Arbitrum', base: 'Base', polygon: 'Polygon',
+  ethereum: 'Ethereum', btc: 'Bitcoin', solana: 'Solana'
+};
+
+function langOf(user) {
+  try {
+    const saved = String(localStorage.getItem('ap_lang') || '').toLowerCase();
+    if (saved.startsWith('pt')) return 'pt';
+    if (saved.startsWith('en')) return 'en';
+  } catch (_) {}
+  const c = String(user && user.country || '').toLowerCase();
+  if (c === 'br' || c === 'brazil' || c === 'brasil') return 'pt';
+  try { if (String(navigator.language || '').toLowerCase().startsWith('pt')) return 'pt'; } catch (_) {}
+  return 'en';
+}
+function L(lang, en, pt) { return lang === 'pt' ? pt : en; }
+
+function fmtLocal(amount, code) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '—';
+  const cur = CURRENCIES.find((c) => c.code === code);
+  try {
+    const s = new Intl.NumberFormat('en-US', { style: 'currency', currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+    return s.replace(/^([^\d-]+)\s*/, '$1 ');
+  } catch (_) {
+    const sym = cur && cur.symbol ? cur.symbol : '';
+    return `${sym} ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`.trim();
+  }
+}
+function curFlag(code) {
+  const c = CURRENCIES.find((x) => x.code === code);
+  return c && c.flag ? c.flag : '🌍';
+}
+
+/* checkbox-style single-select dropdown (searchable, mobile bottom-sheet) */
+function makeSelect(host, opts) {
+  const st = { value: opts.value || '', search: '', open: false };
+  host.classList.add('ap-dd');
+  host.innerHTML = `
+    ${opts.label ? `<label class="ap-dep-label">${esc(opts.label)}</label>` : ''}
+    <button type="button" class="ap-dd-trigger" aria-haspopup="listbox" aria-expanded="false">
+      <span class="ap-dd-trigger-main"></span>
+      <span class="ap-dd-chevron">▾</span>
+    </button>
+    <div class="ap-dd-menu" role="dialog">
+      <div class="ap-dd-menu-head"><span>${esc(opts.label || '')}</span><button type="button" class="ap-ib-btn" data-sel-close>✕</button></div>
+      ${opts.searchable ? `<div class="ap-dd-search-wrap"><input class="ap-dd-search" type="search" placeholder="${esc(opts.searchPlaceholder || 'Search...')}" autocomplete="off" /></div>` : ''}
+      <div class="ap-dd-list" role="listbox"></div>
+    </div>`;
+  const trigger = host.querySelector('.ap-dd-trigger');
+  const main = host.querySelector('.ap-dd-trigger-main');
+  const list = host.querySelector('.ap-dd-list');
+  const search = host.querySelector('.ap-dd-search');
+  const current = () => (opts.options || []).find((o) => String(o.value) === String(st.value)) || (opts.options || [])[0];
+  const paintTrigger = () => {
+    const o = current();
+    if (!o) { main.innerHTML = `<span class="ap-dd-trigger-sub" style="font-size:12.5px">${esc(opts.placeholder || 'Select')}</span>`; return; }
+    const icon = o.logoHtml ? o.logoHtml : (o.flag ? `<span class="ap-cur-flag">${o.flag}</span>` : (o.icon ? `<span class="ap-sel-ico">${esc(o.icon)}</span>` : ''));
+    main.innerHTML = `${icon}<span class="ap-dd-trigger-text"><span class="ap-dd-trigger-name">${esc(o.label)}</span>${o.sub ? `<span class="ap-dd-trigger-sub">${esc(o.sub)}</span>` : ''}</span>`;
+  };
+  const paintList = () => {
+    const q = st.search.trim().toLowerCase();
+    const rows = (opts.options || []).filter((o) => !q || `${o.label} ${o.sub || ''} ${o.search || ''}`.toLowerCase().includes(q));
+    if (!rows.length) { list.innerHTML = `<div class="ap-dd-empty">${esc(opts.emptyText || 'No match found.')}</div>`; return; }
+    list.innerHTML = rows.map((o) => {
+      const sel = String(o.value) === String(st.value);
+      const icon = o.logoHtml ? o.logoHtml : (o.flag ? `<span class="ap-cur-flag">${o.flag}</span>` : (o.icon ? `<span class="ap-sel-ico">${esc(o.icon)}</span>` : ''));
+      const right = o.right ? `<span class="ap-meta">${esc(o.right)}</span>` : '';
+      return `<button type="button" class="ap-dd-row ap-cur-row ${sel ? 'selected' : ''}" role="option" aria-selected="${sel}" data-sel="${esc(o.value)}">
+        ${icon}
+        <span class="ap-dd-row-main">
+          <span class="ap-dd-row-top"><span class="ap-dd-row-name">${esc(o.label)}</span>${right}</span>
+          ${o.sub ? `<span class="ap-dd-row-best">${esc(o.sub)}</span>` : ''}
+        </span>
+        <span class="ap-cur-check" aria-hidden="true">${sel ? '✓' : ''}</span>
+      </button>`;
+    }).join('');
+  };
+  const setOpen = (v) => {
+    st.open = v; host.classList.toggle('open', v);
+    trigger.setAttribute('aria-expanded', v ? 'true' : 'false');
+    if (v) { paintList(); if (search) setTimeout(() => { try { search.focus({ preventScroll: true }); } catch (_) {} }, 30); }
+  };
+  trigger.onclick = (e) => { e.stopPropagation(); setOpen(!st.open); };
+  host.querySelector('[data-sel-close]').onclick = (e) => { e.stopPropagation(); setOpen(false); };
+  if (search) search.oninput = () => { st.search = search.value; paintList(); };
+  list.onclick = (e) => {
+    const row = e.target.closest('[data-sel]');
+    if (!row) return;
+    st.value = row.dataset.sel;
+    paintTrigger(); setOpen(false);
+    if (typeof opts.onChange === 'function') opts.onChange(st.value);
+  };
+  const onDoc = (e) => { if (st.open && !host.contains(e.target)) setOpen(false); };
+  const onKey = (e) => { if (e.key === 'Escape' && st.open) setOpen(false); };
+  document.addEventListener('click', onDoc);
+  document.addEventListener('keydown', onKey);
+  paintTrigger();
+  return {
+    getValue: () => st.value,
+    setValue: (v) => { st.value = v || ''; paintTrigger(); paintList(); },
+    setOptions: (list, value) => { opts.options = list || []; if (value !== undefined) st.value = value; if (!opts.options.some((o) => String(o.value) === String(st.value))) st.value = (opts.options[0] || {}).value || ''; paintTrigger(); paintList(); }
+  };
+}
+
+function injectV2Styles() {
+  if (document.getElementById('ap-fund-v2-style')) return;
+  const st = document.createElement('style');
+  st.id = 'ap-fund-v2-style';
+  st.textContent = `
+  .ap-fund-v2{background:#0f172a;color:#e5e7eb;border-radius:20px;padding:14px 14px 26px;margin:-4px 0 0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.04)}
+  .ap-fund-v2 .ap-fund-hero{background:radial-gradient(60rem 22rem at 80% -30%,rgba(59,130,246,.35),transparent 60%),linear-gradient(135deg,#1e2547 0%,#232a4f 50%,#151a2e 100%);border:1px solid rgba(255,255,255,.06);border-radius:20px;padding:36px 18px 38px;margin-bottom:16px;text-align:center}
+  .ap-fund-v2 .ap-fund-hero h1{font-family:Georgia,'Times New Roman',serif;font-weight:700;font-size:clamp(30px,5vw,42px);letter-spacing:-.01em;color:#fff;margin:0}
+  .ap-fund-v2 .ap-fund-hero p{max-width:520px;margin:12px auto 0;color:#c7cfe0;font-size:14px;line-height:1.55}
+  .ap-fund-v2 .ap-fund-back{display:inline-flex;align-items:center;gap:6px;color:#cbd5e1;font-size:13px;text-decoration:none;margin:0 0 14px 4px}
+  .ap-fund-v2 .ap-fund-back:hover{color:#fff}
+  .ap-fund-v2 .ap-fund-card{background:#fff;color:#111418;border-radius:22px;padding:20px 18px;max-width:760px;margin:0 auto;box-shadow:0 24px 60px -30px rgba(0,0,0,.6)}
+  .ap-fund-v2 .ap-fund-card .ap-dd{margin-bottom:16px}
+  .ap-fund-v2 .ap-dd-trigger{border-radius:14px;padding:14px 14px;border:1.5px solid #e2e6ee;background:#fff}
+  .ap-fund-v2 .ap-dd-trigger:focus{outline:none}
+  .ap-fund-v2 .ap-dd.open .ap-dd-trigger{border-color:#7c3aed;box-shadow:0 0 0 4px rgba(124,58,237,.22),0 0 0 1.5px #7c3aed}
+  .ap-fund-v2 .ap-dd-trigger-name{font-size:15px;font-weight:700;color:#111418}
+  .ap-fund-v2 .ap-dd-trigger-sub{font-size:12px;color:#64748b}
+  .ap-fund-v2 .ap-dep-label{font-size:11.5px;letter-spacing:.08em;color:#64748b;margin-bottom:8px}
+  .ap-sel-ico{width:28px;height:28px;min-width:28px;border-radius:9px;background:#eef2ff;color:#4f46e5;font:800 10px/28px Inter,sans-serif;text-align:center;display:inline-block}
+  .ap-fund-v2 .ap-amt-box{display:flex;align-items:center;gap:8px;border:1.5px solid #e2e6ee;border-radius:14px;padding:12px 14px;background:#fff}
+  .ap-fund-v2 .ap-amt-box:focus-within{border-color:#7c3aed;box-shadow:0 0 0 4px rgba(124,58,237,.16)}
+  .ap-fund-v2 .ap-amt-box span{font-size:16px;font-weight:700;color:#475569}
+  .ap-fund-v2 .ap-amt-box input{flex:1;border:0;outline:none;font-size:18px;font-weight:700;color:#111418;background:transparent;min-width:0}
+  .ap-fund-v2 .ap-fx-line{margin-top:8px;font-size:13px;font-weight:600;color:#4f46e5;min-height:18px}
+  .ap-fund-v2 .ap-fx-line small{display:block;font-weight:500;color:#64748b;font-size:11px;margin-top:2px}
+  .ap-fund-v2 .ap-fund-btn{margin-top:18px;border-radius:14px;padding:15px 18px;font-size:15px;font-weight:700}
+  .ap-fund-v2 .ap-fund-secondary{width:100%;margin-top:10px;border-radius:14px;padding:12px 14px;font-size:13px;font-weight:700;border:1.5px solid #c9b8f7;color:#5b21b6;background:#faf8ff;cursor:pointer}
+  .ap-fund-v2 .ap-fund-links{max-width:760px;margin:12px auto 0;display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+  .ap-fund-v2 .ap-fund-links a,.ap-fund-v2 .ap-fund-links button{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:#cbd5e1;border-radius:999px;padding:8px 14px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none}
+  /* step 2 */
+  .ap-fund-v2 .ap-pay-top{display:flex;align-items:center;justify-content:center;gap:10px;color:#fff;margin:2px 0 14px}
+  .ap-fund-v2 .ap-pay-top .ap-pay-logo{width:38px;height:38px;border-radius:12px;background:#0b1020;border:1px solid rgba(255,255,255,.14);display:grid;place-items:center;overflow:hidden}
+  .ap-fund-v2 .ap-pay-top .ap-pay-logo img{width:100%;height:100%;object-fit:contain}
+  .ap-fund-v2 .ap-pay-top b{font-size:17px;font-weight:700}
+  .ap-fund-v2 .ap-pay-card{background:#fff;color:#1f2937;border-radius:22px;padding:24px 18px 20px;max-width:620px;margin:0 auto;text-align:center;box-shadow:0 24px 60px -30px rgba(0,0,0,.65)}
+  .ap-fund-v2 .ap-pay-icon{width:56px;height:56px;border-radius:99px;background:linear-gradient(180deg,#6d5df6,#5b4ae8);display:grid;place-items:center;margin:0 auto 12px;box-shadow:0 10px 22px -10px rgba(91,74,232,.8)}
+  .ap-fund-v2 .ap-pay-kicker{font-size:11.5px;font-weight:700;letter-spacing:.14em;color:#5b4ae8;text-transform:uppercase}
+  .ap-fund-v2 .ap-pay-amount{font-size:26px;font-weight:700;color:#1f2937;margin-top:8px}
+  .ap-fund-v2 .ap-pay-usd{font-size:12px;color:#6b7280;margin-top:2px}
+  .ap-fund-v2 .ap-pay-meta{margin-top:10px;font-size:15px;color:#374151;line-height:1.6}
+  .ap-fund-v2 .ap-pay-order{font-size:12px;color:#6b7280;margin-top:10px}
+  .ap-fund-v2 .ap-pay-order b{color:#374151;font-weight:700}
+  .ap-fund-v2 .ap-pay-label{font-size:12px;color:#6b7280;margin:14px 0 8px;text-align:left}
+  .ap-fund-v2 .ap-pay-card .ap-dd{margin-bottom:12px;text-align:left}
+  .ap-fund-v2 .ap-pay-card .ap-dd-trigger{background:#f3f4f8;border-color:#e5e7eb}
+  .ap-fund-v2 .ap-pay-warn{font-size:12.5px;color:#4b5563;line-height:1.5;margin-top:10px}
+  .ap-fund-v2 .ap-pay-warn b{font-weight:600}
+  .ap-fund-v2 .ap-pay-slip{margin-top:16px;border:1px solid #e5e7eb;background:#fafbfe;border-radius:16px;padding:14px;text-align:left}
+  .ap-fund-v2 .ap-pay-slip-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+  .ap-fund-v2 .ap-pay-slip-head b{font-size:13px;color:#111827}
+  .ap-fund-v2 .ap-pay-badge{font-size:10.5px;font-weight:700;color:#5b4ae8;background:#eef0ff;border-radius:999px;padding:3px 9px}
+  .ap-fund-v2 .ap-pay-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .ap-fund-v2 .ap-pay-btns button{border-radius:12px;padding:12px 8px;font-size:12px;font-weight:700;cursor:pointer;line-height:1.35;border:1px solid #e5e7eb;background:#fff;color:#374151}
+  .ap-fund-v2 .ap-pay-btns button.primary{background:linear-gradient(180deg,#6d5df6,#5b4ae8);border-color:#5b4ae8;color:#fff}
+  .ap-fund-v2 .ap-pay-slip-status{font-size:12px;margin-top:10px;line-height:1.5;color:#4b5563}
+  .ap-fund-v2 .ap-pay-slip-status.ok{color:#047857;font-weight:600}
+  .ap-fund-v2 .ap-pay-slip-status.err{color:#b91c1c;font-weight:600}
+  .ap-fund-v2 .ap-pay-slip img{max-width:100%;max-height:200px;border-radius:10px;border:1px solid #e5e7eb;margin-top:8px;display:block}
+  .ap-fund-v2 .ap-livechat-inline{display:inline-flex;align-items:center;gap:8px;margin-top:12px;background:#fff;border:1px solid #dbe6ff;border-radius:999px;padding:7px 10px 7px 14px;cursor:pointer;color:#2563eb;font-weight:700;font-size:14px}
+  .ap-fund-v2 .ap-livechat-inline .ap-lc-ico{width:26px;height:26px;border-radius:99px;background:#2563eb;color:#fff;display:grid;place-items:center}
+  .ap-fund-v2 .ap-livechat-inline span.ap-lc-txt{text-decoration:underline}
+  .ap-fund-v2 .ap-pay-note{font-size:11.5px;color:#6b7280;margin-top:12px}
+  .ap-fund-v2 .ap-direct-box{margin-top:14px;border:1px solid #d8c8fb;background:#faf8ff;border-radius:14px;padding:14px;text-align:left}
+  .ap-fund-v2 .ap-direct-box .addr{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;font-weight:700;word-break:break-all;background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px;margin:8px 0}
+  @media(max-width:640px){.ap-fund-v2{padding:10px 8px 22px;border-radius:14px}.ap-fund-v2 .ap-fund-hero{padding:26px 14px 28px}.ap-fund-v2 .ap-pay-btns{grid-template-columns:1fr}}
+  `;
+  document.head.appendChild(st);
+}
+
+function compressImage(file, maxDim = 1400, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('read_failed'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('decode_failed'));
+      img.onload = () => {
+        let w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        w = Math.max(1, Math.round(w * scale)); h = Math.max(1, Math.round(h * scale));
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+        const cx = cv.getContext('2d'); cx.drawImage(img, 0, 0, w, h);
+        resolve(cv.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(fr.result || '');
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function readFileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('read_failed'));
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.readAsDataURL(file);
+  });
+}
+async function clientOcr(dataUrl) {
+  const lib = await new Promise((resolve, reject) => {
+    if (window.Tesseract && typeof window.Tesseract.recognize === 'function') return resolve(window.Tesseract);
+    const ex = document.querySelector('script[data-ap-tesseract]');
+    if (ex) { ex.addEventListener('load', () => resolve(window.Tesseract)); ex.addEventListener('error', () => reject(new Error('ocr_load_failed'))); return; }
+    const sc = document.createElement('script');
+    sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    sc.async = true; sc.setAttribute('data-ap-tesseract', '1');
+    sc.onload = () => resolve(window.Tesseract);
+    sc.onerror = () => reject(new Error('ocr_load_failed'));
+    document.head.appendChild(sc);
+  });
+  if (!lib || typeof lib.recognize !== 'function') throw new Error('ocr_unavailable');
+  const timeout = new Promise((_, rej) => setTimeout(() => rej(new Error('ocr_timeout')), 28000));
+  const res = await Promise.race([lib.recognize(dataUrl, 'eng', { logger: () => {} }), timeout]);
+  return String(res && res.data && res.data.text || '').slice(0, 6000);
+}
+
+export async function renderDepositView() {
+  injectDepositStyles();
+  injectV2Styles();
+  const host = document.querySelector('#view');
+  if (!host) return;
+  host.innerHTML = '<div class="mx-auto max-w-md space-y-3"><div class="h-20 skeleton"></div><div class="h-40 skeleton"></div></div>';
+
+  let me;
+  try { me = await api('/api/me', { fresh: true }); } catch (err) {
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Could not load your account</h1><p class="mt-2 text-[12.5px] text-muted">${esc(err && err.message || 'Please try again.')}</p><button class="btn btn-dark btn-sm mt-4" onclick="location.reload()">Retry</button></div></div>`;
+    return;
+  }
+  if (!me || !me.user) {
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Sign in required</h1><p class="mt-2 text-[12.5px] text-muted">Please sign in to open your account.</p><div class="mt-5 flex justify-center gap-2"><a class="btn btn-dark btn-sm" href="/login">Sign in</a><a class="btn btn-ghost btn-sm" href="/signup">Create account</a></div></div></div>`;
+    return;
+  }
+  const user = me.user;
+  if (!user.canTransact && !user.emailVerified) {
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Verify your account first</h1><p class="mt-2 text-[12.5px] text-muted">Deposits unlock once your account is verified on the channel you chose at sign-up. Open the verification link sent to ${esc(user.email)} or start the Telegram bot.</p><a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`;
+    return;
+  }
+
+  const lang = langOf(user);
+  const tr = (k, vars) => tDep(lang, k, vars || {});
+  let providerResp = null;
+  try { providerResp = await api('/api/providers'); } catch (_) { providerResp = null; }
+  const rawList = providerResp && Array.isArray(providerResp.providers) ? providerResp.providers : PROVIDER_DEFAULTS;
+  const allProviders = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS).filter((p) => p.enabled);
+  const walletTrc20 = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.admin_wallet_address)) || FALLBACK.trc20).trim();
+  const walletArb = String((providerResp && (providerResp.admin_usdt_arb || providerResp.admin_usdt_evm || providerResp.admin_evm_address)) || FALLBACK.arb).trim();
+  const walletBtc = String((providerResp && (providerResp.admin_btc_address || providerResp.admin_btc || providerResp.admin_btc_wallet)) || FALLBACK.btc).trim();
+  const walletSolana = String((providerResp && providerResp.admin_usdt_solana) || '').trim();
+
+  /* default currency = account country currency, else locale, else USD */
+  let defaultCur = 'USD';
+  try {
+    const mapped = findCurrencyForCountry(user.country || '');
+    if (mapped && CURRENCIES.some((c) => c.code === mapped)) defaultCur = mapped;
+  } catch (_) {}
+  if (defaultCur === 'USD') {
+    try {
+      const reg = (new Intl.Locale(navigator.language || 'en-US')).region || '';
+      const m2 = reg ? findCurrencyForCountry(reg) : '';
+      if (m2 && CURRENCIES.some((c) => c.code === m2)) defaultCur = m2;
+    } catch (_) {}
+  }
+
+  const state = {
+    step: 1,
+    currency: defaultCur,
+    coin: 'USDT',
+    network: 'trc20',
+    amountUsd: '',
+    provider: 'direct',
+    orderId: (() => {
+      try {
+        const k = 'ap_fund_order_v2';
+        const saved = sessionStorage.getItem(k);
+        if (saved) return saved;
+        const id = 'AP' + Date.now().toString(36).toUpperCase().slice(-6) + Math.random().toString(36).slice(2, 4).toUpperCase();
+        sessionStorage.setItem(k, id);
+        return id;
+      } catch (_) { return 'AP' + Math.random().toString(36).slice(2, 9).toUpperCase(); }
+    })(),
+    rate: null,
+    fxMeta: null,
+    slip: null,
+    slipName: '',
+    slipType: '',
+    detectedAmount: 0,
+    directRevealed: false,
+    verify: false
+  };
+
+  const walletFor = (net) => {
+    if (net === 'trc20') return walletTrc20;
+    if (net === 'btc') return walletBtc;
+    if (net === 'solana') return walletSolana || walletTrc20;
+    return walletArb;
+  };
+  const networksForCoin = (coin) => (NETWORKS[coin] || NETWORKS.USDT).filter((n) => !n.requiresSolana || walletSolana);
+  const slipNetwork = (net) => (net === 'btc' ? 'btc' : net === 'trc20' || net === 'solana' ? 'trc20' : 'arb');
+
+  /* ---- live FX via worker /api/fx ---- */
+  let fxSeq = 0;
+  const fxCache = {};
+  async function loadFx(currency) {
+    const code = String(currency || 'USD').toUpperCase();
+    if (code === 'USD') { state.rate = 1; state.fxMeta = { source: 'USD', updated_at: new Date().toISOString() }; return 1; }
+    if (fxCache[code]) { state.rate = fxCache[code].rate; state.fxMeta = fxCache[code]; return state.rate; }
+    const seq = ++fxSeq;
+    try {
+      const r = await api(`/api/fx?from=USD&to=${encodeURIComponent(code)}`);
+      if (seq !== fxSeq) return state.rate;
+      if (r && r.ok && Number(r.rate) > 0) {
+        fxCache[code] = { rate: Number(r.rate), source: r.source || '', updated_at: r.updated_at || '' };
+        state.rate = Number(r.rate);
+        state.fxMeta = fxCache[code];
+        return state.rate;
+      }
+    } catch (_) {}
+    return state.rate;
+  }
+  function fxLineHtml() {
+    const usd = Number(state.amountUsd) || 0;
+    const cur = state.currency;
+    if (!(usd > 0)) return L(lang, 'Enter an amount to see the local-currency equivalent.', 'Digite um valor para ver o equivalente em moeda local.');
+    if (!state.rate) return L(lang, 'Fetching live exchange rate…', 'Buscando cotação ao vivo…');
+    const local = usd * state.rate;
+    const meta = state.fxMeta || {};
+    return `≈ ${esc(fmtLocal(local, cur))}<small>1 USD = ${Number(state.rate).toFixed(4)} ${esc(cur)} · ${esc(L(lang, 'live rate', 'cotação ao vivo'))}${meta.source ? ' · ' + esc(meta.source) : ''}</small>`;
+  }
+  function paintFxLine() {
+    const el = host.querySelector('[data-fx-line]');
+    if (el) el.innerHTML = fxLineHtml();
+  }
+
+  /* ------------------------------------------------------------- STEP 1 */
+  function renderStep1() {
+    state.step = 1;
+    state.verify = false;
+    const nets = networksForCoin(state.coin);
+    if (!nets.some((n) => n.value === state.network)) state.network = nets[0].value;
+    host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
+      <section class="ap-fund-hero">
+        <h1 class="display">Fund Account</h1>
+        <p>Buy &amp; send crypto instantly via embedded exchange integration. Deposit directly to your secure balance.</p>
+      </section>
+      <a class="ap-fund-back" href="/dashboard">← Dashboard</a>
+      <div class="ap-fund-card">
+        <div data-cur-host></div>
+        <div data-coin-host></div>
+        <div data-net-host></div>
+        <label class="ap-dep-label" for="ap-usd-input">${esc(L(lang, 'AMOUNT (USD)', 'VALOR (USD)'))}</label>
+        <div class="ap-amt-box"><span>$</span><input id="ap-usd-input" data-usd-input type="number" min="1" step="0.01" inputmode="decimal" placeholder="500" value="${esc(state.amountUsd)}" /></div>
+        <div class="ap-fx-line" data-fx-line></div>
+        <button type="button" class="ap-dep-purple ap-fund-btn" data-step1-continue>${esc(L(lang, 'Continue', 'Continuar'))}</button>
+        <button type="button" class="ap-fund-secondary" data-crypto-slip>${esc(L(lang, 'I will send with crypto deposit', 'Vou enviar com depósito em cripto'))}</button>
+      </div>
+      <div class="ap-fund-links">
+        <a href="/history">${esc(L(lang, 'Deposit history', 'Histórico de depósitos'))}</a>
+        <button type="button" data-open-verify>${esc(L(lang, 'I have sent — Verify deposit', 'Já enviei — Verificar depósito'))}</button>
+      </div>
+    </div>`;
+
+    createCurrencyDropdown(host.querySelector('[data-cur-host]'), {
+      label: L(lang, 'COUNTRY', 'PAÍS'),
+      value: state.currency,
+      onChange: async (code) => {
+        state.currency = String(code || 'USD').toUpperCase();
+        try { localStorage.setItem('ap_deposit_currency', state.currency); } catch (_) {}
+        state.rate = null;
+        paintFxLine();
+        await loadFx(state.currency);
+        paintFxLine();
+      }
+    });
+    makeSelect(host.querySelector('[data-coin-host]'), {
+      label: L(lang, 'PAYMENT METHOD', 'MÉTODO DE PAGAMENTO'),
+      placeholder: L(lang, 'Select payment method', 'Selecione o método'),
+      options: COINS,
+      value: state.coin,
+      onChange: (v) => {
+        state.coin = v;
+        const list = networksForCoin(v);
+        state.network = list[0].value;
+        renderStep1();
+      }
+    });
+    makeSelect(host.querySelector('[data-net-host]'), {
+      label: L(lang, 'NETWORK', 'REDE'),
+      placeholder: L(lang, 'Select network', 'Selecione a rede'),
+      options: nets.map((n) => ({ value: n.value, label: n.label, sub: n.sub, icon: n.icon })),
+      value: state.network,
+      onChange: (v) => { state.network = v; }
+    });
+    const amt = host.querySelector('[data-usd-input]');
+    amt.oninput = () => { state.amountUsd = amt.value; paintFxLine(); };
+    paintFxLine();
+    if (!state.rate) loadFx(state.currency).then(paintFxLine);
+    host.querySelector('[data-step1-continue]').onclick = async () => {
+      const usd = Number(amt.value);
+      if (!(usd > 0)) { toast(L(lang, 'Enter the amount in USD.', 'Digite o valor em USD.'), 'err'); amt.focus(); return; }
+      state.amountUsd = String(usd);
+      if (!state.rate) await loadFx(state.currency);
+      renderStep2();
+    };
+    host.querySelector('[data-crypto-slip]').onclick = async () => {
+      const usd = Number(amt.value);
+      if (usd > 0) state.amountUsd = String(usd);
+      if (!state.rate) await loadFx(state.currency);
+      state.provider = 'direct';
+      state.directRevealed = true;
+      renderStep2();
+    };
+    host.querySelector('[data-open-verify]').onclick = () => renderVerify(null);
+  }
+
+  /* ------------------------------------------------------------- STEP 2 */
+  function providerOptions() {
+    const opts = [{
+      value: 'direct',
+      label: L(lang, 'Direct crypto deposit', 'Depósito direto em cripto'),
+      sub: L(lang, 'Send to the AssetPulse admin address', 'Enviar para o endereço admin da AssetPulse'),
+      logoHtml: `<span class="ap-sel-ico" style="background:#ede9fe;color:#5b21b6">AP</span>`,
+      search: 'direct crypto deposit admin address'
+    }];
+    for (const p of allProviders) {
+      opts.push({
+        value: p.id,
+        label: p.name,
+        sub: `${p.best_for || ''}${p.fee ? ' · ' + p.fee : ''}${p.time ? ' · ' + p.time : ''}`,
+        right: p.rating ? `★ ${Number(p.rating).toFixed(1)}` : '',
+        logoHtml: providerLogoHtml(p, 30),
+        search: `${p.name} ${p.best_for || ''} ${p.methods || ''} ${p.countries || ''}`
+      });
+    }
+    return opts;
+  }
+
+  function renderStep2() {
+    state.step = 2;
+    state.verify = false;
+    state.directRevealed = state.provider === 'direct' ? state.directRevealed : false;
+    const usd = Number(state.amountUsd) || 0;
+    const rate = state.rate || 1;
+    const local = usd * rate;
+    const netLabel = NETWORK_DISPLAY[state.network] || state.network;
+    const netFull = NETWORK_LABEL[state.network] || netLabel;
+    const netAddr = walletFor(state.network);
+    host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
+      <div class="ap-pay-top"><span class="ap-pay-logo"><img src="/assets/app-icon.png" alt="Assetpulse" /></span><b>Assetpulse</b></div>
+      <div class="ap-pay-card">
+        <div class="ap-pay-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6 15h4"/></svg></div>
+        <div class="ap-pay-kicker">SECURE PAYMENT REQUEST</div>
+        <div class="ap-pay-amount">${esc(L(lang, 'Amount', 'Valor'))}: ${esc(fmtLocal(local, state.currency))}</div>
+        <div class="ap-pay-usd">≈ ${esc(fmtUSD(usd))} USD · ${esc(state.currency)}</div>
+        <div class="ap-pay-meta">Crypto: ${esc(state.coin)}<br/>Network: ${esc(netLabel)}</div>
+        <div class="ap-pay-order">Order <b>#${esc(state.orderId)}</b> · ${esc(L(lang, 'Awaiting payment', 'Aguardando pagamento'))}</div>
+        <div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
+        <div data-prov-host></div>
+        <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>
+        <div class="ap-pay-warn">⚠ <b>warning</b><br/>${esc(L(lang, `Send only ${netLabel} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netLabel} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
+        <div data-direct-host></div>
+        <div class="ap-pay-slip">
+          <div class="ap-pay-slip-head"><b>${esc(L(lang, 'Upload payment slip', 'Enviar comprovante'))}</b><span class="ap-pay-badge">${esc(L(lang, 'Required', 'Obrigatório'))}</span></div>
+          <input type="file" accept="image/*" capture="environment" data-slip-photo style="display:none" />
+          <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" data-slip-file style="display:none" />
+          <div class="ap-pay-btns">
+            <button type="button" class="primary" data-slip-take>${esc(L(lang, 'Take photo of slip', 'Tirar foto do comprovante'))}</button>
+            <button type="button" data-slip-choose>${esc(L(lang, 'Choose file', 'Escolher arquivo'))}<br/><span style="font-weight:600;font-size:11px">(JPG/PNG/WebP/PDF)</span></button>
+          </div>
+          <div data-slip-name style="font-size:11.5px;color:#4b5563;margin-top:8px"></div>
+          <div data-slip-preview></div>
+          <div class="ap-pay-slip-status" data-slip-status style="display:none"></div>
+          <button type="button" class="ap-dep-purple ap-fund-btn" data-slip-submit style="display:none;margin-top:12px;padding:12px 14px;font-size:13px">${esc(L(lang, 'Upload slip for confirmation', 'Enviar comprovante para confirmação'))}</button>
+        </div>
+        <button type="button" class="ap-livechat-inline" data-inline-livechat><span class="ap-lc-txt">👋 Livechat</span><span class="ap-lc-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.9A8 8 0 1 1 21 12z"/></svg></span></button>
+        <div class="ap-pay-note">${esc(L(lang, 'Notifications enabled for payment updates.', 'Notificações ativadas para atualizações do pagamento.'))}</div>
+        <div style="margin-top:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <button type="button" class="ap-ib-btn" data-step2-back>← ${esc(L(lang, 'Back', 'Voltar'))}</button>
+          <button type="button" class="ap-ib-btn" data-open-verify2>${esc(L(lang, 'I have sent — Verify deposit', 'Já enviei — Verificar depósito'))}</button>
+        </div>
+      </div>
+    </div>`;
+
+    const sel = makeSelect(host.querySelector('[data-prov-host]'), {
+      placeholder: L(lang, 'Select a payment provider', 'Selecione um provedor de pagamento'),
+      searchPlaceholder: L(lang, 'Search provider...', 'Buscar provedor...'),
+      options: providerOptions(),
+      value: state.provider,
+      searchable: true,
+      emptyText: L(lang, 'No provider matches your search.', 'Nenhum provedor encontrado.'),
+      onChange: (v) => {
+        state.provider = v;
+        state.directRevealed = v === 'direct';
+        paintDirect();
+      }
+    });
+    state._providerSelect = sel;
+
+    const directHost = host.querySelector('[data-direct-host]');
+    const paintDirect = () => {
+      if (state.provider !== 'direct' || !state.directRevealed) { directHost.innerHTML = ''; return; }
+      directHost.innerHTML = `<div class="ap-direct-box">
+        <div style="font-size:12px;font-weight:800;color:#5b21b6">${esc(L(lang, 'AssetPulse Secure Wallet', 'Carteira Segura AssetPulse'))}</div>
+        <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, `Send ${state.coin} on ${netFull} to this address:`, `Envie ${state.coin} na rede ${netFull} para este endereço:`))}</div>
+        <div class="addr" data-direct-addr>${esc(netAddr)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="ap-ib-btn" data-direct-copy style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy address', 'Copiar endereço'))}</button>
+        </div>
+        <div class="ap-dep-warn" style="margin-top:10px">${esc(L(lang, `Send ONLY ${state.coin} on ${netFull} (${netLabel}), or funds will be lost.`, `Envie SOMENTE ${state.coin} na rede ${netFull} (${netLabel}), ou os fundos serão perdidos.`))}</div>
+        <div class="ap-dep-note" style="margin-top:8px">${esc(L(lang, 'After sending, upload your payment slip below so we can confirm the exact amount.', 'Após enviar, envie o comprovante abaixo para confirmarmos o valor exato.'))}</div>
+      </div>`;
+      const cp = directHost.querySelector('[data-direct-copy]');
+      if (cp) cp.onclick = async () => {
+        const ok = await copyToClipboard(netAddr);
+        toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err');
+        if (ok) cp.textContent = '✓ ' + L(lang, 'Copied', 'Copiado');
+      };
+    };
+    paintDirect();
+
+    /* provider continue */
+    host.querySelector('[data-pay-continue]').onclick = () => {
+      if (!(usd > 0)) { toast(L(lang, 'Enter the amount in USD on the previous step.', 'Digite o valor em USD na etapa anterior.'), 'err'); return; }
+      if (state.provider === 'direct') {
+        state.directRevealed = true;
+        paintDirect();
+        try { directHost.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
+        return;
+      }
+      const p = allProviders.find((x) => x.id === state.provider);
+      if (!p) { toast(L(lang, 'Choose a payment provider.', 'Escolha um provedor de pagamento.'), 'err'); return; }
+      const mappedNet = slipNetwork(state.network);
+      let target = '';
+      try {
+        target = buildProviderTargetUrl(p, {
+          address: netAddr, network: mappedNet,
+          walletTrc20, walletArb, walletBtc, walletSolana,
+          fiatCurrency: state.currency, currency: state.currency,
+          fiatAmount: Math.round(local * 100) / 100, amount: usd, lang
+        });
+      } catch (_) {}
+      const prov = target && /^https?:\/\//i.test(target) ? { ...p, launch_url: target, website: target } : p;
+      openInternalBrowserTab({
+        provider: prov,
+        walletAddress: netAddr,
+        network: mappedNet,
+        walletTrc20, walletArb, walletBtc, walletSolana,
+        lang,
+        fiatCurrency: state.currency,
+        amount: usd,
+        onClose: () => {},
+        onSent: (used) => renderVerify(used || p)
+      });
+    };
+
+    /* slip upload */
+    const photoInput = host.querySelector('[data-slip-photo]');
+    const fileInput = host.querySelector('[data-slip-file]');
+    const nameEl = host.querySelector('[data-slip-name]');
+    const previewEl = host.querySelector('[data-slip-preview]');
+    const statusEl = host.querySelector('[data-slip-status]');
+    const submitBtn = host.querySelector('[data-slip-submit]');
+    const setSlipStatus = (kind, msg) => {
+      statusEl.style.display = msg ? 'block' : 'none';
+      statusEl.className = 'ap-pay-slip-status' + (kind === 'ok' ? ' ok' : kind === 'err' ? ' err' : '');
+      statusEl.textContent = msg || '';
+    };
+    const scanSlip = async (extra) => api('/api/crypto-slip-deposits/scan', {
+      method: 'POST',
+      body: JSON.stringify({ network: slipNetwork(state.network), slip: state.slip, ...(extra || {}) })
+    });
+    const handleSlip = async (file) => {
+      if (!file) return;
+      const isPdf = /pdf$/i.test(file.type || '') || /\.pdf$/i.test(file.name || '');
+      const isImg = /^image\/(png|jpe?g|webp)$/i.test(file.type || '') || /\.(png|jpe?g|webp)$/i.test(file.name || '');
+      if (!isPdf && !isImg) { setSlipStatus('err', L(lang, 'Choose a JPG, PNG, WebP image or a PDF file.', 'Escolha uma imagem JPG, PNG, WebP ou um PDF.')); return; }
+      try {
+        state.slipName = file.name || (isPdf ? 'payment-slip.pdf' : 'payment-slip.jpg');
+        state.slipType = isPdf ? 'application/pdf' : 'image/jpeg';
+        state.detectedAmount = 0;
+        nameEl.textContent = state.slipName;
+        if (isPdf) {
+          if (file.size > 8 * 1024 * 1024) { setSlipStatus('err', L(lang, 'That PDF is too large — keep it under 8 MB.', 'Esse PDF é muito grande — mantenha abaixo de 8 MB.')); return; }
+          state.slip = await readFileDataUrl(file);
+          previewEl.innerHTML = '';
+          submitBtn.style.display = 'block';
+          setSlipStatus('', L(lang, 'PDF attached. Tap “Upload slip for confirmation”.', 'PDF anexado. Toque em “Enviar comprovante para confirmação”.'));
+          return;
+        }
+        state.slip = await compressImage(file, 1400, 0.82);
+        previewEl.innerHTML = `<img src="${state.slip}" alt="Payment slip preview" />`;
+        submitBtn.style.display = 'block';
+        setSlipStatus('', L(lang, 'Reading the slip amount…', 'Lendo o valor do comprovante…'));
+        let scan = null;
+        try { scan = await scanSlip(); } catch (err1) {
+          const m1 = String(err1 && err1.message || '');
+          if (!/amount|clearer|visible|read|scan|slip|try again|moment|network|internal|save/i.test(m1)) throw err1;
+          try {
+            const ocr = await clientOcr(state.slip);
+            if (!ocr || !ocr.trim()) throw err1;
+            scan = await scanSlip({ ocr_text: ocr });
+          } catch (err2) { throw err2 && err2.status === 422 ? err2 : err1; }
+        }
+        const det = Number(scan && scan.amount || 0);
+        if (det > 0) {
+          state.detectedAmount = det;
+          setSlipStatus('ok', L(lang, `Amount detected: ${det.toFixed(2)} ${state.coin === 'BTC' ? 'BTC' : 'USDT'}. Tap “Upload slip for confirmation”.`, `Valor detectado: ${det.toFixed(2)} ${state.coin === 'BTC' ? 'BTC' : 'USDT'}. Toque em “Enviar comprovante para confirmação”.`));
+        } else {
+          setSlipStatus('', L(lang, 'Tap “Upload slip for confirmation”.', 'Toque em “Enviar comprovante para confirmação”.'));
+        }
+      } catch (err) {
+        const m = String(err && err.message || '');
+        setSlipStatus('err', /amount|clearer|visible|read|scan|slip/i.test(m)
+          ? L(lang, 'We could not see the amount in that picture. Please upload a clearer picture that shows the deposit amount.', 'Não conseguimos ver o valor nessa imagem. Envie uma foto mais nítida mostrando o valor do depósito.')
+          : (m && !/internal error/i.test(m) ? m : L(lang, 'Could not read that file. Please try another one.', 'Não foi possível ler esse arquivo. Tente outro.')));
+      }
+    };
+    host.querySelector('[data-slip-take]').onclick = () => photoInput.click();
+    host.querySelector('[data-slip-choose]').onclick = () => fileInput.click();
+    photoInput.onchange = () => { const f = photoInput.files && photoInput.files[0]; photoInput.value = ''; handleSlip(f); };
+    fileInput.onchange = () => { const f = fileInput.files && fileInput.files[0]; fileInput.value = ''; handleSlip(f); };
+
+    submitBtn.onclick = async () => {
+      if (!state.slip) { setSlipStatus('err', L(lang, 'Choose a payment slip first.', 'Escolha um comprovante primeiro.')); return; }
+      submitBtn.disabled = true;
+      const oldText = submitBtn.textContent;
+      submitBtn.textContent = L(lang, 'Uploading…', 'Enviando…');
+      try {
+        let res;
+        const provObj = allProviders.find((x) => x.id === state.provider);
+        const provName = state.provider === 'direct' ? 'Crypto deposit' : (provObj ? provObj.name : 'Crypto deposit');
+        if (state.slipType === 'application/pdf') {
+          res = await api('/api/provider-deposits', {
+            method: 'POST',
+            body: JSON.stringify({
+              provider: provName, provider_id: state.provider === 'direct' ? '' : state.provider,
+              network: slipNetwork(state.network), asset: state.coin === 'BTC' ? 'BTC' : state.coin,
+              amount: state.detectedAmount > 0 ? state.detectedAmount : usd,
+              fiat_amount: Math.round(local * 100) / 100, fiat_currency: state.currency,
+              slip: state.slip, slip_name: state.slipName
+            })
+          });
+        } else {
+          let ocr = '';
+          if (!(state.detectedAmount > 0)) { try { ocr = await clientOcr(state.slip); } catch (_) {} }
+          try {
+            res = await api('/api/crypto-slip-deposits', {
+              method: 'POST',
+              body: JSON.stringify({
+                network: slipNetwork(state.network),
+                slip: state.slip,
+                ...(state.detectedAmount > 0 ? { amount: state.detectedAmount } : (usd > 0 ? { amount: usd } : {})),
+                ...(ocr ? { ocr_text: ocr } : {})
+              })
+            });
+          } catch (e1) {
+            const m1 = String(e1 && e1.message || '');
+            if (!/amount|clearer|visible|read|scan|slip|try again|moment|network/i.test(m1) || !ocr) throw e1;
+            res = await api('/api/provider-deposits', {
+              method: 'POST',
+              body: JSON.stringify({
+                provider: provName, provider_id: state.provider === 'direct' ? '' : state.provider,
+                network: slipNetwork(state.network), asset: state.coin === 'BTC' ? 'BTC' : state.coin,
+                amount: usd, fiat_amount: Math.round(local * 100) / 100, fiat_currency: state.currency,
+                slip: state.slip, slip_name: state.slipName
+              })
+            });
+          }
+        }
+        const det = Number(res && res.deposit && res.deposit.amount || res && res.amount || state.detectedAmount || usd);
+        setSlipStatus('ok', L(lang, `Payment slip received${det > 0 ? ` (${det.toFixed(2)} ${state.coin === 'BTC' ? 'BTC' : 'USDT'})` : ''}. Your deposit is pending admin approval — you will be notified once it is credited.`, `Comprovante recebido${det > 0 ? ` (${det.toFixed(2)} ${state.coin === 'BTC' ? 'BTC' : 'USDT'})` : ''}. Seu depósito está aguardando aprovação do admin — você será notificado quando for creditado.`));
+        submitBtn.style.display = 'none';
+        try { api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount: det, asset: state.coin === 'BTC' ? 'BTC' : 'USDT', network: slipNetwork(state.network) }) }).catch(() => {}); } catch (_) {}
+      } catch (err) {
+        const m = String(err && err.message || '');
+        setSlipStatus('err', /amount|clearer|visible|read|scan|slip/i.test(m)
+          ? L(lang, 'We could not see the deposit amount in that picture. Please upload a clearer picture that clearly shows the amount you sent.', 'Não conseguimos ver o valor do depósito nessa imagem. Envie uma foto mais nítida mostrando o valor enviado.')
+          : (m || L(lang, 'Could not upload the slip. Please try again.', 'Não foi possível enviar o comprovante. Tente novamente.')));
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = oldText;
+      }
+    };
+
+    host.querySelector('[data-inline-livechat]').onclick = () => {
+      try { if (typeof window.openSupportChat === 'function') return window.openSupportChat(); } catch (_) {}
+      location.href = '/chat';
+    };
+    host.querySelector('[data-step2-back]').onclick = () => renderStep1();
+    host.querySelector('[data-open-verify2]').onclick = () => renderVerify(allProviders.find((x) => x.id === state.provider) || null);
+  }
+
+  /* -------------------------------------------------------- VERIFY screen */
+  function renderVerify(usedProvider) {
+    state.verify = true;
+    let selectedId = usedProvider && usedProvider.id ? usedProvider.id : '';
+    let lastTx = '';
+    let pollTimer = null;
+    const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+    host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
+      <div class="ap-fund-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+          <button type="button" class="ap-ib-btn" data-verify-back>← ${esc(L(lang, 'Back to Fund Account', 'Voltar para Fund Account'))}</button>
+          <span style="font-size:11px;color:#64748b">#${esc(state.orderId)}</span>
+        </div>
+        <h1 class="display" style="font-size:20px;font-weight:800;color:#111418">${esc(tr('verifyTitle'))}</h1>
+        <div style="margin-top:14px" data-verify-dd></div>
+        <div style="margin-top:12px">
+          <label class="ap-dep-label">${esc(tr('networkLabel'))}</label>
+          <select class="ap-dep-select" data-v-network>
+            <option value="trc20">${esc(tr('networkTrc20'))}</option>
+            <option value="arb">${esc(tr('networkArb'))}</option>
+            <option value="btc">${esc(tr('networkBtc'))}</option>
+          </select>
+        </div>
+        <div style="margin-top:12px">
+          <label class="ap-dep-label">${esc(tr('amountSent'))}</label>
+          <input class="ap-dep-select" data-v-amount type="number" min="0" step="0.01" value="${esc(state.amountUsd || '')}" placeholder="100.00" />
+        </div>
+        <div style="margin-top:12px">
+          <label class="ap-dep-label">${esc(tr('txHash'))}</label>
+          <input class="ap-dep-select" data-v-tx placeholder="64-character TRON TX hash or 0x…" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
+        </div>
+        <button type="button" class="ap-dep-purple ap-fund-btn" data-v-submit>${esc(tr('submitVerification'))}</button>
+        <div data-v-status style="margin-top:12px"></div>
+      </div>
+    </div>`;
+    const ddHost = host.querySelector('[data-verify-dd]');
+    const dd = createProviderDropdown(ddHost, {
+      providers: allProviders.slice(), value: selectedId, label: tr('providerUsed'), placeholder: tr('providerUsed'),
+      searchPlaceholder: tr('searchProvider'), t: (k) => tr(k), allowOther: true,
+      onChange: (id) => { selectedId = id; }
+    });
+    if (usedProvider && usedProvider.id === 'other') dd.setValue('other');
+    const statusBox = host.querySelector('[data-v-status]');
+    const paintStatus = (kind, title, message, extra = '') => {
+      const c = kind === 'ok' ? ['#ecfdf5', '#a7f3d0', '#065f46'] : kind === 'err' ? ['#fef2f2', '#fecaca', '#991b1b'] : ['#fffbeb', '#fde68a', '#92400e'];
+      statusBox.innerHTML = `<div style="border:1px solid ${c[1]};background:${c[0]};color:${c[2]};border-radius:12px;padding:12px;font-size:12px;line-height:1.55"><div style="font-weight:800;margin-bottom:3px">${esc(title)}</div><div>${esc(message)}</div>${extra || ''}</div>`;
+    };
+    const txLink = (txHash) => {
+      if (!txHash) return '';
+      const net = (host.querySelector('[data-v-network]') || {}).value || 'trc20';
+      const url = net === 'arb' ? `https://arbiscan.io/tx/${encodeURIComponent(txHash)}` : net === 'btc' ? `https://mempool.space/tx/${encodeURIComponent(txHash)}` : `https://tronscan.org/#/transaction/${encodeURIComponent(txHash.replace(/^0x/i, ''))}`;
+      return `<div style="margin-top:6px"><a href="${url}" target="_blank" rel="noopener" style="text-decoration:underline;word-break:break-all">${esc(txHash)} ↗</a></div>`;
+    };
+    const poll = (txHash) => {
+      stopPoll();
+      pollTimer = setInterval(async () => {
+        try {
+          const net = (host.querySelector('[data-v-network]') || {}).value || 'trc20';
+          const r = await api(`/api/deposit-status?txHash=${encodeURIComponent(txHash)}&network=${encodeURIComponent(net)}`);
+          if (r && r.status === 'COMPLETED') { stopPoll(); paintStatus('ok', tr('verifiedTitle'), r.message || tr('verifiedTitle'), txLink(txHash)); }
+          else if (r && (r.status === 'FAILED' || r.status === 'REJECTED')) { stopPoll(); paintStatus('err', tr('failedTitle'), r.message || tr('failedTitle'), txLink(txHash)); }
+          else if (r && r.message) paintStatus('pending', tr('pendingTitle'), r.message, txLink(txHash));
+        } catch (_) {}
+      }, 10000);
+    };
+    const submit = async () => {
+      const amount = Number(host.querySelector('[data-v-amount]').value);
+      const txHash = String(host.querySelector('[data-v-tx]').value || '').trim();
+      const netEl = host.querySelector('[data-v-network]');
+      const network = netEl.value === 'arb' ? 'bsc' : (netEl.value === 'btc' ? 'btc' : 'trc20');
+      if (!(amount > 0)) return toast(tr('amountSent') + ' > 0', 'err');
+      if (netEl.value === 'trc20' && !/^[0-9a-fA-F]{64}$/.test(txHash.replace(/^0x/i, ''))) return toast('Invalid TRON transaction hash (64 hex characters).', 'err');
+      if (netEl.value === 'arb' && !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Arbitrum transaction hash (0x + 64 hex).', 'err');
+      if (netEl.value === 'btc' && !/^[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Bitcoin transaction hash (64 hex characters).', 'err');
+      const provObj = allProviders.find((p) => p.id === selectedId);
+      const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : selectedId);
+      lastTx = txHash;
+      const btn = host.querySelector('[data-v-submit]');
+      btn.disabled = true; btn.textContent = '…';
+      paintStatus('pending', tr('pendingTitle'), tr('pendingMsg'), txLink(txHash));
+      try {
+        const r = await api('/api/verify-manual-deposit', { method: 'POST', body: JSON.stringify({ provider: providerName, amount, txHash, network }) });
+        if (r && r.status === 'COMPLETED') { stopPoll(); paintStatus('ok', tr('verifiedTitle'), r.message || 'Deposit verified and credited.', txLink(txHash)); }
+        else if (r && r.status === 'FAILED') { stopPoll(); paintStatus('err', tr('failedTitle'), r.message || 'Verification failed.', txLink(txHash)); }
+        else {
+          paintStatus('pending', tr('pendingTitle'), (r && r.message) || tr('pendingMsg'), txLink(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
+          const retry = statusBox.querySelector('[data-v-retry]'); if (retry) retry.onclick = () => submit();
+          poll(txHash);
+        }
+      } catch (err) {
+        paintStatus('pending', tr('pendingTitle'), (err && err.message) || tr('pendingMsg'), txLink(txHash));
+      } finally { btn.disabled = false; btn.textContent = tr('submitVerification'); }
+    };
+    host.querySelector('[data-v-submit]').onclick = submit;
+    host.querySelector('[data-verify-back]').onclick = () => { stopPoll(); renderStep1(); };
+  }
+
+  renderStep1();
+}

@@ -29346,6 +29346,99 @@ ${esc(body)}`).slice(0, 3800);
   }
   return sent;
 }
+var AP_FX_MEM = { at: 0, rates: null, source: "", updated_at: "" };
+var AP_FX_FALLBACK = { USD: 1, EUR: 0.92, GBP: 0.79, NGN: 1550, BRL: 5.4, CAD: 1.38, AUD: 1.52, INR: 84, JPY: 155, CNY: 7.2, ZAR: 18.2, KES: 129, GHS: 15.2, MXN: 18.5, ARS: 1020, CLP: 970, COP: 4300, PEN: 3.75, AED: 3.6725, TRY: 35, KRW: 1420, SGD: 1.34, HKD: 7.78, NZD: 1.72, PHP: 58, IDR: 16000, MYR: 4.4, THB: 34, VND: 25400, PKR: 278, BDT: 120, LKR: 290, CHF: 0.88, SEK: 10.9, NOK: 11.1, DKK: 7.1, PLN: 4.05, CZK: 23.8, HUF: 390, RON: 4.58, BGN: 1.8, RUB: 100, UAH: 41, EGP: 50, MAD: 10, DZD: 134, TND: 3.15, XOF: 600, XAF: 600, RWF: 1380, UGX: 3700, TZS: 2600, ZMW: 27, MZN: 64, BWP: 13.6, NAD: 18.2, ETB: 125, SLL: 22000, LRD: 190, GMD: 71, MWK: 1730, AOA: 910, MUR: 46, SCR: 14, ILS: 3.7, SAR: 3.75, QAR: 3.64, KWD: 0.308, BHD: 0.377, OMR: 0.385, JOD: 0.71, LBP: 89500, IQD: 1310, IRR: 42000, AFN: 68, PKR_: 278 };
+async function apFxUsdRates(env, force = false) {
+  const now = Date.now();
+  if (!force && AP_FX_MEM.rates && now - AP_FX_MEM.at < 5 * 60 * 1000) return { ...AP_FX_MEM, cached: true };
+  if (!force && env && env.CACHE && typeof env.CACHE.get === "function") {
+    try {
+      const hit = await env.CACHE.get("fx:usd:v2", { type: "json" });
+      if (hit && hit.rates && typeof hit.rates === "object") {
+        AP_FX_MEM = { at: now, rates: hit.rates, source: hit.source || "kv-cache", updated_at: hit.updated_at || "" };
+        return { ...AP_FX_MEM, cached: true };
+      }
+    } catch (_) {}
+  }
+  let rates = null, source = "", updatedAt = "";
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 8000);
+    const r = await fetch("https://open.er-api.com/v6/latest/USD", { headers: { accept: "application/json", "user-agent": "AssetPulse/1.0" }, signal: ctrl.signal });
+    clearTimeout(timer);
+    if (r.ok) {
+      const j = await r.json().catch(() => null);
+      if (j && j.rates && typeof j.rates === "object" && Number(j.rates.EUR) > 0) {
+        rates = j.rates;
+        source = "open.er-api.com";
+        updatedAt = j.time_last_update_utc || (j.time_last_update_unix ? new Date(Number(j.time_last_update_unix) * 1000).toISOString() : "");
+      }
+    }
+  } catch (_) {}
+  if (!rates) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 8000);
+      const r = await fetch("https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json", { headers: { accept: "application/json" }, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        if (j && j.usd && typeof j.usd === "object") {
+          const out = {};
+          for (const [k, v] of Object.entries(j.usd)) {
+            if (typeof v === "number" && v > 0 && /^[a-z]{3}$/.test(k)) out[k.toUpperCase()] = v;
+          }
+          if (Number(out.EUR) > 0) { rates = out; source = "currency-api"; updatedAt = j.date || ""; }
+        }
+      }
+    } catch (_) {}
+  }
+  if (!rates) {
+    rates = { ...AP_FX_FALLBACK };
+    source = "fallback";
+  }
+  AP_FX_MEM = { at: now, rates, source, updated_at: updatedAt };
+  try {
+    if (env && env.CACHE && typeof env.CACHE.put === "function") {
+      await env.CACHE.put("fx:usd:v2", JSON.stringify({ rates, source, updated_at: updatedAt }), { expirationTtl: 600 });
+    }
+  } catch (_) {}
+  return { ...AP_FX_MEM, cached: false };
+}
+async function apFxRoute(ctx) {
+  const { env, url, path, method, json, bad } = ctx;
+  if (path !== "/api/fx" || method !== "GET") return null;
+  const from = String(url.searchParams.get("from") || url.searchParams.get("base") || "USD").trim().toUpperCase().slice(0, 3);
+  const to = String(url.searchParams.get("to") || url.searchParams.get("quote") || "").trim().toUpperCase().slice(0, 3);
+  if (!/^[A-Z]{3}$/.test(from)) return bad("from must be a 3-letter currency code.", 400);
+  if (to && !/^[A-Z]{3}$/.test(to)) return bad("to must be a 3-letter currency code.", 400);
+  const fx = await apFxUsdRates(env, url.searchParams.get("force") === "1");
+  const rates = fx.rates || {};
+  const fromRate = Number(from === "USD" ? 1 : rates[from]);
+  if (!(fromRate > 0)) return bad(`Unsupported currency ${from}.`, 400);
+  const out = {
+    ok: true,
+    base: from,
+    source: fx.source,
+    updated_at: fx.updated_at || new Date(fx.at).toISOString(),
+    cached: !!fx.cached
+  };
+  if (to) {
+    const toRate = Number(to === "USD" ? 1 : rates[to]);
+    if (!(toRate > 0)) return bad(`Unsupported currency ${to}.`, 400);
+    out.quote = to;
+    out.rate = Math.round((toRate / fromRate) * 1e8) / 1e8;
+    out.inverse = Math.round((fromRate / toRate) * 1e8) / 1e8;
+  } else {
+    const map = {};
+    for (const [k, v] of Object.entries(rates)) {
+      const n = Number(v);
+      if (n > 0) map[k] = Math.round((n / fromRate) * 1e8) / 1e8;
+    }
+    out.rates = map;
+  }
+  return json(out);
+}
 async function apProviderRoutes(ctx) {
   const { request, env, url, path, method, body, json: json4, bad: bad3 } = ctx;
   if (path === "/api/providers" && method === "GET") {
@@ -31246,6 +31339,10 @@ async function api(request, env, url, ctx) {
   {
     const invRes = await apInvoiceRoutes({ request, env, path, method, body, json: json3, bad });
     if (invRes) return invRes;
+  }
+  {
+    const fxRes = await apFxRoute({ request, env, url, path, method, body, json: json3, bad });
+    if (fxRes) return fxRes;
   }
   {
     const provRes = await apProviderRoutes({ request, env, url, path, method, body, json: json3, bad });
