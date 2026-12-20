@@ -17669,10 +17669,15 @@ async function featureAdminRoutes(ctx) {
       return json4({ ok: true, message: "Balance adjusted." });
     }
     if (["BTC", "ETH", "USDT", "BNB"].includes(asset)) {
-      await env.DB.prepare(
-        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)
-         ON CONFLICT(user_id, asset) DO UPDATE SET amount = amount + excluded.amount`
-      ).bind(targetId, asset, amount).run();
+      /* No ON CONFLICT(user_id, asset): the live asset_balances has no unique
+         constraint on (user_id, asset). Update first, insert when absent. */
+      const adj = Number(amount) || 0;
+      const up = await env.DB.prepare(
+        "UPDATE asset_balances SET amount = COALESCE(amount, 0) + ? WHERE user_id = ? AND UPPER(asset) = ?"
+      ).bind(adj, targetId, String(asset).toUpperCase()).run();
+      if (!(Number(up && up.meta && up.meta.changes) > 0)) {
+        await env.DB.prepare("INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?)").bind(targetId, String(asset).toUpperCase(), adj).run();
+      }
       return json4({ ok: true, message: `${asset} balance adjusted.` });
     }
     return bad22("Choose a balance bucket (capital, wab, bonus) or a supported asset.");
@@ -26415,6 +26420,14 @@ function guardDatabase(db, env, ctx) {
   if (!db || db.__apGuarded) return db;
   const guarded = {
     __apGuarded: true,
+    /* Keep the underlying Postgres handle visible. apTronWithTx() checks
+       db.__apPg && db.sql to open a real transaction; without these two
+       properties it silently fell back to autocommit statement-by-statement
+       execution on Postgres, so a failed credit left the deposit marked
+       credited with no ledger row and no balance credit. */
+    __apPg: !!db.__apPg,
+    sql: db.sql || null,
+    connStr: db.connStr || "",
     prepare: /* @__PURE__ */ __name((sql) => makeStatement(db, String(sql), [], env, ctx), "prepare"),
     async batch(statements) {
       const inner = (statements || []).map((s2) => s2 && s2.__inner || s2);
@@ -31747,7 +31760,18 @@ async function apEnsureTronAutoSchema(env) {
     "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_status ON crypto_deposits (status, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_user ON crypto_deposits (user_id, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_crypto_deposits_intent ON crypto_deposits (deposit_intent_id)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_deposit_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_DEPOSIT'"
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_ledger_crypto_deposit_once ON ledger (reference_id) WHERE entry_type = 'CRYPTO_DEPOSIT'",
+    `CREATE TABLE IF NOT EXISTS deposit_credit_marks (
+       kind TEXT NOT NULL,
+       deposit_id BIGINT NOT NULL,
+       user_id BIGINT,
+       asset TEXT,
+       amount DOUBLE PRECISION,
+       tx_hash TEXT,
+       source TEXT,
+       credited_at TEXT DEFAULT (datetime('now')),
+       PRIMARY KEY (kind, deposit_id)
+     )`
   ];
   for (const sql of stmts) {
     try { await env.DB.prepare(sql).run(); } catch (_) {}
@@ -32033,9 +32057,266 @@ async function apTronWithTx(env, fn) {
     const st = env.DB.prepare(sql).bind(...params);
     if (/^\s*SELECT/i.test(sql)) return (await st.all()).results || [];
     const r = await st.run();
+    /* PgStatement.run() returns RETURNING rows in .results with meta.last_row_id
+       = null (it only fills last_row_id for INSERTs without RETURNING), so read
+       .results first — otherwise every "UPDATE ... RETURNING id" looked empty. */
+    if (r && Array.isArray(r.results) && r.results.length) return r.results;
     return r && r.meta && r.meta.last_row_id ? [{ id: r.meta.last_row_id }] : [];
   };
   return await fn(q);
+}
+/* Credit USDT into asset_balances without ON CONFLICT(user_id, asset): the live
+   Postgres asset_balances has no unique constraint on (user_id, asset), so
+   ON CONFLICT raises (see worker-patches/deposit-approval-credit.md). UPDATE
+   first, INSERT only when no row matched. Works inside a transaction (q) and
+   on the plain DB handle. */
+async function apBalanceCreditQ(q, userId, asset, amount) {
+  const a = String(asset || "USDT").toUpperCase();
+  const amt = Number(amount) || 0;
+  if (!(amt > 0)) return { credited: false, rows: 0 };
+  const upd = await q(
+    "UPDATE asset_balances SET amount = COALESCE(amount, 0) + ? WHERE user_id = ? AND UPPER(asset) = ? RETURNING user_id",
+    [amt, userId, a]
+  );
+  if (upd && upd.length) return { credited: true, rows: upd.length, inserted: false };
+  await q(
+    "INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, ?, ?) RETURNING user_id",
+    [userId, a, amt]
+  );
+  return { credited: true, rows: 1, inserted: true };
+}
+async function apCreditUsdtBalance(env, userId, amount) {
+  const amt = Number(amount) || 0;
+  if (!(amt > 0)) return { credited: false };
+  const upd = await env.DB.prepare(
+    "UPDATE asset_balances SET amount = COALESCE(amount, 0) + ? WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+  ).bind(amt, userId).run();
+  if (Number(upd && upd.meta && upd.meta.changes) > 0) return { credited: true, inserted: false };
+  await env.DB.prepare("INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)").bind(userId, amt).run();
+  return { credited: true, inserted: true };
+}
+async function apUsdtBalanceOf(env, userId) {
+  const row = await env.DB.prepare(
+    "SELECT COALESCE(SUM(amount), 0) AS n FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+  ).bind(userId).first().catch(() => null);
+  return Math.round((Number(row && row.n) || 0) * 1e8) / 1e8;
+}
+var apCreditMarksReady = false;
+async function apEnsureDepositCreditMarks(env) {
+  if (apCreditMarksReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS deposit_credit_marks (
+         kind TEXT NOT NULL,
+         deposit_id BIGINT NOT NULL,
+         user_id BIGINT,
+         asset TEXT,
+         amount DOUBLE PRECISION,
+         tx_hash TEXT,
+         source TEXT,
+         credited_at TEXT DEFAULT (datetime('now')),
+         PRIMARY KEY (kind, deposit_id)
+       )`
+    ).run();
+    apCreditMarksReady = true;
+  } catch (_) {}
+}
+async function apMarkDepositCreditQ(q, kind, depositId, userId, amount, txHash, source) {
+  try {
+    await q(
+      `INSERT INTO deposit_credit_marks (kind, deposit_id, user_id, asset, amount, tx_hash, source, credited_at)
+       VALUES (?, ?, ?, 'USDT', ?, ?, ?, datetime('now'))
+       ON CONFLICT (kind, deposit_id) DO NOTHING`,
+      [kind, depositId, userId, Number(amount) || 0, txHash || null, source || "credit"]
+    );
+  } catch (_) {}
+}
+async function apMarkDepositCredit(env, it, source) {
+  try {
+    await apEnsureDepositCreditMarks(env);
+    await env.DB.prepare(
+      `INSERT INTO deposit_credit_marks (kind, deposit_id, user_id, asset, amount, tx_hash, source, credited_at)
+       VALUES (?, ?, ?, 'USDT', ?, ?, ?, datetime('now'))
+       ON CONFLICT (kind, deposit_id) DO NOTHING`
+    ).bind(it.kind, it.id, it.user_id, Number(it.amount) || 0, it.tx_hash || null, source || "repair").run();
+  } catch (_) {}
+}
+/* =========================================================================
+   Self-healing deposit credit repair
+   -------------------------------------------------------------------------
+   Invariant: every credited crypto_deposits row and every approved
+   pix_deposits row has exactly one ledger row (bucket 'deposit', asset
+   'USDT', exact amount) and the user's asset_balances USDT sum includes that
+   amount. This scans for credited deposits whose ledger row or balance credit
+   is missing and repairs it exactly once (guarded by the unique ledger
+   index and the deposit_credit_marks marker table).
+   - Missing ledger row  -> the old credit path stopped before writing it, so
+     the deposit was never credited: insert the ledger row AND credit the
+     exact amount to asset_balances.
+   - Ledger row present but no marker -> compute the user's shortfall
+     (deposited USDT minus converted-out USDT minus current asset_balances);
+     only credit deposits the shortfall actually covers, then mark the rest as
+     already reflected. Never credits more than the shortfall.
+   ========================================================================= */
+var AP_CREDIT_REPAIR_KEY = "deposit_credit_repair_last";
+var apCreditRepairAt = 0;
+async function apRepairDepositCredits(env, opts = {}) {
+  await apEnsureDepositCreditMarks(env);
+  const out = {
+    ok: true, at: apUtcNowStr(), dry_run: !!opts.dry_run,
+    scanned: 0, ledger_inserted: 0, repaired_count: 0, repaired_total_usdt: 0, repaired_max_usdt: 0,
+    repaired: [], marked_only: 0, already_ok: 0, shortfall_remaining: 0, errors: []
+  };
+  const onlyUser = Number(opts.userId) || 0;
+  const onlyKind = opts.kind ? String(opts.kind) : null;
+  const onlyId = Number(opts.depositId) || 0;
+  const items = [];
+  try {
+    if (!onlyKind || onlyKind === "crypto") {
+      let sql = "SELECT id, user_id, confirmed_micro, confirmed_amount_usdt, tx_hash FROM crypto_deposits WHERE LOWER(TRIM(COALESCE(status, ''))) = 'credited' AND user_id IS NOT NULL";
+      const params = [];
+      if (onlyUser) { sql += " AND user_id = ?"; params.push(onlyUser); }
+      if (onlyId) { sql += " AND id = ?"; params.push(onlyId); }
+      const r = await env.DB.prepare(sql).bind(...params).all().catch(() => ({ results: [] }));
+      for (const d of r.results || []) {
+        const micro = BigInt(String(d.confirmed_micro || apDecimalToMicro(d.confirmed_amount_usdt) || "0"));
+        if (micro <= 0n) continue;
+        items.push({ kind: "crypto", id: Number(d.id), user_id: Number(d.user_id), amount: Number(apMicroToTrim(micro)), micro: String(micro), tx_hash: d.tx_hash || null, entry: "CRYPTO_DEPOSIT" });
+      }
+    }
+    if (!onlyKind || onlyKind === "pix") {
+      let sql = "SELECT id, user_id, usdt_received, credited_usdt, payout_hash FROM pix_deposits WHERE LOWER(TRIM(COALESCE(status, ''))) = 'approved' AND user_id IS NOT NULL";
+      const params = [];
+      if (onlyUser) { sql += " AND user_id = ?"; params.push(onlyUser); }
+      if (onlyId) { sql += " AND id = ?"; params.push(onlyId); }
+      const r = await env.DB.prepare(sql).bind(...params).all().catch(() => ({ results: [] }));
+      for (const d of r.results || []) {
+        const raw = d.credited_usdt !== null && d.credited_usdt !== undefined && String(d.credited_usdt) !== "" ? d.credited_usdt : d.usdt_received;
+        const amt = Number(raw);
+        if (!(amt > 0)) continue;
+        items.push({ kind: "pix", id: Number(d.id), user_id: Number(d.user_id), amount: Math.round(amt * 1e6) / 1e6, micro: String(apDecimalToMicro(amt) || "0"), tx_hash: d.payout_hash || null, entry: "PIX_DEPOSIT" });
+      }
+    }
+  } catch (e) {
+    out.ok = false;
+    out.errors.push("scan: " + String(e && e.message || e).slice(0, 160));
+    return out;
+  }
+  out.scanned = items.length;
+  const marks = new Set();
+  try {
+    const mr = await env.DB.prepare("SELECT kind, deposit_id FROM deposit_credit_marks").all();
+    for (const m of mr.results || []) marks.add(`${m.kind}:${m.deposit_id}`);
+  } catch (_) {}
+  const unmarkedWithLedger = [];
+  for (const it of items) {
+    const hasMark = marks.has(`${it.kind}:${it.id}`);
+    let ledgerRow = null;
+    try {
+      ledgerRow = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = ? AND reference_id = ? LIMIT 1").bind(it.entry, it.id).first().catch(() => null);
+    } catch (_) { ledgerRow = null; }
+    if (ledgerRow) {
+      if (hasMark) { out.already_ok++; continue; }
+      unmarkedWithLedger.push(it);
+      continue;
+    }
+    /* Ledger row missing: this deposit was never credited. Repair it fully. */
+    out.ledger_inserted++;
+    if (out.dry_run) {
+      out.repaired_count++;
+      out.repaired_total_usdt = Math.round((out.repaired_total_usdt + it.amount) * 1e6) / 1e6;
+      out.repaired_max_usdt = Math.max(out.repaired_max_usdt, it.amount);
+      out.repaired.push({ kind: it.kind, deposit_id: it.id, amount: it.amount, action: "ledger+balance" });
+      continue;
+    }
+    try {
+      const kindLabel = it.kind === "crypto" ? "CRYPTO_DEPOSIT" : "PIX_DEPOSIT";
+      await env.DB.prepare(
+        `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+         SELECT ?, 'deposit', ?, ?, 'USDT', ?, ?, ?, ?, 'repair', datetime('now')
+          WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE entry_type = ? AND reference_id = ?)`
+      ).bind(it.user_id, kindLabel, it.amount, `Credit repair — ${it.kind} deposit #${it.id} exact on-chain amount`, it.entry, it.id, it.tx_hash, it.entry, it.id).run();
+      await apCreditUsdtBalance(env, it.user_id, it.amount);
+      await apMarkDepositCredit(env, it, "repair");
+      out.repaired_count++;
+      out.repaired_total_usdt = Math.round((out.repaired_total_usdt + it.amount) * 1e6) / 1e6;
+      out.repaired_max_usdt = Math.max(out.repaired_max_usdt, it.amount);
+      out.repaired.push({ kind: it.kind, deposit_id: it.id, amount: it.amount, action: "ledger+balance" });
+    } catch (e) {
+      if (out.errors.length < 10) out.errors.push(`${it.kind}#${it.id}: ${String(e && e.message || e).slice(0, 140)}`);
+    }
+  }
+  /* Ledger-present but unmarked deposits: only credit what the user's real
+     shortfall covers; otherwise record them as already reflected. */
+  const byUser = new Map();
+  for (const it of unmarkedWithLedger) {
+    if (!byUser.has(it.user_id)) byUser.set(it.user_id, []);
+    byUser.get(it.user_id).push(it);
+  }
+  const TOL = 0.02;
+  for (const [uid, list] of byUser) {
+    try {
+      const aRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'").bind(uid).first().catch(() => null);
+      const dRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE user_id = ? AND bucket = 'deposit' AND UPPER(asset) = 'USDT'").bind(uid).first().catch(() => null);
+      const cRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM ledger WHERE user_id = ? AND kind = 'convert' AND UPPER(asset) = 'USDT'").bind(uid).first().catch(() => null);
+      const A = Number(aRow && aRow.n) || 0;
+      const D = Number(dRow && dRow.n) || 0;
+      const C = Number(cRow && cRow.n) || 0;
+      let shortfall = Math.round((D - C - A) * 1e6) / 1e6;
+      const ordered = list.slice().sort((x, y) => y.id - x.id);
+      for (const it of ordered) {
+        if (shortfall <= TOL) {
+          if (!out.dry_run) await apMarkDepositCredit(env, it, "bootstrap-already-credited");
+          out.marked_only++;
+          continue;
+        }
+        if (it.amount > shortfall + TOL) continue;
+        if (!out.dry_run) {
+          await apCreditUsdtBalance(env, uid, it.amount);
+          await apMarkDepositCredit(env, it, "repair");
+        }
+        shortfall = Math.round((shortfall - it.amount) * 1e6) / 1e6;
+        out.repaired_count++;
+        out.repaired_total_usdt = Math.round((out.repaired_total_usdt + it.amount) * 1e6) / 1e6;
+        out.repaired_max_usdt = Math.max(out.repaired_max_usdt, it.amount);
+        out.repaired.push({ kind: it.kind, deposit_id: it.id, amount: it.amount, action: "balance" });
+      }
+      if (shortfall > TOL) out.shortfall_remaining = Math.round((out.shortfall_remaining + shortfall) * 1e6) / 1e6;
+    } catch (e) {
+      if (out.errors.length < 10) out.errors.push(`user ${uid}: ${String(e && e.message || e).slice(0, 140)}`);
+    }
+  }
+  out.repaired_total_usdt = Math.round(out.repaired_total_usdt * 1e6) / 1e6;
+  out.ok = out.errors.length === 0;
+  return out;
+}
+async function apSaveCreditRepairSummary(env, out) {
+  try {
+    const summary = {
+      at: out.at || apUtcNowStr(), ok: !!out.ok, scanned: out.scanned || 0,
+      ledger_inserted: out.ledger_inserted || 0, repaired_count: out.repaired_count || 0,
+      repaired_total_usdt: out.repaired_total_usdt || 0, repaired_max_usdt: out.repaired_max_usdt || 0,
+      marked_only: out.marked_only || 0, shortfall_remaining: out.shortfall_remaining || 0,
+      errors: (out.errors || []).length
+    };
+    await setSetting2(env, AP_CREDIT_REPAIR_KEY, JSON.stringify(summary));
+    return summary;
+  } catch (_) { return null; }
+}
+async function apLastCreditRepair(env) {
+  try {
+    const raw = await settingFresh(env, AP_CREDIT_REPAIR_KEY, "");
+    if (!raw) return null;
+    return JSON.parse(String(raw));
+  } catch (_) { return null; }
+}
+async function apRepairDepositCreditsCron(env, opts = {}) {
+  const force = !!(opts && opts.force);
+  if (!force && Date.now() - apCreditRepairAt < 120000) return { ok: true, skipped: "throttled" };
+  apCreditRepairAt = Date.now();
+  const out = await apRepairDepositCredits(env, {});
+  await apSaveCreditRepairSummary(env, out);
+  return out;
 }
 async function apTronInsertUnmatched(env, tr) {
   const nowStr = apUtcNowStr();
@@ -32048,6 +32329,7 @@ async function apTronInsertUnmatched(env, tr) {
   return { inserted: !!(res && res.meta && res.meta.changes > 0), amount: amountStr };
 }
 async function apTronCreditTransfer(env, tr) {
+  await apEnsureDepositCreditMarks(env);
   const nowStr = apUtcNowStr();
   const amountStr = apMicroToDecimal(tr.micro);
   const amountNum = Number(amountStr);
@@ -32056,23 +32338,33 @@ async function apTronCreditTransfer(env, tr) {
     out = await apTronWithTx(env, async (q) => {
       const exist = await q("SELECT id, status, user_id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1", [tr.txid]);
       if (exist.length) return { duplicate: true, deposit: exist[0] };
+      /* Scope the intent match safely: exact amount AND the wallet the intent
+         was told to pay AND exactly ONE pending intent with that amount. If two
+         users somehow share the amount, or the wallet differs, do not guess a
+         user — leave the transfer unmatched so the real owner can claim it with
+         their TXID. */
       const intents = await q(
-        `SELECT id, user_id, expected_micro, expires_at FROM deposit_intents
-          WHERE expected_micro = ? AND status = 'pending' AND expires_at > ? ORDER BY id ASC LIMIT 1 FOR UPDATE`,
-        [String(tr.micro), nowStr]
+        `SELECT id, user_id, expected_micro, expires_at, wallet_address FROM deposit_intents
+          WHERE expected_micro = ? AND status = 'pending' AND expires_at > ?
+            AND (wallet_address IS NULL OR wallet_address = '' OR wallet_address = ?)
+          ORDER BY id ASC LIMIT 2 FOR UPDATE`,
+        [String(tr.micro), nowStr, String(tr.to_address || "")]
       );
-      const intent = intents[0] || null;
+      const ambiguous = intents.length > 1;
+      const intent = !ambiguous && intents.length === 1 ? intents[0] : null;
       const status = intent ? "credited" : "unmatched";
       const reason = intent
         ? "Matched pending intent — auto-credited exact on-chain amount"
-        : "No matching active deposit intent (expired or fee-deducted) — claimable with TXID";
+        : ambiguous
+          ? "Several pending intents share this exact amount — left unmatched for TXID claim"
+          : "No matching active deposit intent (expired or fee-deducted) — claimable with TXID";
       const ins = await q(
         `INSERT INTO crypto_deposits (user_id, deposit_intent_id, tx_hash, from_address, to_address, raw_quant, confirmed_amount_usdt, confirmed_micro, status, reason, block_ts, confirmed_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [intent ? intent.user_id : null, intent ? intent.id : null, tr.txid, tr.from_address || null, tr.to_address, tr.raw_quant, amountStr, String(tr.micro), status, reason, tr.block_ts || null, nowStr, nowStr]
       );
       const depId = ins[0] && ins[0].id;
-      if (!intent) return { credited: false, unmatched: true, deposit_id: depId, amount: amountStr, tx_hash: tr.txid };
+      if (!intent) return { credited: false, unmatched: true, deposit_id: depId, amount: amountStr, tx_hash: tr.txid, ambiguous };
       const upd = await q(
         "UPDATE deposit_intents SET status = 'completed', completed_at = ?, tx_hash = ?, credited_amount = ? WHERE id = ? AND status = 'pending' RETURNING id",
         [nowStr, tr.txid, amountStr, intent.id]
@@ -32086,19 +32378,23 @@ async function apTronCreditTransfer(env, tr) {
          VALUES (?, 'deposit', 'CRYPTO_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_DEPOSIT', ?, ?, 'tronscan-auto', ?)`,
         [intent.user_id, amountNum, "USDT TRC20 deposit " + tr.txid.slice(0, 12) + "… (exact on-chain amount)", depId, tr.txid, nowStr]
       );
-      await q(
-        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)
-         ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount`,
-        [intent.user_id, amountNum]
-      );
+      await apBalanceCreditQ(q, intent.user_id, "USDT", amountNum);
+      await apMarkDepositCreditQ(q, "crypto", depId, intent.user_id, amountNum, tr.txid, "tronscan-auto");
       await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, ?) WHERE id = ?", [nowStr, intent.user_id]);
       return { credited: true, deposit_id: depId, intent_id: intent.id, user_id: intent.user_id, amount: amountStr, tx_hash: tr.txid };
     });
   } catch (e) {
-    /* Unique tx_hash race: another isolate processed it first. */
+    const msg = String(e && e.message || e).slice(0, 240);
+    /* Unique tx_hash race: another isolate processed it first. Only treat the
+       existing row as "already done" when its ledger credit really exists;
+       otherwise report the error instead of swallowing it as a duplicate. */
     const ex = await env.DB.prepare("SELECT id, status, user_id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(tr.txid).first().catch(() => null);
-    if (ex) return { duplicate: true, deposit: ex };
-    return { error: String(e && e.message || e).slice(0, 200), tx_hash: tr.txid };
+    if (ex) {
+      const led = await env.DB.prepare("SELECT id FROM ledger WHERE entry_type = 'CRYPTO_DEPOSIT' AND reference_id = ? LIMIT 1").bind(ex.id).first().catch(() => null);
+      if (led) return { duplicate: true, deposit: ex };
+      return { error: msg, tx_hash: tr.txid, deposit_id: ex.id, needs_repair: true };
+    }
+    return { error: msg, tx_hash: tr.txid };
   }
   if (out && out.credited && out.user_id) {
     try {
@@ -32146,7 +32442,8 @@ async function apTronPoll(env, opts = {}) {
     let host = null;
     let httpStatus = 0;
     let keyUsed = false;
-    let transfersFetched = 0, verified = 0, credited = 0, unmatched = 0, duplicate = 0, rejected = 0;
+    let transfersFetched = 0, verified = 0, credited = 0, unmatched = 0, duplicate = 0, rejected = 0, creditErrors = 0;
+    const creditErrorsDetail = [];
     const rejectedReasons = {};
     const lastCredited = [];
     for (let wi = 0; wi < pollWallets.length; wi++) {
@@ -32216,6 +32513,9 @@ async function apTronPoll(env, opts = {}) {
         } else if (res && res.unmatched) {
           unmatched++;
           if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, unmatched: true, deposit_id: res.deposit_id });
+        } else if (res && res.error) {
+          creditErrors++;
+          if (creditErrorsDetail.length < 10) creditErrorsDetail.push({ tx_hash: v.txid, error: String(res.error).slice(0, 160) });
         }
       }
     }
@@ -32236,6 +32536,8 @@ async function apTronPoll(env, opts = {}) {
       credited,
       unmatched,
       duplicate,
+      credit_errors: creditErrors,
+      credit_errors_detail: creditErrorsDetail,
       rejected,
       rejected_reasons: rejectedReasons,
       last_credited: lastCredited,
@@ -32433,9 +32735,29 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
   const existingStatus = String(dep.status || "").trim().toLowerCase();
   if (existingStatus === "credited") {
     if (Number(dep.user_id) === Number(userId)) {
-      const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(userId).first().catch(() => null);
-      const amt = apMicroToTrim(BigInt(String(dep.confirmed_micro || apDecimalToMicro(dep.confirmed_amount_usdt) || "0")));
-      return { ok: true, status: "credited", credited: true, already_credited: true, tx_hash: hash, amount: amt, amount_6dp: apMicroToDecimal(BigInt(String(dep.confirmed_micro || "0"))), deposit_id: dep.id, deposit_intent_id: dep.deposit_intent_id || null, balance_usdt: balRow ? Number(balRow.amount) : undefined, source, message: `${amt} USDT was already credited to your deposit balance.` };
+      const micro0 = BigInt(String(dep.confirmed_micro || apDecimalToMicro(dep.confirmed_amount_usdt) || "0"));
+      const amt = apMicroToTrim(micro0);
+      /* Self-heal: if this credited deposit is missing its ledger row or its
+         USDT balance credit (the old credit path could leave the row credited
+         without crediting asset_balances), repair it exactly once before we
+         report the balance back to the app. */
+      let repaired = false;
+      try {
+        const rep = await apRepairDepositCredits(env, { kind: "crypto", depositId: dep.id, userId, force: true });
+        repaired = !!(rep && rep.repaired_count > 0);
+      } catch (_) {}
+      const balance = await apUsdtBalanceOf(env, userId);
+      const amtNum = Number(amt) || 0;
+      const balanceOk = balance + 1e-6 >= amtNum;
+      return {
+        ok: true, status: "credited", credited: true, already_credited: true, repaired,
+        tx_hash: hash, amount: amt, amount_6dp: apMicroToDecimal(micro0),
+        credited_amount: amt, deposit_id: dep.id, deposit_intent_id: dep.deposit_intent_id || null,
+        balance_usdt: balance, balance_ok: balanceOk, source,
+        message: balanceOk
+          ? `${amt} USDT was already credited to your deposit balance.`
+          : `${amt} USDT was verified on-chain — your deposit balance is being updated now.`
+      };
     }
     return { error: "This transaction has already been claimed.", status: 409 };
   }
@@ -32488,11 +32810,8 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
          VALUES (?, 'deposit', 'CRYPTO_DEPOSIT', ?, 'USDT', ?, 'CRYPTO_DEPOSIT', ?, ?, 'txid-submit', ?)`,
         [userId, amountNum, "USDT TRC20 deposit " + hash.slice(0, 12) + "… (submitted TXID, exact on-chain amount)", row.id, hash, nowStr]
       );
-      await q(
-        `INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)
-         ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount`,
-        [userId, amountNum]
-      );
+      await apBalanceCreditQ(q, userId, "USDT", amountNum);
+      await apMarkDepositCreditQ(q, "crypto", row.id, userId, amountNum, hash, "txid-submit");
       await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, ?) WHERE id = ?", [nowStr, userId]);
       return { credited: true, deposit_id: row.id, intent_id: intent ? intent.id : null, matched_intent: !!intent };
     });
@@ -32501,7 +32820,22 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
   }
   if (out && out.already) {
     if (Number(out.user_id) === Number(userId)) {
-      return { ok: true, status: "credited", credited: true, already_credited: true, tx_hash: hash, amount: amountTrim, amount_6dp: amountStr, deposit_intent_id: out.deposit_intent_id || null, source, message: `${amountTrim} USDT was already credited to your deposit balance.` };
+      let repaired = false;
+      try {
+        const rep = await apRepairDepositCredits(env, { kind: "crypto", depositId: dep.id, userId, force: true });
+        repaired = !!(rep && rep.repaired_count > 0);
+      } catch (_) {}
+      const balance = await apUsdtBalanceOf(env, userId);
+      const balanceOk = balance + 1e-6 >= amountNum;
+      return {
+        ok: true, status: "credited", credited: true, already_credited: true, repaired,
+        tx_hash: hash, amount: amountTrim, amount_6dp: amountStr, credited_amount: amountTrim,
+        deposit_id: dep.id, deposit_intent_id: out.deposit_intent_id || null,
+        balance_usdt: balance, balance_ok: balanceOk, source,
+        message: balanceOk
+          ? `${amountTrim} USDT was already credited to your deposit balance.`
+          : `${amountTrim} USDT was verified on-chain — your deposit balance is being updated now.`
+      };
     }
     return { error: "This transaction has already been claimed.", status: 409 };
   }
@@ -32516,12 +32850,16 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
         action_lbl: "Open dashboard"
       });
     } catch (_) {}
-    const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(userId).first().catch(() => null);
+    const balance = await apUsdtBalanceOf(env, userId);
+    const balanceOk = balance + 1e-6 >= amountNum;
     return {
       ok: true, status: "credited", credited: true, tx_hash: hash, amount: amountTrim, amount_6dp: amountStr,
+      credited_amount: amountTrim,
       deposit_id: out.deposit_id, deposit_intent_id: out.intent_id || null, matched_intent: !!out.matched_intent,
-      balance_usdt: balRow ? Number(balRow.amount) : undefined, source,
-      message: `${amountTrim} USDT credited to your deposit balance.`
+      balance_usdt: balance, balance_ok: balanceOk, source,
+      message: balanceOk
+        ? `${amountTrim} USDT credited to your deposit balance.`
+        : `${amountTrim} USDT was verified on-chain — your deposit balance is being updated now.`
     };
   }
   return { error: "Could not credit that deposit. Please try again.", status: 500 };
@@ -32554,6 +32892,7 @@ async function apTronAutoRoutes(ctx) {
       last_cron_tick_setting: await setting3(env, "tron_last_cron_tick", null),
       lock_value: await apTronStateGet(env, "lock"),
       state_read_error: await (async () => { try { await env.DB.prepare("SELECT value FROM tron_poller_state WHERE key = 'state'").first(); return null; } catch (e) { return String(e && e.message || e).slice(0, 200); } })(),
+      credit_repair: await apLastCreditRepair(env),
       state
     };
     if (url.searchParams.get("probe") === "1") {
@@ -32602,7 +32941,17 @@ async function apTronAutoRoutes(ctx) {
     ).bind(id).first().catch(() => null);
     const nowMs = Date.now();
     const expMs = Date.parse(String(intent.expires_at || "").replace(" ", "T") + "Z");
-    const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(user.id).first().catch(() => null);
+    let balRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'").bind(user.id).first().catch(() => null);
+    /* Self-heal: the intent is completed but the USDT balance does not include
+       the credited amount yet (old credit path) — repair it once, then re-read. */
+    if (String(intent.status || "").toLowerCase() === "completed" || (dep && String(dep.status || "").toLowerCase() === "credited")) {
+      const creditedAmt = Number(intent.credited_amount || (dep && (dep.confirmed_amount_usdt || (dep.confirmed_micro ? apMicroToTrim(BigInt(String(dep.confirmed_micro))) : 0))) || 0);
+      const balNow = Number(balRow && balRow.amount) || 0;
+      if (creditedAmt > 0 && balNow + 1e-6 < creditedAmt) {
+        try { await apRepairDepositCredits(env, { kind: "crypto", depositId: dep ? dep.id : undefined, userId: user.id, force: true }); } catch (_) {}
+        balRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'").bind(user.id).first().catch(() => null);
+      }
+    }
     const currentWallet = await apTronReceiveWallet(env);
     const intentWallet = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(String(intent.wallet_address || "").trim()) ? String(intent.wallet_address).trim() : currentWallet;
     return json({
@@ -32657,6 +33006,21 @@ async function apTronAutoRoutes(ctx) {
     const auth = await requireAdmin(request, env);
     if (auth.error) return auth.error;
     const out = await apTronPoll(env, { trigger: "admin", force: true });
+    return json(out);
+  }
+  if (path === "/api/admin/deposits/repair-credits" && (method === "POST" || method === "GET")) {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    if (method === "GET") return json({ ok: true, last: await apLastCreditRepair(env) });
+    const b = await body().catch(() => ({}));
+    const out = await apRepairDepositCredits(env, {
+      dry_run: !!(b && (b.dry_run || b.dryRun)),
+      userId: b && (b.user_id || b.userId),
+      kind: b && b.kind,
+      depositId: b && (b.deposit_id || b.depositId),
+      force: true
+    });
+    if (!out.dry_run) await apSaveCreditRepairSummary(env, out);
     return json(out);
   }
   if (path === "/api/admin/tron-poller" && method === "GET") {
@@ -38775,7 +39139,18 @@ async function ensurePixSchema(env) {
     `CREATE UNIQUE INDEX IF NOT EXISTS ledger_pix_once ON ledger (reference_id, entry_type)
        WHERE entry_type = 'PIX_DEPOSIT'`,
     `CREATE UNIQUE INDEX IF NOT EXISTS ledger_pix_ref_once ON ledger (entry_type, reference_id)
-       WHERE entry_type = 'REFERRAL_BONUS'`
+       WHERE entry_type = 'REFERRAL_BONUS'`,
+    `CREATE TABLE IF NOT EXISTS deposit_credit_marks (
+       kind TEXT NOT NULL,
+       deposit_id BIGINT NOT NULL,
+       user_id BIGINT,
+       asset TEXT,
+       amount DOUBLE PRECISION,
+       tx_hash TEXT,
+       source TEXT,
+       credited_at TEXT DEFAULT (datetime('now')),
+       PRIMARY KEY (kind, deposit_id)
+     )`
   ];
   const out = { created: 0, skipped: 0, failed: 0, errors: [] };
   for (const sql of stmts) {
@@ -38950,10 +39325,15 @@ function apPixCreditSql() {
     SELECT user_id, 'deposit', 'PIX_DEPOSIT', usdt_received, 'USDT', ?, 'PIX_DEPOSIT', id, payout_hash, ?, datetime('now')
       FROM claimed
     RETURNING user_id
-  ), bal AS (
+  ), bal_upd AS (
+    UPDATE asset_balances
+       SET amount = COALESCE(amount, 0) + (SELECT c.usdt_received FROM claimed c WHERE c.user_id = asset_balances.user_id LIMIT 1)
+     WHERE UPPER(asset) = 'USDT' AND user_id IN (SELECT user_id FROM claimed)
+    RETURNING user_id
+  ), bal_ins AS (
     INSERT INTO asset_balances (user_id, asset, amount)
-    SELECT user_id, 'USDT', usdt_received FROM claimed
-    ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount
+    SELECT c.user_id, 'USDT', c.usdt_received FROM claimed c
+     WHERE NOT EXISTS (SELECT 1 FROM bal_upd b WHERE b.user_id = c.user_id)
     RETURNING user_id
   ), bonus AS (
     INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
@@ -38962,10 +39342,15 @@ function apPixCreditSql() {
       FROM claimed c JOIN users u ON u.id = c.user_id
      WHERE u.first_deposit_at IS NULL
     RETURNING user_id
-  ), mark AS (
+  ), firstmark AS (
     UPDATE users SET first_deposit_at = datetime('now')
      WHERE id IN (SELECT user_id FROM bonus) AND first_deposit_at IS NULL
     RETURNING id
+  ), creditmark AS (
+    INSERT INTO deposit_credit_marks (kind, deposit_id, user_id, asset, amount, tx_hash, source, credited_at)
+    SELECT 'pix', c.id, c.user_id, 'USDT', c.usdt_received, c.payout_hash, 'pix-credit', datetime('now') FROM claimed c
+    ON CONFLICT (kind, deposit_id) DO NOTHING
+    RETURNING deposit_id
   ), ref AS (
     INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
     SELECT u.referred_by, 'capital', 'REFERRAL_BONUS',
@@ -38977,8 +39362,10 @@ function apPixCreditSql() {
   )
   SELECT (SELECT COUNT(*) FROM claimed) AS claimed,
          (SELECT COUNT(*) FROM dep_row) AS deposit_rows,
+         (SELECT COUNT(*) FROM bal_upd) + (SELECT COUNT(*) FROM bal_ins) AS balance_rows,
          (SELECT COUNT(*) FROM bonus) AS bonus_rows,
-         (SELECT COUNT(*) FROM ref) AS referral_rows`;
+         (SELECT COUNT(*) FROM ref) AS referral_rows,
+         (SELECT COUNT(*) FROM creditmark) AS mark_rows`;
 }
 async function apPixCreditSnapshot(env, depositId) {
   const dep = await env.DB.prepare(
@@ -39050,6 +39437,7 @@ async function apPixCreditSequential(env, a) {
     if (!(Number(bump && bump.meta && bump.meta.changes) > 0)) {
       await env.DB.prepare("INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)").bind(dep.user_id, a.creditedStr).run();
     }
+    await apMarkDepositCredit(env, { kind: "pix", id: a.depositId, user_id: dep.user_id, amount: Number(a.creditedStr) || 0, tx_hash: a.txHash }, "pix-credit");
     if (!dep.first_deposit_at) {
       await env.DB.prepare(
         `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
@@ -39079,6 +39467,7 @@ async function apPixCreditSequential(env, a) {
   return counts;
 }
 async function apPixCreditDeposit(env, opts = {}) {
+  await apEnsureDepositCreditMarks(env);
   const depositId = Number(opts.depositId);
   const txHash = String(opts.txHash || "").trim().toLowerCase();
   const microRaw = opts.micro === undefined || opts.micro === null ? "" : String(opts.micro);
@@ -40093,10 +40482,15 @@ function apPixApproveSql() {
            'PIX deposit', 'PIX_DEPOSIT', id, payout_hash, ?, datetime('now')
       FROM claimed
     RETURNING user_id
-  ), bal AS (
+  ), bal_upd AS (
+    UPDATE asset_balances
+       SET amount = COALESCE(amount, 0) + (SELECT c.usdt_received FROM claimed c WHERE c.user_id = asset_balances.user_id LIMIT 1)
+     WHERE UPPER(asset) = 'USDT' AND user_id IN (SELECT user_id FROM claimed)
+    RETURNING user_id
+  ), bal_ins AS (
     INSERT INTO asset_balances (user_id, asset, amount)
-    SELECT user_id, 'USDT', usdt_received FROM claimed
-    ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount
+    SELECT c.user_id, 'USDT', c.usdt_received FROM claimed c
+     WHERE NOT EXISTS (SELECT 1 FROM bal_upd b WHERE b.user_id = c.user_id)
     RETURNING user_id
   ), bonus AS (
     INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
@@ -40105,10 +40499,15 @@ function apPixApproveSql() {
       FROM claimed c JOIN users u ON u.id = c.user_id
      WHERE u.first_deposit_at IS NULL
     RETURNING user_id
-  ), mark AS (
+  ), firstmark AS (
     UPDATE users SET first_deposit_at = datetime('now')
      WHERE id IN (SELECT user_id FROM bonus) AND first_deposit_at IS NULL
     RETURNING id
+  ), creditmark AS (
+    INSERT INTO deposit_credit_marks (kind, deposit_id, user_id, asset, amount, tx_hash, source, credited_at)
+    SELECT 'pix', c.id, c.user_id, 'USDT', c.usdt_received, c.payout_hash, 'pix-credit', datetime('now') FROM claimed c
+    ON CONFLICT (kind, deposit_id) DO NOTHING
+    RETURNING deposit_id
   ), ref AS (
     INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
     SELECT u.referred_by, 'capital', 'REFERRAL_BONUS',
@@ -40120,10 +40519,13 @@ function apPixApproveSql() {
   )
   SELECT (SELECT COUNT(*) FROM claimed) AS claimed,
          (SELECT COUNT(*) FROM dep_row) AS deposit_rows,
+         (SELECT COUNT(*) FROM bal_upd) + (SELECT COUNT(*) FROM bal_ins) AS balance_rows,
          (SELECT COUNT(*) FROM bonus) AS bonus_rows,
-         (SELECT COUNT(*) FROM ref) AS referral_rows`;
+         (SELECT COUNT(*) FROM ref) AS referral_rows,
+         (SELECT COUNT(*) FROM creditmark) AS mark_rows`;
 }
 async function apPixApprove(env, id, reviewer, json4, bad3) {
+  await apEnsureDepositCreditMarks(env);
   const dep = await env.DB.prepare(
     `SELECT d.id, d.user_id, d.status, d.usdt_received, d.payout_hash, d.fiat_amount_brl,
             u.referred_by, u.first_deposit_at, u.email
@@ -40169,6 +40571,7 @@ async function apPixApprove(env, id, reviewer, json4, bad3) {
       if (!(Number(bump && bump.meta && bump.meta.changes) > 0)) {
         await env.DB.prepare("INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)").bind(dep.user_id, usdt).run();
       }
+      await apMarkDepositCredit(env, { kind: "pix", id, user_id: dep.user_id, amount: usdt, tx_hash: dep.payout_hash || null }, "pix-approve");
       if (!dep.first_deposit_at) {
         await insLedger(dep.user_id, "bonus", "WELCOME_BONUS", AP_PIX_WELCOME_BONUS, "Welcome bonus - first deposit", "WELCOME_BONUS");
         counts.bonus_rows = 1;
@@ -40555,9 +40958,15 @@ var worker = {
         try { await setSetting2(env, "tron_last_cron_tick", apUtcNowStr()); } catch (_) {}
         try {
           const tron = await apTronPoll(env, { trigger: "cron" });
-          await beat(env, "tron_poller", { ok: !!tron.ok, detail: { skipped: tron.skipped || null, fetched: tron.transfers_fetched || 0, credited: tron.credited || 0, unmatched: tron.unmatched || 0, error: tron.error || null } });
+          await beat(env, "tron_poller", { ok: !!tron.ok, detail: { skipped: tron.skipped || null, fetched: tron.transfers_fetched || 0, credited: tron.credited || 0, unmatched: tron.unmatched || 0, credit_errors: tron.credit_errors || 0, error: tron.error || null } });
         } catch (e) {
           await beat(env, "tron_poller", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        try {
+          const rep = await apRepairDepositCreditsCron(env);
+          if (rep && !rep.skipped) await beat(env, "deposit_credit_repair", { ok: !!rep.ok, detail: { scanned: rep.scanned, repaired_count: rep.repaired_count, repaired_total_usdt: rep.repaired_total_usdt, ledger_inserted: rep.ledger_inserted, errors: (rep.errors || []).length } });
+        } catch (e) {
+          await beat(env, "deposit_credit_repair", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
@@ -40700,6 +41109,12 @@ var worker = {
           });
         } catch (e) {
           await beat(env, "pix_reconciler", { ok: false, detail: { trigger: "cron", error: String(e && e.message || e).slice(0, 240) } });
+        }
+        try {
+          const rep = await apRepairDepositCreditsCron(env, { force: true });
+          await beat(env, "deposit_credit_repair", { ok: !!rep.ok, detail: { trigger: "cron10", scanned: rep.scanned, repaired_count: rep.repaired_count, repaired_total_usdt: rep.repaired_total_usdt, errors: (rep.errors || []).length } });
+        } catch (e) {
+          await beat(env, "deposit_credit_repair", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
       }
       if (halfHour) {

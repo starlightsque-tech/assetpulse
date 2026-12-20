@@ -764,6 +764,25 @@ export async function renderDepositView() {
       try { document.documentElement.scrollTop = 0; document.body.scrollTop = 0; } catch (_) {}
       try { host.scrollIntoView({ behavior: 'auto', block: 'start' }); } catch (_) {}
     };
+    /* A deposit is only shown as "credited" when the server-computed USDT
+       balance actually includes it. Otherwise the payment is verified but the
+       balance update is still pending, and the UI must say so honestly. */
+    const creditBalanceOk = (amount, balance) => {
+      const a = Number(String(amount == null ? '' : amount).replace(/,/g, ''));
+      const b = balance === null || balance === undefined || balance === '' ? NaN : Number(balance);
+      if (!(a > 0) || !Number.isFinite(b)) return false;
+      return b + 1e-6 >= a;
+    };
+    const renderCreditPendingOverlay = (msg) => {
+      const el = getOverlay();
+      el.className = 'ap-trx-overlay ap-trx-blue';
+      el.innerHTML = `<div class="ap-trx-inner">
+        <div class="ap-trx-spinner" aria-hidden="true"></div>
+        <h2 class="ap-trx-title">${esc(L(lang, 'Payment verified on-chain', 'Pagamento verificado na blockchain'))}</h2>
+        <div class="ap-trx-sub" data-credit-pending-msg>${esc(msg || L(lang, 'Your payment was found on-chain. Your USDT balance is being updated — this page will refresh it automatically.', 'Seu pagamento foi encontrado na blockchain. Seu saldo USDT está sendo atualizado — esta página vai atualizar automaticamente.'))}</div>
+        ${state.txidInput ? `<div class="ap-trx-txid">${esc(state.txidInput)}</div>` : ''}
+      </div>`;
+    };
     const renderSuccessOverlay = (info) => {
       stopVerifyTick(); stopTxPolling(); stopIntentPolling();
       state.verifying = false;
@@ -867,7 +886,9 @@ export async function renderDepositView() {
         return;
       }
       if (!it) { box.innerHTML = ''; clearTxBox(); return; }
-      const credited = it.status === 'completed' || it.credited;
+      const creditedRaw = it.status === 'completed' || it.credited;
+      const credited = creditedRaw && creditBalanceOk(it.credited_amount || it.expected_exact_amount, state.balanceUsdt);
+      const pendingCredit = creditedRaw && !credited;
       const expired = it.status === 'expired';
       const defaultWarnEn = `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${it.expected_exact_amount} USDT (e.g., withdraw ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT if the fee is 1 USDT).`;
       const defaultWarnPt = `Se sacar da Binance, Bybit ou outra exchange, inclua a taxa de saque para que o valor exato recebido pela Assetpulse seja ${it.expected_exact_amount} USDT (ex.: saque ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT se a taxa for 1 USDT).`;
@@ -877,6 +898,7 @@ export async function renderDepositView() {
       const statusCls = credited ? ' ok' : (expired || state.intentError ? ' err' : '');
       let statusMsg;
       if (credited) statusMsg = L(lang, `Credited ✓ ${it.credited_amount || it.expected_exact_amount} USDT added to your deposit balance.`, `Creditado ✓ ${it.credited_amount || it.expected_exact_amount} USDT adicionados ao seu saldo.`);
+      else if (pendingCredit) statusMsg = L(lang, `Payment verified on-chain ✓ ${it.credited_amount || it.expected_exact_amount} USDT — your USDT balance is being updated.`, `Pagamento verificado na blockchain ✓ ${it.credited_amount || it.expected_exact_amount} USDT — seu saldo USDT está sendo atualizado.`);
       else if (expired) statusMsg = L(lang, 'This intent expired. Paste your TXID below to verify, or generate a new exact amount.', 'Esta intenção expirou. Cole seu TXID abaixo para verificar ou gere um novo valor exato.');
       else statusMsg = L(lang, 'Send the exact amount, then paste your TXID below to verify.', 'Envie o valor exato e depois cole seu TXID abaixo para verificar.');
       const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">${esc(L(lang, 'USDT balance', 'Saldo USDT'))}: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
@@ -963,12 +985,34 @@ export async function renderDepositView() {
         state.txBusy = false;
         const status = String(r && r.status || '').toLowerCase();
         if (status === 'credited') {
+          const credAmt = (r && (r.credited_amount || r.amount)) || '';
+          const balNow = r && r.balance_usdt !== undefined && r.balance_usdt !== null ? Number(r.balance_usdt) : NaN;
+          if (Number.isFinite(balNow)) state.balanceUsdt = balNow;
+          const balOk = r && r.balance_ok === true ? true : creditBalanceOk(credAmt, balNow);
+          if (!balOk) {
+            /* Verified on-chain, but the balance does not include it yet:
+               honest pending state, keep polling until the credit lands. */
+            state.txKind = 'pending';
+            state.txMsg = L(lang,
+              'Payment verified on-chain. Your USDT deposit balance is still being updated — this page will refresh it automatically in a few seconds.',
+              'Pagamento verificado na blockchain. Seu saldo de depósito USDT ainda está sendo atualizado — esta página vai atualizar automaticamente em alguns segundos.');
+            state.txidInput = tx;
+            paintTxStatus(); saveState();
+            if (!silent) renderCreditPendingOverlay(state.txMsg);
+            startVerifyTick();
+            if (!state.txPollTimer) {
+              state.txPollTimer = setInterval(() => {
+                if (state.txidInput === tx && state.verifying) submitTxid(true);
+              }, 10000);
+            }
+            return;
+          }
           stopTxPolling(); stopIntentPolling();
           state.verifying = false; state.verifyTimedOut = false; state.verifyError = '';
           state.txKind = 'ok';
           state.txMsg = L(lang, (r && r.message) || `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
           if (r && r.balance_usdt !== undefined) state.balanceUsdt = r.balance_usdt;
-          const amt = (r && r.amount) || (state.intent && state.intent.expected_exact_amount) || '';
+          const amt = (r && (r.credited_amount || r.amount)) || (state.intent && state.intent.expected_exact_amount) || '';
           state.intent = state.intent
             ? { ...state.intent, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx, expires_in_seconds: 0 }
             : { expected_exact_amount: amt, address: walletTrc20, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx };
@@ -1018,8 +1062,15 @@ export async function renderDepositView() {
       }
       if (!force && state.intent && state.intent.status === 'completed') {
         paintIntentBox();
-        state.verifying = false;
-        renderSuccessOverlay({ amount: state.intent.credited_amount || state.intent.expected_exact_amount, balance: state.balanceUsdt });
+        const amtE = state.intent.credited_amount || state.intent.expected_exact_amount;
+        if (creditBalanceOk(amtE, state.balanceUsdt)) {
+          state.verifying = false;
+          renderSuccessOverlay({ amount: amtE, balance: state.balanceUsdt });
+        } else {
+          state.verifying = true;
+          renderCreditPendingOverlay(L(lang, 'Payment verified on-chain. Your USDT deposit balance is still being updated — this page will refresh it automatically in a few seconds.', 'Pagamento verificado na blockchain. Seu saldo de depósito USDT ainda está sendo atualizado — esta página vai atualizar automaticamente em alguns segundos.'));
+          startIntentPolling();
+        }
         return;
       }
       stopIntentPolling();
@@ -1073,10 +1124,24 @@ export async function renderDepositView() {
             try { const a = document.activeElement; if (!(a && a.matches && a.matches('[data-txid-input]')) || state.intent.credited) { if (!state.verifying || state.intent.credited) paintIntentBox(); } } catch (_) { if (!state.verifying) paintIntentBox(); }
             saveState();
             if (state.intent.credited || state.intent.status === 'completed') {
+              const amtC = state.intent.credited_amount || (r.deposit && r.deposit.confirmed_amount_usdt) || state.intent.expected_exact_amount;
+              if (!creditBalanceOk(amtC, state.balanceUsdt)) {
+                /* verified on-chain but the USDT balance is not updated yet */
+                state.verifying = true;
+                paintIntentBox();
+                saveState();
+                if (!state.txPollTimer && state.intent && state.intent.tx_hash) {
+                  state.txidInput = state.intent.tx_hash;
+                  state.txPollTimer = setInterval(() => {
+                    if (state.txidInput && state.verifying) submitTxid(true);
+                  }, 10000);
+                }
+                return;
+              }
               stopIntentPolling(); stopTxPolling(); stopVerifyTick();
               state.verifying = false;
               paintIntentBox();
-              renderSuccessOverlay({ amount: state.intent.credited_amount || (r.deposit && r.deposit.confirmed_amount_usdt) || state.intent.expected_exact_amount, balance: state.balanceUsdt });
+              renderSuccessOverlay({ amount: amtC, balance: state.balanceUsdt });
               return;
             }
             if (state.intent.status === 'expired') {
