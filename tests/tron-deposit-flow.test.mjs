@@ -43,6 +43,6 @@ test('deposit flow removes pre-submit countdown and adds processing/success/time
 });
 
 test('cache-busting versions are bumped', () => {
-  assert.match(account, /deposit-flow\.js\?v=9/);
-  assert.match(readFileSync(new URL('../deposit.html', import.meta.url), 'utf8'), /account\.js\?v=172/);
+  assert.match(account, /deposit-flow\.js\?v=10/);
+  assert.match(readFileSync(new URL('../deposit.html', import.meta.url), 'utf8'), /account\.js\?v=173/);
 });

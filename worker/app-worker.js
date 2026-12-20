@@ -27427,6 +27427,16 @@ async function setting3(env, key, fallback = null) {
   }
 }
 __name(setting3, "setting");
+async function settingFresh(env, key, fallback = null) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+    return row && row.value !== void 0 && row.value !== null ? row.value : fallback;
+  } catch (e) {
+    if (!limitError(e)) throw e;
+    return fallback;
+  }
+}
+__name(settingFresh, "settingFresh");
 async function setSetting2(env, key, value) {
   MEMO.delete(`set:${key}`);
   await env.DB.prepare(
@@ -28466,23 +28476,40 @@ async function apSaveProviders(env, list) {
   await setSetting2(env, "providers", JSON.stringify(list));
 }
 async function apWalletSettings(env) {
-  const trcRecv = String(await setting3(env, "tron_receiving_wallet", "") || "").trim();
-  const trcOld = String(await setting3(env, "admin_usdt_trc20", "") || "").trim();
+  const trcRecv = String(await settingFresh(env, "tron_receiving_wallet", "") || "").trim();
+  const trcOld = String(await settingFresh(env, "admin_usdt_trc20", "") || "").trim();
   const trc20Raw = String(
     trcRecv || (trcOld && trcOld !== "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP" ? trcOld : "") || env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || AP_DEFAULT_TRC20_WALLET
   ).trim();
   const arbRaw = String(
-    await setting3(env, "admin_usdt_arb", "") || await setting3(env, "admin_usdt_evm", "") || await setting3(env, "admin_usdt_bsc", "") || env && env.ADMIN_EVM_ADDRESS || AP_DEFAULT_ARB_WALLET
+    await settingFresh(env, "admin_usdt_arb", "") || await settingFresh(env, "admin_usdt_evm", "") || await settingFresh(env, "admin_usdt_bsc", "") || env && env.ADMIN_EVM_ADDRESS || AP_DEFAULT_ARB_WALLET
   ).trim();
-  const sol = String(await setting3(env, "admin_usdt_solana", "") || "").trim();
+  const sol = String(await settingFresh(env, "admin_usdt_solana", "") || "").trim();
   const btcRaw = String(
-    await setting3(env, "admin_btc_address", "") || await setting3(env, "admin_btc", "") || AP_DEFAULT_BTC_WALLET
+    await settingFresh(env, "admin_btc_address", "") || await settingFresh(env, "admin_btc", "") || AP_DEFAULT_BTC_WALLET
   ).trim();
   const trc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc20Raw) ? trc20Raw : AP_DEFAULT_TRC20_WALLET;
   const arb = /^0x[0-9a-fA-F]{40}$/.test(arbRaw) ? arbRaw : AP_DEFAULT_ARB_WALLET;
-  const btc = /^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(btcRaw) ? btcRaw : AP_DEFAULT_BTC_WALLET;
+  const btc = /^(bc1|[13])[a-zA-HJ-NP-Za-km-z]{25,90}$/.test(btcRaw) ? btcRaw : AP_DEFAULT_BTC_WALLET;
+  const list = [];
+  const addAddr = (v) => {
+    const a = String(v || "").trim();
+    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !list.includes(a)) list.push(a);
+  };
+  try {
+    const rawList = String(await settingFresh(env, "admin_usdt_trc20_list", "") || "").trim();
+    if (rawList) {
+      const arr = JSON.parse(rawList);
+      if (Array.isArray(arr)) arr.forEach(addAddr);
+    }
+  } catch (_) {}
+  if (trcOld && trcOld !== "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP") addAddr(trcOld);
+  addAddr(trc20);
+  const orderedList = [trc20].concat(list.filter((a) => a !== trc20));
   return {
     admin_usdt_trc20: trc20,
+    admin_usdt_trc20_list: orderedList,
+    admin_usdt_trc20_active: trc20,
     admin_usdt_arb: arb,
     admin_usdt_bsc: arb,
     admin_usdt_evm: arb,
@@ -29803,29 +29830,71 @@ Provider: ${esc(providerName)}`
     if (auth.error) return auth.error;
     const b2 = await body();
     const cur = await apWalletSettings(env);
-    const trcIn = b2.admin_usdt_trc20 !== void 0 ? b2.admin_usdt_trc20 : b2.admin_trc20_address !== void 0 ? b2.admin_trc20_address : cur.admin_usdt_trc20;
-    const trc = String(trcIn).trim();
+    const trcIn = b2.admin_usdt_trc20 !== void 0 ? b2.admin_usdt_trc20 : b2.admin_trc20_address !== void 0 ? b2.admin_trc20_address : b2.admin_wallet_address !== void 0 ? b2.admin_wallet_address : b2.active_trc20 !== void 0 ? b2.active_trc20 : cur.admin_usdt_trc20;
+    const trc = String(trcIn == null ? "" : trcIn).trim();
     if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc)) return bad3("Enter a valid TRC20 (Tron) wallet address (starts with T, 34 characters).", 400);
     const arbIn = b2.admin_usdt_arb !== void 0 ? b2.admin_usdt_arb : b2.admin_usdt_evm !== void 0 ? b2.admin_usdt_evm : b2.admin_usdt_bsc !== void 0 ? b2.admin_usdt_bsc : cur.admin_usdt_arb;
-    const arb = String(arbIn).trim();
+    const arb = String(arbIn == null ? "" : arbIn).trim();
     if (arb && !/^0x[0-9a-fA-F]{40}$/.test(arb)) return bad3("Enter a valid Arbitrum One (USDT) backup wallet address (0x + 40 hex characters), or leave it empty.", 400);
     const sol = String(b2.admin_usdt_solana !== void 0 ? b2.admin_usdt_solana : cur.admin_usdt_solana).trim();
     if (sol && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(sol)) return bad3("Enter a valid Solana wallet address, or leave it empty.", 400);
     const btcIn = b2.admin_btc_address !== void 0 ? b2.admin_btc_address : b2.admin_btc !== void 0 ? b2.admin_btc : cur.admin_btc_address;
     const btc = String(btcIn || "").trim();
-    if (btc && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(btc)) return bad3("Enter a valid Bitcoin wallet address (bc1... or 1.../3...), or leave it empty.", 400);
+    if (btc && !/^(bc1|[13])[a-zA-HJ-NP-Za-km-z]{25,90}$/.test(btc)) return bad3("Enter a valid Bitcoin wallet address (bc1... or 1.../3...), or leave it empty.", 400);
+    /* Saved TRC20 address list (active address is always first/included). */
+    const nextList = [];
+    const addAddr = (v) => {
+      const a = String(v || "").trim();
+      if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !nextList.includes(a)) nextList.push(a);
+    };
+    addAddr(trc);
+    let listIn = b2.admin_usdt_trc20_list !== void 0 ? b2.admin_usdt_trc20_list : null;
+    if (typeof listIn === "string") {
+      try { listIn = JSON.parse(listIn); } catch (_) { listIn = null; }
+    }
+    if (Array.isArray(listIn)) {
+      for (const a of listIn) addAddr(a);
+    } else {
+      for (const a of (cur.admin_usdt_trc20_list || [])) addAddr(a);
+    }
+    const removeAddr = String(b2.remove_trc20_address || "").trim();
+    if (removeAddr) {
+      if (removeAddr === trc) return bad3("Select another active TRC20 address before removing this one.", 400);
+      const idx = nextList.indexOf(removeAddr);
+      if (idx >= 0) nextList.splice(idx, 1);
+    }
+    const limitedList = nextList.slice(0, 50);
+    if (!limitedList.includes(trc)) limitedList.unshift(trc);
     await setSetting2(env, "admin_usdt_trc20", trc);
     await setSetting2(env, "tron_receiving_wallet", trc);
+    await setSetting2(env, "admin_usdt_trc20_list", JSON.stringify(limitedList));
     if (arb) {
       await setSetting2(env, "admin_usdt_arb", arb);
       await setSetting2(env, "admin_usdt_evm", arb);
+      await setSetting2(env, "admin_usdt_bsc", arb);
     }
     if (btc) {
       await setSetting2(env, "admin_btc_address", btc);
       await setSetting2(env, "admin_btc", btc);
     }
     await setSetting2(env, "admin_usdt_solana", sol);
-    return json4({ ok: true, message: "Wallet settings saved.", settings: await apWalletSettings(env) });
+    MEMO.delete("set:tron_receiving_wallet");
+    MEMO.delete("set:admin_usdt_trc20");
+    MEMO.delete("set:admin_usdt_trc20_list");
+    /* Keep the poller state wallet in sync immediately after the switch. */
+    try {
+      const rawState = await apTronStateGet(env, "state");
+      if (rawState) {
+        const st = JSON.parse(rawState);
+        if (st && typeof st === "object") {
+          st.wallet = trc;
+          st.wallet_updated_at = apUtcNowStr();
+          await apTronStateSet(env, "state", st);
+        }
+      }
+    } catch (_) {}
+    const settings = await apWalletSettings(env);
+    return json4({ ok: true, message: "Wallet settings saved. Active TRC20 address: " + trc, settings });
   }
   if (path === "/api/admin/providers" && method === "GET") {
     const auth = await requireAdmin(request, env);
@@ -31382,13 +31451,32 @@ function apQuantToMicro(quant, decimals) {
   return raw / (10n ** BigInt(d - 6));
 }
 async function apTronReceiveWallet(env) {
-  try {
-    let s = String(await setting3(env, "tron_receiving_wallet", "") || "").trim();
-    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return s;
-  } catch (_) {}
+  for (const key of ["tron_receiving_wallet", "admin_usdt_trc20"]) {
+    try {
+      const s = String(await settingFresh(env, key, "") || "").trim();
+      if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return s;
+    } catch (_) {}
+  }
   let e = String(env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || "").trim();
   if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(e)) return e;
   return AP_TRON_AUTO_WALLET;
+}
+async function apTronSavedWallets(env, active) {
+  const list = [];
+  const add = (v) => {
+    const a = String(v || "").trim();
+    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !list.includes(a)) list.push(a);
+  };
+  add(active);
+  try {
+    const raw = String(await settingFresh(env, "admin_usdt_trc20_list", "") || "").trim();
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) arr.forEach(add);
+    }
+  } catch (_) {}
+  try { add(await settingFresh(env, "admin_usdt_trc20", "")); } catch (_) {}
+  return list;
 }
 async function apEnsureTronAutoSchema(env) {
   if (apTronSchemaReady) return;
@@ -31404,7 +31492,8 @@ async function apEnsureTronAutoSchema(env) {
        created_at TEXT NOT NULL DEFAULT (datetime('now')),
        completed_at TEXT,
        tx_hash TEXT,
-       credited_amount TEXT
+       credited_amount TEXT,
+       wallet_address TEXT
      )`,
     `CREATE TABLE IF NOT EXISTS crypto_deposits (
        id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31428,6 +31517,7 @@ async function apEnsureTronAutoSchema(env) {
        value TEXT,
        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
      )`,
+    "ALTER TABLE deposit_intents ADD COLUMN wallet_address TEXT",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_user ON deposit_intents (user_id, status, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_status ON deposit_intents (status, expires_at)",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_micro ON deposit_intents (expected_micro, status)",
@@ -31816,63 +31906,94 @@ async function apTronPoll(env, opts = {}) {
     if (!opts.force && rl > nowMs) {
       return { ok: true, skipped: "rate_limited", rate_limit_until: new Date(rl).toISOString(), wallet };
     }
-    const pathQ = "/api/token_trc20/transfers?relatedAddress=" + encodeURIComponent(wallet) +
-      "&limit=50&start=0&sort=-timestamp&count=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
-    let r = await apTronScanFetch(env, pathQ);
-    let dataSource = "tronscan";
-    let tronscanError = r.ok ? null : (r.error || ("http_" + r.status));
-    if (!r.ok) {
-      /* TRONSCAN is rate-limited/unreachable (common from shared Cloudflare
-         egress IPs without a TRONSCAN_API_KEY): fall back to TronGrid using the
-         existing TRONGRID_API_KEY binding. */
-      const g = await apTronGridFetchTransfers(env, wallet);
-      if (g.ok) {
-        r = g;
-        dataSource = "trongrid-fallback";
-      } else {
-        if (r.status === 429) await apTronStateSet(env, "rate_limit_until", String(nowMs + AP_TRON_BACKOFF_MS));
-        const state = {
-          last_run: nowStr,
-          last_ok: false,
-          wallet,
-          contract: AP_TRON_AUTO_USDT,
-          host: r.host || null,
-          http_status: r.status,
-          error: r.error,
-          tronscan_error: tronscanError,
-          tronscan_key_configured: !!apTronScanKey(env),
-          tronscan_key_used: !!r.key_used,
-          rate_limited: r.status === 429,
-          rate_limit_until: r.status === 429 ? new Date(nowMs + AP_TRON_BACKOFF_MS).toISOString() : null
-        };
-        await apTronStateSet(env, "state", state);
-        return { ok: false, ...state };
+    /* Poll the active wallet plus any previous wallet that still has a live
+       pending intent (so switching the admin address doesn't strand old intents). */
+    const pollWallets = [wallet];
+    try {
+      const pr = await env.DB.prepare(
+        "SELECT wallet_address FROM deposit_intents WHERE status = 'pending' AND wallet_address IS NOT NULL AND wallet_address <> '' AND expires_at > ? AND wallet_address <> ? ORDER BY id DESC LIMIT 4"
+      ).bind(nowStr, wallet).all();
+      for (const r of (pr.results || [])) {
+        const w = String(r.wallet_address || "").trim();
+        if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(w) && !pollWallets.includes(w)) pollWallets.push(w);
       }
-    }
-    const data = r.data || {};
-    const rows = Array.isArray(data.token_transfers) ? data.token_transfers : (Array.isArray(data.data) ? data.data : []);
-    let verified = 0, credited = 0, unmatched = 0, duplicate = 0, rejected = 0;
+    } catch (_) {}
+    let dataSource = "tronscan";
+    let tronscanError = null;
+    let host = null;
+    let httpStatus = 0;
+    let keyUsed = false;
+    let transfersFetched = 0, verified = 0, credited = 0, unmatched = 0, duplicate = 0, rejected = 0;
     const rejectedReasons = {};
     const lastCredited = [];
-    for (const row of rows) {
-      const v = apTronVerifyRow(row, wallet);
-      if (!v.ok) { rejected++; rejectedReasons[v.reason] = (rejectedReasons[v.reason] || 0) + 1; continue; }
-      if (dataSource === "trongrid-fallback") {
-        const already = await env.DB.prepare("SELECT id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(v.txid).first().catch(() => null);
-        if (!already) {
-          const okTx = await apTronGridConfirmSuccess(env, v.txid);
-          if (!okTx) { rejected++; rejectedReasons.trongrid_not_success = (rejectedReasons.trongrid_not_success || 0) + 1; continue; }
+    for (let wi = 0; wi < pollWallets.length; wi++) {
+      const w = pollWallets[wi];
+      const isPrimary = wi === 0;
+      const pathQ = "/api/token_trc20/transfers?relatedAddress=" + encodeURIComponent(w) +
+        "&limit=50&start=0&sort=-timestamp&count=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
+      let r = await apTronScanFetch(env, pathQ);
+      let source = "tronscan";
+      let tsErr = r.ok ? null : (r.error || ("http_" + r.status));
+      if (!r.ok) {
+        /* TRONSCAN is rate-limited/unreachable (common from shared Cloudflare
+           egress IPs without a TRONSCAN_API_KEY): fall back to TronGrid using the
+           existing TRONGRID_API_KEY binding. */
+        const g = await apTronGridFetchTransfers(env, w);
+        if (g.ok) {
+          r = g;
+          source = "trongrid-fallback";
+        } else if (isPrimary) {
+          if (r.status === 429) await apTronStateSet(env, "rate_limit_until", String(nowMs + AP_TRON_BACKOFF_MS));
+          const state = {
+            last_run: nowStr,
+            last_ok: false,
+            wallet,
+            contract: AP_TRON_AUTO_USDT,
+            host: r.host || null,
+            http_status: r.status,
+            error: r.error,
+            tronscan_error: tsErr,
+            tronscan_key_configured: !!apTronScanKey(env),
+            tronscan_key_used: !!r.key_used,
+            rate_limited: r.status === 429,
+            rate_limit_until: r.status === 429 ? new Date(nowMs + AP_TRON_BACKOFF_MS).toISOString() : null
+          };
+          await apTronStateSet(env, "state", state);
+          return { ok: false, ...state };
+        } else {
+          continue;
         }
       }
-      verified++;
-      const res = await apTronCreditTransfer(env, v);
-      if (res && res.duplicate) { duplicate++; continue; }
-      if (res && res.credited) {
-        credited++;
-        if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, user_id: res.user_id, deposit_id: res.deposit_id, intent_id: res.intent_id });
-      } else if (res && res.unmatched) {
-        unmatched++;
-        if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, unmatched: true, deposit_id: res.deposit_id });
+      if (isPrimary) {
+        dataSource = source;
+        tronscanError = tsErr;
+        host = r.host || null;
+        httpStatus = r.status;
+        keyUsed = !!r.key_used;
+      }
+      const data = r.data || {};
+      const rows = Array.isArray(data.token_transfers) ? data.token_transfers : (Array.isArray(data.data) ? data.data : []);
+      transfersFetched += rows.length;
+      for (const row of rows) {
+        const v = apTronVerifyRow(row, w);
+        if (!v.ok) { rejected++; rejectedReasons[v.reason] = (rejectedReasons[v.reason] || 0) + 1; continue; }
+        if (source === "trongrid-fallback") {
+          const already = await env.DB.prepare("SELECT id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(v.txid).first().catch(() => null);
+          if (!already) {
+            const okTx = await apTronGridConfirmSuccess(env, v.txid);
+            if (!okTx) { rejected++; rejectedReasons.trongrid_not_success = (rejectedReasons.trongrid_not_success || 0) + 1; continue; }
+          }
+        }
+        verified++;
+        const res = await apTronCreditTransfer(env, v);
+        if (res && res.duplicate) { duplicate++; continue; }
+        if (res && res.credited) {
+          credited++;
+          if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, user_id: res.user_id, deposit_id: res.deposit_id, intent_id: res.intent_id });
+        } else if (res && res.unmatched) {
+          unmatched++;
+          if (lastCredited.length < 10) lastCredited.push({ tx_hash: v.txid, amount: res.amount, unmatched: true, deposit_id: res.deposit_id });
+        }
       }
     }
     await apTronStateSet(env, "rate_limit_until", "0");
@@ -31883,11 +32004,11 @@ async function apTronPoll(env, opts = {}) {
       tronscan_error: tronscanError,
       wallet,
       contract: AP_TRON_AUTO_USDT,
-      host: r.host || null,
-      http_status: r.status,
+      host,
+      http_status: httpStatus,
       tronscan_key_configured: !!apTronScanKey(env),
-      tronscan_key_used: !!r.key_used,
-      transfers_fetched: rows.length,
+      tronscan_key_used: keyUsed,
+      transfers_fetched: transfersFetched,
       verified,
       credited,
       unmatched,
@@ -31895,6 +32016,7 @@ async function apTronPoll(env, opts = {}) {
       rejected,
       rejected_reasons: rejectedReasons,
       last_credited: lastCredited,
+      extra_wallets: pollWallets.slice(1),
       duration_ms: Date.now() - started,
       error: null,
       rate_limited: false,
@@ -31944,9 +32066,9 @@ async function apTronCreateIntent(env, userId, amountRaw) {
     if (takenTx) continue;
     try {
       const ins = await env.DB.prepare(
-        `INSERT INTO deposit_intents (user_id, requested_amount, expected_exact_amount, expected_micro, status, expires_at, created_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING id`
-      ).bind(userId, Number(apMicroToDecimal(baseMicro)), expectedStr, String(expectedMicro), expiresStr, nowStr).run();
+        `INSERT INTO deposit_intents (user_id, requested_amount, expected_exact_amount, expected_micro, status, expires_at, created_at, wallet_address)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?) RETURNING id`
+      ).bind(userId, Number(apMicroToDecimal(baseMicro)), expectedStr, String(expectedMicro), expiresStr, nowStr, wallet).run();
       const id = (ins && ins.results && ins.results[0] && (ins.results[0].id !== undefined ? ins.results[0].id : ins.results[0].ID)) || (ins && ins.meta ? ins.meta.last_row_id : null) || null;
       const expectedTrim = apMicroTo4(expectedMicro);
       const exampleWithFee = apMicroTo4(expectedMicro + 1000000n);
@@ -32021,6 +32143,25 @@ async function apTronVerifyWindow(env, userId, intentIdRaw, restart) {
 async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) {
   await apEnsureTronAutoSchema(env);
   const wallet = await apTronReceiveWallet(env);
+  /* Accept transfers to the active wallet and to any admin-saved wallet or the
+     wallet stored on this user's live intent (address switched mid-flow). */
+  const allowedWallets = await apTronSavedWallets(env, wallet);
+  const addAllowed = (v) => {
+    const a = String(v || "").trim();
+    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !allowedWallets.includes(a)) allowedWallets.push(a);
+  };
+  if (Number(intentIdRaw) || 0) {
+    try {
+      const ir = await env.DB.prepare("SELECT wallet_address FROM deposit_intents WHERE id = ? AND user_id = ? LIMIT 1").bind(Number(intentIdRaw), userId).first();
+      if (ir) addAllowed(ir.wallet_address);
+    } catch (_) {}
+  }
+  try {
+    const pr = await env.DB.prepare(
+      "SELECT wallet_address FROM deposit_intents WHERE user_id = ? AND status IN ('pending','expired') AND wallet_address IS NOT NULL AND wallet_address <> '' ORDER BY id DESC LIMIT 20"
+    ).bind(userId).all();
+    for (const r of (pr.results || [])) addAllowed(r.wallet_address);
+  } catch (_) {}
   const hash = String(txHashRaw || "").trim().toLowerCase().replace(/^0x/, "");
   if (!/^[0-9a-f]{64}$/.test(hash)) return { error: "Enter a valid 64-character TRON transaction hash (TXID).", status: 400 };
   const restartWindow = !(opts && opts.poll);
@@ -32042,18 +32183,23 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
     const ret = String(info.contractRet || info.finalResult || "").toUpperCase();
     if (ret && ret !== "SUCCESS") return { error: "That transaction failed on-chain (reverted) and cannot be credited.", status: 422 };
     let verified = null;
+    let primaryReason = null;
     for (const row of rows) {
-      const v = apTronVerifyRow(row, wallet);
-      if (v.ok) { verified = v; break; }
+      for (const w of allowedWallets) {
+        const v = apTronVerifyRow(row, w);
+        if (v.ok) { verified = v; break; }
+        if (w === wallet && !primaryReason) primaryReason = v.reason;
+      }
+      if (verified) break;
     }
     if (!verified) {
       const row = rows[0];
       let why = "not a confirmed USDT (TRC-20) transfer to the AssetPulse receiving wallet";
       if (row) {
-        const v0 = apTronVerifyRow(row, wallet);
-        if (v0.reason === "wrong_contract") why = "wrong token contract (must be USDT TRC-20 TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t)";
-        else if (v0.reason === "wrong_to_address") why = "receiver is not the AssetPulse receiving wallet";
-        else if (v0.reason === "not_confirmed") why = "not confirmed yet";
+        const reason = primaryReason || apTronVerifyRow(row, wallet).reason;
+        if (reason === "wrong_contract") why = "wrong token contract (must be USDT TRC-20 TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t)";
+        else if (reason === "wrong_to_address") why = "receiver is not the AssetPulse receiving wallet";
+        else if (reason === "not_confirmed") why = "not confirmed yet";
       }
       return { error: "That transaction is " + why + ".", status: 422 };
     }
@@ -32169,6 +32315,7 @@ async function apTronAutoRoutes(ctx) {
     let state = null;
     try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) { state = null; }
     const wallet = await apTronReceiveWallet(env);
+    if (state && state.wallet !== wallet) state = { ...state, wallet };
     const out = {
       ok: true,
       service: "tron-usdt-poller",
@@ -32233,6 +32380,8 @@ async function apTronAutoRoutes(ctx) {
     const nowMs = Date.now();
     const expMs = Date.parse(String(intent.expires_at || "").replace(" ", "T") + "Z");
     const balRow = await env.DB.prepare("SELECT amount FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT' LIMIT 1").bind(user.id).first().catch(() => null);
+    const currentWallet = await apTronReceiveWallet(env);
+    const intentWallet = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(String(intent.wallet_address || "").trim()) ? String(intent.wallet_address).trim() : currentWallet;
     return json({
       ok: true,
       balance_usdt: balRow ? Number(balRow.amount) : undefined,
@@ -32248,7 +32397,8 @@ async function apTronAutoRoutes(ctx) {
         tx_hash: intent.tx_hash || null,
         completed_at: intent.completed_at || null,
         credited_amount: intent.credited_amount || null,
-        address: await apTronReceiveWallet(env),
+        address: intentWallet,
+        active_wallet: currentWallet,
         network: "TRC20"
       },
       deposit: dep || null,
@@ -32294,9 +32444,11 @@ async function apTronAutoRoutes(ctx) {
     try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) {}
     const rl = Number(await apTronStateGet(env, "rate_limit_until")) || 0;
     const lockRaw = await apTronStateGet(env, "lock");
+    const activeWallet = await apTronReceiveWallet(env);
+    if (state && state.wallet !== activeWallet) state = { ...state, wallet: activeWallet };
     return json({
       ok: true,
-      wallet: await apTronReceiveWallet(env),
+      wallet: activeWallet,
       contract: AP_TRON_AUTO_USDT,
       cron: AP_TRON_POLL_CRON,
       tronscan_key_configured: !!apTronScanKey(env),
@@ -32310,7 +32462,9 @@ async function apTronAutoRoutes(ctx) {
     if (auth.error) return auth.error;
     let state = null;
     try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) {}
-    return json({ ok: true, wallet: await apTronReceiveWallet(env), contract: AP_TRON_AUTO_USDT, cron: AP_TRON_POLL_CRON, state });
+    const activeWallet = await apTronReceiveWallet(env);
+    if (state && state.wallet !== activeWallet) state = { ...state, wallet: activeWallet };
+    return json({ ok: true, wallet: activeWallet, contract: AP_TRON_AUTO_USDT, cron: AP_TRON_POLL_CRON, state });
   }
   if (path === "/api/admin/crypto-deposits" && method === "GET") {
     const auth = await requireAdmin(request, env);

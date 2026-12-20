@@ -347,7 +347,7 @@ export async function renderDepositView() {
   }
   const tr = (k, vars) => tDep(lang, k, vars || {});
   let providerResp = null;
-  try { providerResp = await api('/api/providers'); } catch (_) { providerResp = null; }
+  try { providerResp = await api('/api/providers', { fresh: true }); } catch (_) { providerResp = null; }
   const rawList = providerResp && Array.isArray(providerResp.providers) ? providerResp.providers : PROVIDER_DEFAULTS;
   const allProviders = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS).filter((p) => p.enabled);
   const walletTrc20 = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.admin_wallet_address)) || FALLBACK.trc20).trim();

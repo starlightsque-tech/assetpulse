@@ -94,6 +94,9 @@ jobs:
           node cloudflare/migrations/run-migration.mjs \
             --db assetpulse_database \
             --file cloudflare/migrations/2026-12-20-tron-auto-deposits.sql
+          node cloudflare/migrations/run-migration.mjs \
+            --db assetpulse_database \
+            --file cloudflare/migrations/2026-12-20-tron-wallet-list.sql
 
       - name: Apply TRON auto-deposits migration (guarded)
         if: env.CF_TOKEN != ''
