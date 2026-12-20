@@ -9,19 +9,19 @@
 | Version | `2026.12.20-1051` |
 | Published at | `2026-12-20 10:52 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `c3ddf02c` → https://c3ddf02c.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1050` |
+| Pages deployment | `385e0ccc` → https://385e0ccc.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1051` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `dd58490e25d25b6faa43d00fcd246976f7d4a497` — admin-managed USDT (TRC-20) address list |
+| Build commit | `0897d5fda2f0ccc392ba64aae8b555b110ae6e27` — admin-managed USDT (TRC-20) address list |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `43d3c3f0010a4cb69e1b84d9a226a37f`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| API Worker | `app` — content-only upload, worker deployment `cd38cc71-86fd-433c-88e7-65db5434d747`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
 | Deposit assets | USDT (TRC-20) address is now the admin-managed primary in `settings.admin_usdt_trc20_addresses` (seeded from `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); BTC address unchanged |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
-## What changed in 2026.12.20-1050
+## What changed in 2026.12.20-1051
 
 - **Admin USDT (TRC-20) address list, stored in the database.** New setting
   `settings.admin_usdt_trc20_addresses` holds a JSON array of
@@ -77,6 +77,13 @@
   test against the worker source covers add/edit/primary/remove, validation,
   duplicate, last-address refusal, legacy-key sync, resolver propagation and
   audit rows.
+
+> **Deploy note.** `tools/publish.sh` published `2026.12.20-1050` (deployment
+> `c3ddf02c`, commit `dd58490`); the push to `main` then triggered
+> `.github/workflows/publish.yml`, which re-stamped and published
+> `2026.12.20-1051` (deployment `385e0ccc`, commit `0897d5f`) and re-uploaded
+> the same worker bundle (deployment `cd38cc71-86fd-433c-88e7-65db5434d747`).
+> `2026.12.20-1051` is the live stamp recorded above.
 
 ## Android 1.2.6 / WebView drawer fix (2026.12.17)
 
