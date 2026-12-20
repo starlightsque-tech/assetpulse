@@ -31555,12 +31555,16 @@ async function apTronGridConfirmSuccess(env, txid) {
     if (key) headers["TRON-PRO-API-KEY"] = key;
     const ctrl = new AbortController();
     const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 8000);
-    const res = await fetch("https://api.trongrid.io/wallet/gettransactionbyid", { method: "POST", headers, body: JSON.stringify({ txID: txid }), signal: ctrl.signal });
+    const res = await fetch("https://api.trongrid.io/wallet/gettransactioninfobyid", { method: "POST", headers, body: JSON.stringify({ value: txid }), signal: ctrl.signal });
     clearTimeout(timer);
     if (!res.ok) return false;
     const j = await res.json().catch(() => null);
-    const ret = j && Array.isArray(j.ret) && j.ret[0] ? String(j.ret[0].contractRet || "").toUpperCase() : "";
-    return ret === "SUCCESS" && Number(j && j.blockNumber || 0) > 0;
+    if (!j || !(Number(j.blockNumber || 0) > 0)) return false;
+    const rres = String(j.receipt && j.receipt.result || j.result || "").toUpperCase();
+    if (rres === "FAILED" || rres === "REVERT") return false;
+    if (rres === "SUCCESS") return true;
+    const cr = Array.isArray(j.contractResult) ? String(j.contractResult[0] || "") : "";
+    return /^0+$/.test(cr) && rres !== "FAILED";
   } catch (_) { return false; }
 }
 function apTronVerifyRow(row, wallet) {
