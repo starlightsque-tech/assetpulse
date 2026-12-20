@@ -3,13 +3,14 @@
    live local-currency equivalent (/api/fx). Step 2: Secure Payment Request
    with provider dropdown (onramp opens inside AssetPulse internal tab; direct
    crypto shows admin address), payment slip upload + verification. */
-import { api, toast, esc, fmtUSD } from './app.js?v=74';
+import { api, toast, esc, fmtUSD } from './app.js?v=75';
 import {
   PROVIDER_DEFAULTS, normalizeProviders, createProviderDropdown, providerLogoHtml,
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
-} from './deposit-ui.js?v=27';
-import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=3';
+} from './deposit-ui.js?v=28';
+import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=4';
 import { openInternalBrowserTab } from './internal-browser.js?v=10';
+import { resolveLang } from './lang.js?v=1';
 
 const FALLBACK = {
   trc20: 'TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8',
@@ -48,16 +49,8 @@ const NETWORK_DISPLAY = {
   ethereum: 'Ethereum', btc: 'Bitcoin', solana: 'Solana'
 };
 
-function langOf(user) {
-  try {
-    const saved = String(localStorage.getItem('ap_lang') || '').toLowerCase();
-    if (saved.startsWith('pt')) return 'pt';
-    if (saved.startsWith('en')) return 'en';
-  } catch (_) {}
-  const c = String(user && user.country || '').toLowerCase();
-  if (c === 'br' || c === 'brazil' || c === 'brasil') return 'pt';
-  try { if (String(navigator.language || '').toLowerCase().startsWith('pt')) return 'pt'; } catch (_) {}
-  return 'en';
+function langOf() {
+  return resolveLang(['en', 'pt']);
 }
 function L(lang, en, pt) { return lang === 'pt' ? pt : en; }
 
@@ -296,24 +289,26 @@ export async function renderDepositView() {
   injectV2Styles();
   const host = document.querySelector('#view');
   if (!host) return;
+  const lang = langOf();
   host.innerHTML = '<div class="mx-auto max-w-md space-y-3"><div class="h-20 skeleton"></div><div class="h-40 skeleton"></div></div>';
 
   let me;
   try { me = await api('/api/me', { fresh: true }); } catch (err) {
-    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Could not load your account</h1><p class="mt-2 text-[12.5px] text-muted">${esc(err && err.message || 'Please try again.')}</p><button class="btn btn-dark btn-sm mt-4" onclick="location.reload()">Retry</button></div></div>`;
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">${esc(L(lang, 'Could not load your account', 'Não foi possível carregar sua conta'))}</h1><p class="mt-2 text-[12.5px] text-muted">${esc(err && err.message || L(lang, 'Please try again.', 'Tente novamente.'))}</p><button class="btn btn-dark btn-sm mt-4" onclick="location.reload()">${esc(L(lang, 'Retry', 'Tentar novamente'))}</button></div></div>`;
     return;
   }
   if (!me || !me.user) {
-    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Sign in required</h1><p class="mt-2 text-[12.5px] text-muted">Please sign in to open your account.</p><div class="mt-5 flex justify-center gap-2"><a class="btn btn-dark btn-sm" href="/login">Sign in</a><a class="btn btn-ghost btn-sm" href="/signup">Create account</a></div></div></div>`;
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">${esc(L(lang, 'Sign in required', 'Login necessário'))}</h1><p class="mt-2 text-[12.5px] text-muted">${esc(L(lang, 'Please sign in to open your account.', 'Faça login para acessar sua conta.'))}</p><div class="mt-5 flex justify-center gap-2"><a class="btn btn-dark btn-sm" href="/login">${esc(L(lang, 'Sign in', 'Entrar'))}</a><a class="btn btn-ghost btn-sm" href="/signup">${esc(L(lang, 'Create account', 'Criar conta'))}</a></div></div></div>`;
     return;
   }
   const user = me.user;
   if (!user.canTransact && !user.emailVerified) {
-    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">Verify your account first</h1><p class="mt-2 text-[12.5px] text-muted">Deposits unlock once your account is verified on the channel you chose at sign-up. Open the verification link sent to ${esc(user.email)} or start the Telegram bot.</p><a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">Back to dashboard</a></div></div>`;
+    const verifyMsg = L(lang,
+      `Deposits unlock once your account is verified on the channel you chose at sign-up. Open the verification link sent to ${user.email} or start the Telegram bot.`,
+      `Os depósitos são liberados quando sua conta é verificada no canal escolhido no cadastro. Abra o link de verificação enviado para ${user.email} ou inicie o bot do Telegram.`);
+    host.innerHTML = `<div class="mx-auto max-w-md"><div class="card card-pad text-center"><h1 class="display text-[18px] font-bold">${esc(L(lang, 'Verify your account first', 'Verifique sua conta primeiro'))}</h1><p class="mt-2 text-[12.5px] text-muted">${esc(verifyMsg)}</p><a class="btn btn-dark btn-sm mt-4 inline-block" href="/dashboard">${esc(L(lang, 'Back to dashboard', 'Voltar ao painel'))}</a></div></div>`;
     return;
   }
-
-  const lang = langOf(user);
   const tr = (k, vars) => tDep(lang, k, vars || {});
   let providerResp = null;
   try { providerResp = await api('/api/providers'); } catch (_) { providerResp = null; }
@@ -470,10 +465,10 @@ export async function renderDepositView() {
     if (!nets.some((n) => n.value === state.network)) state.network = nets[0].value;
     host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
       <section class="ap-fund-hero">
-        <h1 class="display">Fund Account</h1>
-        <p>Buy &amp; send crypto instantly via embedded exchange integration. Deposit directly to your secure balance.</p>
+        <h1 class="display">${esc(L(lang, 'Fund Account', 'Financiar Conta'))}</h1>
+        <p>${esc(L(lang, 'Buy & send crypto instantly via embedded exchange integration. Deposit directly to your secure balance.', 'Compre e envie cripto instantaneamente via integração de exchange incorporada. Deposite diretamente no seu saldo seguro.'))}</p>
       </section>
-      <a class="ap-fund-back" href="/dashboard">← Dashboard</a>
+      <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
       <div class="ap-fund-card">
         <div data-cur-host></div>
         <div data-coin-host></div>
@@ -492,6 +487,9 @@ export async function renderDepositView() {
 
     createCurrencyDropdown(host.querySelector('[data-cur-host]'), {
       label: L(lang, 'COUNTRY', 'PAÍS'),
+      searchPlaceholder: L(lang, 'Search currencies...', 'Buscar moedas...'),
+      emptyText: L(lang, 'No currency matches your search.', 'Nenhuma moeda encontrada.'),
+      globalText: L(lang, 'Global', 'Global'),
       value: state.currency,
       onChange: async (code) => {
         state.currency = String(code || 'USD').toUpperCase();
@@ -505,6 +503,8 @@ export async function renderDepositView() {
     makeSelect(host.querySelector('[data-coin-host]'), {
       label: L(lang, 'PAYMENT METHOD', 'MÉTODO DE PAGAMENTO'),
       placeholder: L(lang, 'Select payment method', 'Selecione o método'),
+      searchPlaceholder: L(lang, 'Search...', 'Buscar...'),
+      emptyText: L(lang, 'No match found.', 'Nenhum resultado encontrado.'),
       options: COINS,
       value: state.coin,
       onChange: (v) => {
@@ -517,7 +517,12 @@ export async function renderDepositView() {
     makeSelect(host.querySelector('[data-net-host]'), {
       label: L(lang, 'NETWORK', 'REDE'),
       placeholder: L(lang, 'Select network', 'Selecione a rede'),
-      options: nets.map((n) => ({ value: n.value, label: n.label, sub: n.sub, icon: n.icon })),
+      searchPlaceholder: L(lang, 'Search...', 'Buscar...'),
+      emptyText: L(lang, 'No match found.', 'Nenhum resultado encontrado.'),
+      options: nets.map((n) => ({
+        value: n.value, label: n.label, icon: n.icon,
+        sub: n.value === 'trc20' ? L(lang, n.sub, 'Tron (padrão)') : n.value === 'btc' ? L(lang, n.sub, 'BTC · on-chain') : n.sub
+      })),
       value: state.network,
       onChange: (v) => { state.network = v; }
     });
@@ -584,12 +589,12 @@ export async function renderDepositView() {
       <div class="ap-pay-top"><span class="ap-pay-logo"><img src="/assets/app-icon.png" alt="Assetpulse" /></span><b>Assetpulse</b></div>
       <div class="ap-pay-card">
         <div class="ap-pay-icon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19"/><path d="M6 15h4"/></svg></div>
-        <div class="ap-pay-kicker">SECURE PAYMENT REQUEST</div>
+        <div class="ap-pay-kicker">${esc(L(lang, 'SECURE PAYMENT REQUEST', 'SOLICITAÇÃO DE PAGAMENTO SEGURA'))}</div>
         ${isTrcUsdt() ? `<div data-intent-top></div>` : `
         <div class="ap-pay-amount">${esc(L(lang, 'Amount', 'Valor'))}: ${esc(fmtLocal(local, state.currency))}</div>
         <div class="ap-pay-usd">≈ ${esc(fmtUSD(usd))} USD · ${esc(state.currency)}</div>
-        <div class="ap-pay-meta">Crypto: ${esc(state.coin)}<br/>Network: ${esc(netLabel)}</div>`}
-        <div class="ap-pay-order">Order <b>#${esc(state.orderId)}</b> · ${esc(L(lang, 'Awaiting payment', 'Aguardando pagamento'))}</div>
+        <div class="ap-pay-meta">${esc(L(lang, 'Crypto', 'Cripto'))}: ${esc(state.coin)}<br/>${esc(L(lang, 'Network', 'Rede'))}: ${esc(netLabel)}</div>`}
+        <div class="ap-pay-order">${esc(L(lang, 'Order', 'Pedido'))} <b>#${esc(state.orderId)}</b> · ${esc(L(lang, 'Awaiting payment', 'Aguardando pagamento'))}</div>
         ${isTrcUsdt() ? '' : `
         <div class="ap-pay-wallet" data-pay-wallet>
           <div class="ap-pay-wallet-label">${esc(L(lang, 'Admin receiving address', 'Endereço admin de recebimento'))} · ${esc(netLabel)}</div>
@@ -601,7 +606,7 @@ export async function renderDepositView() {
         <div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
         <div data-prov-host></div>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>
-        <div class="ap-pay-warn">⚠ <b>warning</b><br/>${esc(L(lang, `Send only ${netLabel} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netLabel} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
+        <div class="ap-pay-warn">⚠ <b>${esc(L(lang, 'warning', 'aviso'))}</b><br/>${esc(L(lang, `Send only ${netFull} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netFull} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
         <div data-direct-host></div>
         <div data-trx-host></div>
         <div class="ap-pay-slip" data-slip-card style="${isTrcUsdt() ? 'display:none' : ''}">
@@ -684,13 +689,17 @@ export async function renderDepositView() {
       const mm = Math.floor(remaining / 60), ss = remaining % 60;
       const credited = it.status === 'completed' || it.credited;
       const expired = it.status === 'expired' || (remaining <= 0 && it.status === 'pending');
-      const warning = it.warning || L(lang, `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${it.expected_exact_amount} USDT (e.g., withdraw ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT if the fee is 1 USDT).`, `Se sacar da Binance, Bybit ou outra exchange, inclua a taxa de saque para que o valor exato recebido pela Assetpulse seja ${it.expected_exact_amount} USDT (ex.: saque ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT se a taxa for 1 USDT).`);
+      const defaultWarnEn = `If withdrawing from Binance, Bybit, or another exchange, include their withdrawal fee so that the exact amount received by Assetpulse is ${it.expected_exact_amount} USDT (e.g., withdraw ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT if the fee is 1 USDT).`;
+      const defaultWarnPt = `Se sacar da Binance, Bybit ou outra exchange, inclua a taxa de saque para que o valor exato recebido pela Assetpulse seja ${it.expected_exact_amount} USDT (ex.: saque ${(Number(it.expected_exact_amount) + 1).toFixed(4)} USDT se a taxa for 1 USDT).`;
+      const rawWarn = String(it.warning || '').trim();
+      const isDefaultWarn = !rawWarn || /^If withdrawing from Binance, Bybit/i.test(rawWarn) || /include their withdrawal fee/i.test(rawWarn);
+      const warning = isDefaultWarn ? L(lang, defaultWarnEn, defaultWarnPt) : rawWarn;
       const statusCls = credited ? ' ok' : (expired || state.intentError ? ' err' : '');
       let statusMsg;
       if (credited) statusMsg = L(lang, `Credited ✓ ${it.credited_amount || it.expected_exact_amount} USDT added to your deposit balance.`, `Creditado ✓ ${it.credited_amount || it.expected_exact_amount} USDT adicionados ao seu saldo.`);
       else if (expired) statusMsg = L(lang, 'This intent expired. Paste your TXID below to verify, or generate a new exact amount.', 'Esta intenção expirou. Cole seu TXID abaixo para verificar ou gere um novo valor exato.');
       else statusMsg = L(lang, `Waiting for your transfer… expires in ${mm}:${String(ss).padStart(2, '0')}`, `Aguardando sua transferência… expira em ${mm}:${String(ss).padStart(2, '0')}`);
-      const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">USDT balance: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
+      const balLine = state.balanceUsdt !== null && state.balanceUsdt !== undefined ? `<div style="margin-top:8px;font-size:12px;color:#065f46;font-weight:700">${esc(L(lang, 'USDT balance', 'Saldo USDT'))}: ${esc(Number(state.balanceUsdt).toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))}</div>` : '';
       box.innerHTML = `
         <div class="ap-intent-kicker">${esc(L(lang, 'Send exactly this amount', 'Envie exatamente este valor'))}</div>
         <div class="ap-intent-amount" data-intent-amount>${esc(it.expected_exact_amount)}<small>USDT</small></div>
@@ -756,7 +765,7 @@ export async function renderDepositView() {
         if (status === 'credited') {
           stopTxPolling();
           state.txKind = 'ok';
-          state.txMsg = (r && r.message) || L(lang, `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
+          state.txMsg = L(lang, (r && r.message) || `Credited ${r && r.amount || ''} USDT to your deposit balance.`, `Creditado ${r && r.amount || ''} USDT ao seu saldo.`);
           state.balanceUsdt = r && r.balance_usdt !== undefined ? r.balance_usdt : state.balanceUsdt;
           const amt = r && r.amount || (state.intent && state.intent.expected_exact_amount) || '';
           state.intent = state.intent ? { ...state.intent, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx, expires_in_seconds: 0 } : { expected_exact_amount: amt, address: walletTrc20, status: 'completed', credited: true, credited_amount: amt, tx_hash: tx };
@@ -767,7 +776,7 @@ export async function renderDepositView() {
           try { api('/api/chat/deposit-submitted', { method: 'POST', body: JSON.stringify({ amount: Number(amt) || 0, asset: 'USDT', network: 'trc20' }) }).catch(() => {}); } catch (_) {}
         } else if (status === 'pending') {
           state.txKind = 'pending';
-          state.txMsg = (r && r.message) || L(lang, 'Transaction not found yet. If your exchange shows Pending/Processing, wait 1–5 minutes until it shows Completed, then paste the actual blockchain TXID (not the exchange withdrawal ID).', 'Transação ainda não encontrada. Se a exchange mostrar Pendente/Processando, aguarde 1–5 minutos até aparecer Concluído e cole o TXID real da blockchain (não o ID de saque da exchange).');
+          state.txMsg = L(lang, (r && r.message) || 'Transaction not found yet. If your exchange shows Pending/Processing, wait 1–5 minutes until it shows Completed, then paste the actual blockchain TXID (not the exchange withdrawal ID).', 'Transação ainda não encontrada. Se a exchange mostrar Pendente/Processando, aguarde 1–5 minutos até aparecer Concluído e cole o TXID real da blockchain (não o ID de saque da exchange).');
           paintTxStatus();
           saveState();
           if (!state.txPollTimer) {
@@ -775,13 +784,13 @@ export async function renderDepositView() {
           }
         } else {
           state.txKind = 'err';
-          state.txMsg = (r && r.message) || L(lang, 'Could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.');
+          state.txMsg = L(lang, (r && r.message) || 'Could not verify that TXID. Please check it and try again.', 'Não foi possível verificar esse TXID. Confira e tente novamente.');
           paintTxStatus(); saveState();
         }
       } catch (err) {
         state.txBusy = false;
         state.txKind = 'err';
-        state.txMsg = (err && err.message) || L(lang, 'Could not verify that TXID right now. Please try again.', 'Não foi possível verificar esse TXID agora. Tente novamente.');
+        state.txMsg = L(lang, (err && err.message) || 'Could not verify that TXID right now. Please try again.', 'Não foi possível verificar esse TXID agora. Tente novamente.');
         paintTxStatus(); saveState();
       }
     };
@@ -820,7 +829,7 @@ export async function renderDepositView() {
         startIntentPolling();
       } catch (err) {
         state.intentLoading = false;
-        state.intentError = (err && err.message) || L(lang, 'Could not create a deposit intent. Please try again.', 'Não foi possível criar a intenção de depósito. Tente novamente.');
+        state.intentError = L(lang, (err && err.message) || 'Could not create a deposit intent. Please try again.', 'Não foi possível criar a intenção de depósito. Tente novamente.');
         paintIntentBox();
       }
     };
@@ -964,7 +973,7 @@ export async function renderDepositView() {
           return;
         }
         state.slip = await compressImage(file, 1400, 0.82);
-        previewEl.innerHTML = `<img src="${state.slip}" alt="Payment slip preview" />`;
+        previewEl.innerHTML = `<img src="${state.slip}" alt="${esc(L(lang, 'Payment slip preview', 'Prévia do comprovante'))}" />`;
         submitBtn.style.display = 'block';
         setSlipStatus('', L(lang, 'Reading the slip amount…', 'Lendo o valor do comprovante…'));
         let scan = null;
@@ -988,7 +997,7 @@ export async function renderDepositView() {
         const m = String(err && err.message || '');
         setSlipStatus('err', /amount|clearer|visible|read|scan|slip/i.test(m)
           ? L(lang, 'We could not see the amount in that picture. Please upload a clearer picture that shows the deposit amount.', 'Não conseguimos ver o valor nessa imagem. Envie uma foto mais nítida mostrando o valor do depósito.')
-          : (m && !/internal error/i.test(m) ? m : L(lang, 'Could not read that file. Please try another one.', 'Não foi possível ler esse arquivo. Tente outro.')));
+          : L(lang, (m && !/internal error/i.test(m)) ? m : 'Could not read that file. Please try another one.', 'Não foi possível ler esse arquivo. Tente outro.'));
       }
     };
     host.querySelector('[data-slip-take]').onclick = () => photoInput.click();
@@ -1004,7 +1013,7 @@ export async function renderDepositView() {
       try {
         let res;
         const provObj = allProviders.find((x) => x.id === state.provider);
-        const provName = state.provider === 'direct' ? 'Crypto deposit' : (provObj ? provObj.name : 'Crypto deposit');
+        const provName = state.provider === 'direct' ? L(lang, 'Crypto deposit', 'Depósito em cripto') : (provObj ? provObj.name : L(lang, 'Crypto deposit', 'Depósito em cripto'));
         if (state.slipType === 'application/pdf') {
           res = await api('/api/provider-deposits', {
             method: 'POST',
@@ -1051,7 +1060,7 @@ export async function renderDepositView() {
         const m = String(err && err.message || '');
         setSlipStatus('err', /amount|clearer|visible|read|scan|slip/i.test(m)
           ? L(lang, 'We could not see the deposit amount in that picture. Please upload a clearer picture that clearly shows the amount you sent.', 'Não conseguimos ver o valor do depósito nessa imagem. Envie uma foto mais nítida mostrando o valor enviado.')
-          : (m || L(lang, 'Could not upload the slip. Please try again.', 'Não foi possível enviar o comprovante. Tente novamente.')));
+          : L(lang, m || 'Could not upload the slip. Please try again.', 'Não foi possível enviar o comprovante. Tente novamente.'));
       } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = oldText;
@@ -1078,7 +1087,7 @@ export async function renderDepositView() {
     host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
       <div class="ap-fund-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
-          <button type="button" class="ap-ib-btn" data-verify-back>← ${esc(L(lang, 'Back to Fund Account', 'Voltar para Fund Account'))}</button>
+          <button type="button" class="ap-ib-btn" data-verify-back>← ${esc(L(lang, 'Back to Fund Account', 'Voltar para Financiar Conta'))}</button>
           <span style="font-size:11px;color:#64748b">#${esc(state.orderId)}</span>
         </div>
         <h1 class="display" style="font-size:20px;font-weight:800;color:#111418">${esc(tr('verifyTitle'))}</h1>
@@ -1097,7 +1106,7 @@ export async function renderDepositView() {
         </div>
         <div style="margin-top:12px">
           <label class="ap-dep-label">${esc(tr('txHash'))}</label>
-          <input class="ap-dep-select" data-v-tx placeholder="64-character TRON TX hash or 0x…" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
+          <input class="ap-dep-select" data-v-tx placeholder="${esc(L(lang, '64-character TRON TX hash or 0x…', 'Hash TX TRON de 64 caracteres ou 0x…'))}" autocomplete="off" spellcheck="false" style="font-family:ui-monospace,Menlo,monospace;font-size:11.5px" />
         </div>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-v-submit>${esc(tr('submitVerification'))}</button>
         <div data-v-status style="margin-top:12px"></div>
@@ -1139,19 +1148,19 @@ export async function renderDepositView() {
       const netEl = host.querySelector('[data-v-network]');
       const network = netEl.value === 'arb' ? 'bsc' : (netEl.value === 'btc' ? 'btc' : 'trc20');
       if (!(amount > 0)) return toast(tr('amountSent') + ' > 0', 'err');
-      if (netEl.value === 'trc20' && !/^[0-9a-fA-F]{64}$/.test(txHash.replace(/^0x/i, ''))) return toast('Invalid TRON transaction hash (64 hex characters).', 'err');
-      if (netEl.value === 'arb' && !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Arbitrum transaction hash (0x + 64 hex).', 'err');
-      if (netEl.value === 'btc' && !/^[0-9a-fA-F]{64}$/.test(txHash)) return toast('Invalid Bitcoin transaction hash (64 hex characters).', 'err');
+      if (netEl.value === 'trc20' && !/^[0-9a-fA-F]{64}$/.test(txHash.replace(/^0x/i, ''))) return toast(L(lang, 'Invalid TRON transaction hash (64 hex characters).', 'Hash de transação TRON inválido (64 caracteres hexadecimais).'), 'err');
+      if (netEl.value === 'arb' && !/^0x[0-9a-fA-F]{64}$/.test(txHash)) return toast(L(lang, 'Invalid Arbitrum transaction hash (0x + 64 hex).', 'Hash de transação Arbitrum inválido (0x + 64 hex).'), 'err');
+      if (netEl.value === 'btc' && !/^[0-9a-fA-F]{64}$/.test(txHash)) return toast(L(lang, 'Invalid Bitcoin transaction hash (64 hex characters).', 'Hash de transação Bitcoin inválido (64 caracteres hexadecimais).'), 'err');
       const provObj = allProviders.find((p) => p.id === selectedId);
-      const providerName = selectedId === 'other' ? 'Other' : (provObj ? provObj.name : selectedId);
+      const providerName = selectedId === 'other' ? L(lang, 'Other', 'Outro') : (provObj ? provObj.name : selectedId);
       lastTx = txHash;
       const btn = host.querySelector('[data-v-submit]');
       btn.disabled = true; btn.textContent = '…';
       paintStatus('pending', tr('pendingTitle'), tr('pendingMsg'), txLink(txHash));
       try {
         const r = await api('/api/verify-manual-deposit', { method: 'POST', body: JSON.stringify({ provider: providerName, amount, txHash, network }) });
-        if (r && r.status === 'COMPLETED') { stopPoll(); paintStatus('ok', tr('verifiedTitle'), r.message || 'Deposit verified and credited.', txLink(txHash)); }
-        else if (r && r.status === 'FAILED') { stopPoll(); paintStatus('err', tr('failedTitle'), r.message || 'Verification failed.', txLink(txHash)); }
+        if (r && r.status === 'COMPLETED') { stopPoll(); paintStatus('ok', tr('verifiedTitle'), L(lang, r.message || 'Deposit verified and credited.', 'Depósito verificado e creditado.'), txLink(txHash)); }
+        else if (r && r.status === 'FAILED') { stopPoll(); paintStatus('err', tr('failedTitle'), L(lang, r.message || 'Verification failed.', 'Falha na verificação.'), txLink(txHash)); }
         else {
           paintStatus('pending', tr('pendingTitle'), (r && r.message) || tr('pendingMsg'), txLink(txHash) + `<div style="margin-top:8px"><button type="button" class="ap-ib-btn" data-v-retry>${esc(tr('retry'))}</button></div>`);
           const retry = statusBox.querySelector('[data-v-retry]'); if (retry) retry.onclick = () => submit();
