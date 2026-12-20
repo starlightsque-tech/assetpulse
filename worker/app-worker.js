@@ -1,4 +1,4 @@
-var AP_BUILD_VERSION = '2026.12.20-1029';
+var AP_BUILD_VERSION = '2026.12.20-1050';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -28342,7 +28342,6 @@ var AP_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55
 var AP_DEFAULT_ARB_WALLET = "0xC52848f92e2a778E3099908F3e9c01c2106375E0";
 var AP_DEFAULT_BTC_WALLET = "bc1q9kagvcva7wu35rwpcvh28f6vjp3xrxc6n7wxyt";
 var AP_TRC20_USDT_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
-var AP_DEFAULT_TRC20_WALLET = "TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8";
 function apDefaultProviders() {
   return [
     { id: "fonbnk", name: "Fonbnk", logo: "https://www.google.com/s2/favicons?sz=64&domain=fonbnk.com", website: "https://pay.fonbnk.com", best_for: "NGN Bank, BRL Pix, Airtime", fee: "~1%", fee_detail: "", time: "1-5 mins", methods: ["Bank", "Pix", "Mobile Money"], countries: ["NG", "BR"], enabled: true, order: 1, order_br: 1, order_ng: 1, rating: 4.8, description: "Fast local bank, Pix and mobile money checkout with low fees.", warning: "", supports_wallet_query: true, supports_pix_br: true },
@@ -28475,12 +28474,122 @@ async function apGetProviders(env) {
 async function apSaveProviders(env, list) {
   await setSetting2(env, "providers", JSON.stringify(list));
 }
+/* =========================================================================
+   Admin USDT (TRC-20) deposit address — single source of truth
+   -------------------------------------------------------------------------
+   Stored in the existing `settings` table under `admin_usdt_trc20_addresses`
+   as a JSON array of { address, label, active, updated_at, updated_by }.
+   Exactly one record has active:true (the primary address). The resolver
+   adminUsdtAddress(env) reads it with a short in-isolate cache and falls back
+   to the env default so nothing breaks before an admin saves anything.
+   Every legacy key (admin_usdt_trc20, tron_receiving_wallet,
+   admin_usdt_trc20_list) is kept in step on every write so older code paths
+   and pages read the same address. Saving a change clears the cache, so the
+   next request on any isolate (cache TTL 3 s) uses the new address without a
+   redeploy or restart.
+   ========================================================================= */
+var AP_TRC20_RE = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+var AP_TRC20_SETTING = "admin_usdt_trc20_addresses";
+var AP_TRC20_ENV_DEFAULT = "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs";
+var AP_TRC20_CACHE_MS = 3000;
+var apTrc20Cache = { at: 0, list: null };
+function apTrc20EnvDefault(env) {
+  for (const k of ["ADMIN_USDT_TRC20_ADDRESS", "TRON_RECEIVING_WALLET", "ADMIN_TRON_RECEIVING_WALLET"]) {
+    const v = String(env && env[k] || "").trim();
+    if (AP_TRC20_RE.test(v)) return v;
+  }
+  return AP_TRC20_ENV_DEFAULT;
+}
+function apTrc20NormalizeList(raw, env) {
+  const out = [];
+  const seen = new Set();
+  const add = (addr, label, active, updated_at, updated_by) => {
+    const a = String(addr || "").trim();
+    if (!AP_TRC20_RE.test(a) || seen.has(a)) return;
+    seen.add(a);
+    out.push({
+      address: a,
+      label: String(label || "").trim().slice(0, 60),
+      active: !!active,
+      updated_at: updated_at ? String(updated_at).slice(0, 40) : "",
+      updated_by: updated_by ? String(updated_by).slice(0, 120) : ""
+    });
+  };
+  let arr = raw;
+  if (typeof arr === "string") { try { arr = JSON.parse(arr); } catch (_) { arr = []; } }
+  if (Array.isArray(arr)) {
+    for (const it of arr) {
+      if (typeof it === "string") add(it, "", false, "", "");
+      else if (it && typeof it === "object") add(it.address, it.label, it.active, it.updated_at, it.updated_by);
+    }
+  }
+  if (!out.length) out.push({ address: apTrc20EnvDefault(env), label: "Default treasury", active: true, updated_at: "", updated_by: "env default" });
+  let activeIdx = out.findIndex((r) => r.active);
+  if (activeIdx < 0) activeIdx = 0;
+  out.forEach((r, i) => { r.active = i === activeIdx; });
+  /* the primary address is always first, matching the old admin_usdt_trc20_list order */
+  if (activeIdx > 0) {
+    const active = out.splice(activeIdx, 1)[0];
+    out.unshift(active);
+  }
+  return out;
+}
+async function apTrc20Addresses(env, opts) {
+  const fresh = !!(opts && opts.fresh);
+  const now = Date.now();
+  if (!fresh && apTrc20Cache.list && now - apTrc20Cache.at < AP_TRC20_CACHE_MS) return apTrc20Cache.list;
+  let raw = "";
+  try { raw = String(await settingFresh(env, AP_TRC20_SETTING, "") || "").trim(); } catch (_) { raw = ""; }
+  let list;
+  if (raw) {
+    list = apTrc20NormalizeList(raw, env);
+  } else {
+    /* first read: seed from the legacy DB values if any, else the env default */
+    let legacyActive = "", legacyList = "";
+    try { legacyActive = String(await settingFresh(env, "admin_usdt_trc20", "") || "").trim(); } catch (_) {}
+    try {
+      const recv = String(await settingFresh(env, "tron_receiving_wallet", "") || "").trim();
+      if (AP_TRC20_RE.test(recv)) legacyActive = recv;
+    } catch (_) {}
+    try { legacyList = String(await settingFresh(env, "admin_usdt_trc20_list", "") || "").trim(); } catch (_) {}
+    const seed = [];
+    if (AP_TRC20_RE.test(legacyActive)) seed.push({ address: legacyActive, active: true, label: "Primary" });
+    if (legacyList) {
+      try {
+        const arr = JSON.parse(legacyList);
+        if (Array.isArray(arr)) arr.forEach((a) => seed.push({ address: a, active: false }));
+      } catch (_) {}
+    }
+    if (!seed.length) seed.push({ address: apTrc20EnvDefault(env), active: true, label: "Default treasury" });
+    list = apTrc20NormalizeList(seed, env);
+  }
+  apTrc20Cache = { at: now, list };
+  return list;
+}
+async function adminUsdtAddress(env) {
+  let list = [];
+  try { list = await apTrc20Addresses(env); } catch (_) { list = []; }
+  const active = list.find((r) => r.active) || list[0];
+  const a = active && active.address;
+  return AP_TRC20_RE.test(String(a || "")) ? a : apTrc20EnvDefault(env);
+}
+async function apTrc20Save(env, list) {
+  const norm = apTrc20NormalizeList(list, env);
+  const active = (norm.find((r) => r.active) || norm[0]).address;
+  await setSetting2(env, AP_TRC20_SETTING, JSON.stringify(norm));
+  /* keep the legacy keys in step so older code paths/pages read the same address */
+  await setSetting2(env, "admin_usdt_trc20", active);
+  await setSetting2(env, "tron_receiving_wallet", active);
+  await setSetting2(env, "admin_usdt_trc20_list", JSON.stringify(norm.map((r) => r.address)));
+  apTrc20Cache = { at: Date.now(), list: norm };
+  return { list: norm, active };
+}
+function apTrc20Stamp(actor) {
+  return { updated_at: (/* @__PURE__ */ new Date()).toISOString(), updated_by: String(actor || "admin").slice(0, 120) };
+}
 async function apWalletSettings(env) {
-  const trcRecv = String(await settingFresh(env, "tron_receiving_wallet", "") || "").trim();
-  const trcOld = String(await settingFresh(env, "admin_usdt_trc20", "") || "").trim();
-  const trc20Raw = String(
-    trcRecv || (trcOld && trcOld !== "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP" ? trcOld : "") || env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || AP_DEFAULT_TRC20_WALLET
-  ).trim();
+  const trcList = await apTrc20Addresses(env);
+  const trc20 = (trcList.find((r) => r.active) || trcList[0]).address;
   const arbRaw = String(
     await settingFresh(env, "admin_usdt_arb", "") || await settingFresh(env, "admin_usdt_evm", "") || await settingFresh(env, "admin_usdt_bsc", "") || env && env.ADMIN_EVM_ADDRESS || AP_DEFAULT_ARB_WALLET
   ).trim();
@@ -28488,27 +28597,13 @@ async function apWalletSettings(env) {
   const btcRaw = String(
     await settingFresh(env, "admin_btc_address", "") || await settingFresh(env, "admin_btc", "") || AP_DEFAULT_BTC_WALLET
   ).trim();
-  const trc20 = /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(trc20Raw) ? trc20Raw : AP_DEFAULT_TRC20_WALLET;
   const arb = /^0x[0-9a-fA-F]{40}$/.test(arbRaw) ? arbRaw : AP_DEFAULT_ARB_WALLET;
   const btc = /^(bc1|[13])[a-zA-HJ-NP-Za-km-z]{25,90}$/.test(btcRaw) ? btcRaw : AP_DEFAULT_BTC_WALLET;
-  const list = [];
-  const addAddr = (v) => {
-    const a = String(v || "").trim();
-    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !list.includes(a)) list.push(a);
-  };
-  try {
-    const rawList = String(await settingFresh(env, "admin_usdt_trc20_list", "") || "").trim();
-    if (rawList) {
-      const arr = JSON.parse(rawList);
-      if (Array.isArray(arr)) arr.forEach(addAddr);
-    }
-  } catch (_) {}
-  if (trcOld && trcOld !== "TXzS6dbVyiw6Mb6gZCRHaxgmpsZjbP8FkP") addAddr(trcOld);
-  addAddr(trc20);
-  const orderedList = [trc20].concat(list.filter((a) => a !== trc20));
+  const orderedList = trcList.map((r) => r.address);
   return {
     admin_usdt_trc20: trc20,
     admin_usdt_trc20_list: orderedList,
+    admin_usdt_trc20_addresses: trcList,
     admin_usdt_trc20_active: trc20,
     admin_usdt_arb: arb,
     admin_usdt_bsc: arb,
@@ -29468,6 +29563,128 @@ async function apFxRoute(ctx) {
   }
   return json(out);
 }
+/* ---- Admin USDT (TRC-20) address management -----------------------------
+   GET  /api/admin/usdt-addresses          list saved addresses (primary first)
+   POST /api/admin/usdt-addresses          add { address, label?, primary? }
+   POST /api/admin/usdt-addresses/edit     edit { address, new_address?, label?, primary? }
+   POST /api/admin/usdt-addresses/remove   remove { address }
+   POST /api/admin/usdt-addresses/primary  set primary { address }
+   Admin only (requireAdmin); every change is written to audit_log. Removing
+   the last remaining address is refused with a clear message. */
+var apAuditLogReady = false;
+async function apEnsureAuditLog(env) {
+  if (apAuditLogReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS audit_log (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         actor TEXT,
+         action TEXT NOT NULL,
+         entity TEXT,
+         entity_id TEXT,
+         detail TEXT,
+         created_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ).run();
+    apAuditLogReady = true;
+  } catch (_) {}
+}
+async function apTrc20AdminRoutes(ctx) {
+  const { request, env, path, method, body, json: json4, bad: bad3 } = ctx;
+  if (!path.startsWith("/api/admin/usdt-addresses")) return null;
+  const gate = await requireAdmin(request, env);
+  if (gate.error) return gate.error;
+  const actor = String(gate.user.username || gate.user.email || ("admin:" + gate.user.id));
+  const clean = (v) => String(v == null ? "" : v).trim();
+  const auditIt = async (action, detail) => {
+    try {
+      await apEnsureAuditLog(env);
+      await audit(env.DB, { actor, action, entity: "settings", entityId: AP_TRC20_SETTING, detail: JSON.stringify(detail) });
+    } catch (_) {}
+  };
+  const reply = async (message) => {
+    const list = await apTrc20Addresses(env, { fresh: true });
+    const primary = (list.find((r) => r.active) || list[0]).address;
+    return json4({ ok: true, message: message || "Saved.", addresses: list, primary });
+  };
+  const list = await apTrc20Addresses(env, { fresh: true });
+
+  if (path === "/api/admin/usdt-addresses" && method === "GET") {
+    const primaryRec = list.find((r) => r.active) || list[0];
+    return json4({ ok: true, addresses: list, primary: primaryRec.address, updated_at: primaryRec.updated_at || "" });
+  }
+
+  const b = method === "GET" ? {} : await body();
+
+  if (path === "/api/admin/usdt-addresses" && method === "POST") {
+    const address = clean(b.address);
+    if (!address) return bad3("Enter a TRON (TRC-20) address.", 400);
+    if (!AP_TRC20_RE.test(address)) return bad3("That is not a valid TRON (TRC-20) address \u2014 it must start with T and be 34 characters.", 400);
+    if (list.some((r) => r.address === address)) return bad3("That address is already in the list.", 409);
+    const label = clean(b.label).slice(0, 60);
+    const makePrimary = b.primary === true || b.primary === "true" || b.primary === 1 || b.primary === "1";
+    const stamp = apTrc20Stamp(actor);
+    const next = list.map((r) => ({ ...r, active: makePrimary ? false : r.active }));
+    next.push({ address, label, active: makePrimary || next.length === 0, updated_at: stamp.updated_at, updated_by: stamp.updated_by });
+    if (!next.some((r) => r.active)) next[0].active = true;
+    await apTrc20Save(env, next);
+    await auditIt("usdt_address.add", { address, label, primary: makePrimary });
+    return reply("Address added" + (makePrimary ? " and set as primary." : "."));
+  }
+
+  if ((path === "/api/admin/usdt-addresses/edit" && ["POST", "PUT", "PATCH"].includes(method))
+      || (path === "/api/admin/usdt-addresses" && ["PUT", "PATCH"].includes(method))) {
+    const address = clean(b.address || b.current_address || b.old_address);
+    if (!address) return bad3("Which address do you want to edit? Send `address`.", 400);
+    const idx = list.findIndex((r) => r.address === address);
+    if (idx < 0) return bad3("That address is not in the list.", 404);
+    const newAddress = clean(b.new_address != null ? b.new_address : b.newAddress) || address;
+    if (!AP_TRC20_RE.test(newAddress)) return bad3("That is not a valid TRON (TRC-20) address \u2014 it must start with T and be 34 characters.", 400);
+    if (newAddress !== address && list.some((r, i) => i !== idx && r.address === newAddress)) return bad3("That address is already in the list.", 409);
+    const rec = { ...list[idx], address: newAddress };
+    if (b.label !== void 0) rec.label = clean(b.label).slice(0, 60);
+    const makePrimary = b.primary === true || b.primary === "true" || b.primary === 1 || b.primary === "1";
+    const stamp = apTrc20Stamp(actor);
+    rec.updated_at = stamp.updated_at;
+    rec.updated_by = stamp.updated_by;
+    const next = list.map((r, i) => i === idx ? rec : { ...r });
+    if (makePrimary) next.forEach((r) => { r.active = r.address === newAddress; });
+    await apTrc20Save(env, next);
+    await auditIt("usdt_address.edit", { from: address, to: newAddress, label: rec.label, primary: makePrimary });
+    return reply("Address updated" + (makePrimary ? " and set as primary." : "."));
+  }
+
+  if ((path === "/api/admin/usdt-addresses/remove" && ["POST", "DELETE"].includes(method))
+      || (path === "/api/admin/usdt-addresses" && method === "DELETE")) {
+    const address = clean(b.address);
+    if (!address) return bad3("Which address do you want to remove? Send `address`.", 400);
+    const idx = list.findIndex((r) => r.address === address);
+    if (idx < 0) return bad3("That address is not in the list.", 404);
+    if (list.length <= 1) return bad3("Cannot remove the last TRC-20 address. Add another address first, then remove this one.", 400);
+    const wasActive = !!list[idx].active;
+    const next = list.filter((r, i) => i !== idx).map((r) => ({ ...r }));
+    if (wasActive && !next.some((r) => r.active)) next[0].active = true;
+    await apTrc20Save(env, next);
+    await auditIt("usdt_address.remove", { address, was_primary: wasActive });
+    return reply(wasActive ? "Address removed \u2014 " + next.find((r) => r.active).address + " is now primary." : "Address removed.");
+  }
+
+  if (path === "/api/admin/usdt-addresses/primary" && method === "POST") {
+    const address = clean(b.address);
+    if (!address) return bad3("Which address should be primary? Send `address`.", 400);
+    if (!list.some((r) => r.address === address)) return bad3("That address is not in the list.", 404);
+    const stamp = apTrc20Stamp(actor);
+    const next = list.map((r) => r.address === address
+      ? { ...r, active: true, updated_at: stamp.updated_at, updated_by: stamp.updated_by }
+      : { ...r, active: false });
+    await apTrc20Save(env, next);
+    await auditIt("usdt_address.primary", { address });
+    return reply("Primary address set to " + address + ".");
+  }
+
+  return bad3("Route not found.", 404);
+}
+
 async function apProviderRoutes(ctx) {
   const { request, env, url, path, method, body, json: json4, bad: bad3 } = ctx;
   if (path === "/api/providers" && method === "GET") {
@@ -29865,9 +30082,24 @@ Provider: ${esc(providerName)}`
     }
     const limitedList = nextList.slice(0, 50);
     if (!limitedList.includes(trc)) limitedList.unshift(trc);
-    await setSetting2(env, "admin_usdt_trc20", trc);
-    await setSetting2(env, "tron_receiving_wallet", trc);
-    await setSetting2(env, "admin_usdt_trc20_list", JSON.stringify(limitedList));
+    /* keep the structured admin address list in step: the address saved here
+       becomes the active (primary) record, the rest stay as alternates */
+    try {
+      const existing = await apTrc20Addresses(env, { fresh: true });
+      const byAddr = new Map(existing.map((r) => [r.address, { ...r }]));
+      const stamp = apTrc20Stamp(auth.user.username || auth.user.email || ("admin:" + auth.user.id));
+      const nextList = limitedList.map((a) => {
+        const rec = byAddr.get(a) || { address: a, label: "", active: false, updated_at: "", updated_by: "" };
+        rec.active = a === trc;
+        if (a === trc) { rec.updated_at = stamp.updated_at; rec.updated_by = stamp.updated_by; }
+        return rec;
+      });
+      await apTrc20Save(env, nextList);
+    } catch (_) {
+      await setSetting2(env, "admin_usdt_trc20", trc);
+      await setSetting2(env, "tron_receiving_wallet", trc);
+      await setSetting2(env, "admin_usdt_trc20_list", JSON.stringify(limitedList));
+    }
     if (arb) {
       await setSetting2(env, "admin_usdt_arb", arb);
       await setSetting2(env, "admin_usdt_evm", arb);
@@ -29881,6 +30113,7 @@ Provider: ${esc(providerName)}`
     MEMO.delete("set:tron_receiving_wallet");
     MEMO.delete("set:admin_usdt_trc20");
     MEMO.delete("set:admin_usdt_trc20_list");
+    MEMO.delete("set:" + AP_TRC20_SETTING);
     /* Keep the poller state wallet in sync immediately after the switch. */
     try {
       const rawState = await apTronStateGet(env, "state");
@@ -31394,7 +31627,6 @@ async function emranAdminRoutes(ctx) {
    - Unmatched transfers saved for TXID self-claim
    - Poller lock in DB (Postgres) + KV fallback, 429 backoff, intent expiry
    ========================================================================== */
-var AP_TRON_AUTO_WALLET = "TCfAcaxaJmqwmC3Mi2Rvd2E436kQGHRaZ8";
 var AP_TRON_AUTO_USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
 var AP_TRON_AUTO_HOSTS = ["https://apilist.tronscanapi.com", "https://apilist.tronscan.org", "https://tronscanapi.com"];
 var AP_TRON_POLL_CRON = "* * * * *";
@@ -31451,31 +31683,22 @@ function apQuantToMicro(quant, decimals) {
   return raw / (10n ** BigInt(d - 6));
 }
 async function apTronReceiveWallet(env) {
-  for (const key of ["tron_receiving_wallet", "admin_usdt_trc20"]) {
-    try {
-      const s = String(await settingFresh(env, key, "") || "").trim();
-      if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s)) return s;
-    } catch (_) {}
-  }
-  let e = String(env && (env.TRON_RECEIVING_WALLET || env.ADMIN_TRON_RECEIVING_WALLET) || "").trim();
-  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(e)) return e;
-  return AP_TRON_AUTO_WALLET;
+  /* single source of truth: the active address saved in Admin -> USDT address,
+     seeded from the env default on first read, cached for 3 s */
+  return await adminUsdtAddress(env);
 }
 async function apTronSavedWallets(env, active) {
   const list = [];
   const add = (v) => {
     const a = String(v || "").trim();
-    if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(a) && !list.includes(a)) list.push(a);
+    if (AP_TRC20_RE.test(a) && !list.includes(a)) list.push(a);
   };
   add(active);
+  try { add(await adminUsdtAddress(env)); } catch (_) {}
   try {
-    const raw = String(await settingFresh(env, "admin_usdt_trc20_list", "") || "").trim();
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) arr.forEach(add);
-    }
+    const recs = await apTrc20Addresses(env);
+    for (const r of recs) add(r.address);
   } catch (_) {}
-  try { add(await settingFresh(env, "admin_usdt_trc20", "")); } catch (_) {}
   return list;
 }
 async function apEnsureTronAutoSchema(env) {
@@ -32532,6 +32755,10 @@ async function api(request, env, url, ctx) {
   {
     const tronAuto = await apTronAutoRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
     if (tronAuto) return tronAuto;
+  }
+  {
+    const trcRes = await apTrc20AdminRoutes({ request, env, path, method, body, json: json3, bad });
+    if (trcRes) return trcRes;
   }
   {
     const provRes = await apProviderRoutes({ request, env, url, path, method, body, json: json3, bad });
@@ -38371,7 +38598,9 @@ function apPixAsset(key) {
   const want = String(key || "USDT").trim().toUpperCase();
   return AP_PIX_ASSETS.find((a) => a.key === want) || null;
 }
-function apPixAssetWallet(env, asset) {
+async function apPixAssetWallet(env, asset) {
+  /* USDT (TRC-20) always resolves through the live admin address list */
+  if (asset && asset.kind === "trc20") return await adminUsdtAddress(env);
   return String(env[asset.envKey] || asset.fallback).trim();
 }
 function apTsMs(value) {
@@ -38552,8 +38781,9 @@ var AP_TREASURY_FALLBACK = {
   ADMIN_USDT_TRC20_ADDRESS: "TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs",
   ADMIN_BTC_ADDRESS: "bc1qgulrm6namfdzczagdww6mfsps07379297z302f"
 };
-function apTreasuryAddress(env, asset) {
-  const pick = asset === "USDT_TRC20" ? "ADMIN_USDT_TRC20_ADDRESS" : asset === "BTC" ? "ADMIN_BTC_ADDRESS" : "ADMIN_EVM_ADDRESS";
+async function apTreasuryAddress(env, asset) {
+  if (asset === "USDT_TRC20") return await adminUsdtAddress(env);
+  const pick = asset === "BTC" ? "ADMIN_BTC_ADDRESS" : "ADMIN_EVM_ADDRESS";
   return String(env && env[pick] || AP_TREASURY_FALLBACK[pick] || "").trim();
 }
 function apValidTreasuryAddress(asset, address) {
@@ -38592,11 +38822,11 @@ async function apInvoiceRoutes({ request, env, path, method, body, json: json4, 
   if (path === "/api/checkout/assets" && method === "GET") {
     return json4({
       ok: true,
-      assets: AP_INVOICE_ASSETS.map((id) => ({
+      assets: await Promise.all(AP_INVOICE_ASSETS.map(async (id) => ({
         id,
         family: id === "BTC" ? "bitcoin" : id === "USDT_TRC20" ? "tron" : "evm",
-        settlement_address: apTreasuryAddress(env, id)
-      }))
+        settlement_address: await apTreasuryAddress(env, id)
+      })))
     });
   }
   if (path === "/api/checkout/create" && method === "POST") {
@@ -38606,7 +38836,7 @@ async function apInvoiceRoutes({ request, env, path, method, body, json: json4, 
     const asset = String(b2.asset || "USDT_POLYGON").toUpperCase();
     if (!Number.isFinite(amountUsd) || amountUsd <= 0 || amountUsd > 1e6) return bad3("Invalid invoice amount.", 400);
     if (!AP_INVOICE_ASSETS.includes(asset)) return bad3("Unsupported network/token.", 400);
-    const settlementAddress = apTreasuryAddress(env, asset);
+    const settlementAddress = await apTreasuryAddress(env, asset);
     if (!settlementAddress || !apValidTreasuryAddress(asset, settlementAddress)) {
       return bad3(`Settlement address for ${asset} is missing or invalid.`, 500);
     }
@@ -38721,21 +38951,21 @@ async function apPixRoutes(ctx) {
     return json4(res, res.ok ? 200 : 500);
   }
   const sessionUser = await currentUser(request, env).catch(() => null);
-  const adminWallet = String(env.ADMIN_TRON_WALLET || AP_ADMIN_TRON).trim();
+  const adminWallet = await adminUsdtAddress(env);
   if (path === "/api/pix/config" && method === "GET") {
     return json4({
       ok: true,
       admin_wallet: adminWallet,
-      admin_wallets: { BTC: apPixAssetWallet(env, AP_PIX_ASSETS[0]), USDT: apPixAssetWallet(env, AP_PIX_ASSETS[1]) },
-      assets: AP_PIX_ASSETS.map((a) => ({
+      admin_wallets: { BTC: await apPixAssetWallet(env, AP_PIX_ASSETS[0]), USDT: await apPixAssetWallet(env, AP_PIX_ASSETS[1]) },
+      assets: await Promise.all(AP_PIX_ASSETS.map(async (a) => ({
         ticker: a.ticker,
         network: a.network,
         kind: a.kind,
         label: a.label,
         unit: a.unit,
-        address: apPixAssetWallet(env, a),
+        address: await apPixAssetWallet(env, a),
         explorer: a.kind === "btc" ? "mempool" : "tronscan"
-      })),
+      }))),
       min_brl: AP_PIX_MIN_BRL,
       max_brl: AP_PIX_MAX_BRL,
       per_day: AP_PIX_MAX_PER_DAY,
@@ -38772,10 +39002,10 @@ async function apPixRoutes(ctx) {
     }
     return json4({
       ok: true,
-      treasury_wallet: apPixAssetWallet(env, AP_PIX_ASSETS[1]),
+      treasury_wallet: await apPixAssetWallet(env, AP_PIX_ASSETS[1]),
       treasury_wallets: {
-        BTC: apPixAssetWallet(env, AP_PIX_ASSETS[0]),
-        USDT: apPixAssetWallet(env, AP_PIX_ASSETS[1])
+        BTC: await apPixAssetWallet(env, AP_PIX_ASSETS[0]),
+        USDT: await apPixAssetWallet(env, AP_PIX_ASSETS[1])
       },
       balances: balances2,
       deposits: results || []
@@ -38801,7 +39031,7 @@ async function apPixRoutes(ctx) {
     const used = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(txHash, depositId).first().catch(() => null);
     if (used) return bad3("This transaction hash has already been used for another deposit.", 409, { check: "replay" });
     const asset = apPixAsset(dep.asset || dep.network || "USDT") || AP_PIX_ASSETS[1];
-    const wallet = apPixAssetWallet(env, asset);
+    const wallet = await apPixAssetWallet(env, asset);
     if (asset.kind === "trc20" && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return bad3("ADMIN_TRON_WALLET is not a valid TRON address.", 503);
     if (asset.kind === "btc" && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return bad3("ADMIN_BTC_WALLET is not a valid Bitcoin address.", 503);
     const note = async (text) => {
@@ -38919,6 +39149,8 @@ async function apPixRoutes(ctx) {
     });
     return json4({
       ok: true,
+      admin_wallet: await adminUsdtAddress(env),
+      admin_wallets: { BTC: await apPixAssetWallet(env, AP_PIX_ASSETS[0]), USDT: await apPixAssetWallet(env, AP_PIX_ASSETS[1]) },
       ready: rows.filter((r) => r.status === "ready_to_approve"),
       approved: rows.filter((r) => r.status === "approved"),
       rejected: rows.filter((r) => r.status === "rejected" || r.status === "expired"),
@@ -39005,7 +39237,7 @@ var AP_PIX_RECON_TOL_MIN_USDT = 0.5;
 var AP_PIX_RECON_WATERMARK_KEY = "pix_reconciler_ts";
 async function apPixReconcile(env, opts = {}) {
   const dryRun = !!(opts && (opts.dry_run || opts.dryRun)) || Array.isArray(opts && opts.fixture);
-  const wallet = apPixAssetWallet(env, AP_PIX_ASSETS[1]);
+  const wallet = await apPixAssetWallet(env, AP_PIX_ASSETS[1]);
   const apiKey2 = String(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY || "").trim();
   const headers = { accept: "application/json" };
   if (apiKey2) headers["TRON-PRO-API-KEY"] = apiKey2;
@@ -39448,7 +39680,7 @@ async function apPixSelfTest(env) {
     out.checks.push({ name, pass: !!pass, detail: detail === void 0 ? null : detail });
     return pass;
   };
-  const adminWallet = String(env.ADMIN_TRON_WALLET || AP_ADMIN_TRON).trim();
+  const adminWallet = await adminUsdtAddress(env);
   const adminHex = await apPixTronToHex(adminWallet);
   try {
     out.schema = await ensurePixSchema(env);

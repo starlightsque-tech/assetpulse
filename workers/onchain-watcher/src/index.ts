@@ -13,11 +13,23 @@ async function mark(env:Env,d:{id:string;title:string;asset:string;usd:number;re
  if(env.RESEND_API_KEY&&env.ADMIN_ALERT_EMAIL)jobs.push(fetch("https://api.resend.com/emails",{method:"POST",headers:{Authorization:`Bearer ${env.RESEND_API_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({from:"AssetPulse <onboarding@resend.dev>",to:[env.ADMIN_ALERT_EMAIL],subject:`AssetPulse payment: $${d.usd.toFixed(2)}`,text:`${d.title}\n${d.asset}\n${d.received}\n${d.url}`})}));
  await Promise.allSettled(jobs);
 }
+async function trc20Address(env:Env){
+ // Same source of truth as the app Worker: the admin-managed list in settings,
+ // falling back to the env default. This watcher needs its own deploy to pick
+ // up this change.
+ try{
+  const row=await env.DB.prepare("SELECT value FROM settings WHERE key='admin_usdt_trc20_addresses'").first<{value:string}>();
+  if(row&&row.value){try{const arr=JSON.parse(row.value);if(Array.isArray(arr)){const act=arr.find((r:{address?:string;active?:boolean})=>r&&r.active&&/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(String(r.address||"")));if(act)return String(act.address);}}catch{}}
+  const legacy=await env.DB.prepare("SELECT value FROM settings WHERE key='admin_usdt_trc20'").first<{value:string}>();
+  if(legacy&&/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(String(legacy.value||"")))return String(legacy.value);
+ }catch{}
+ return env.ADMIN_USDT_TRC20_ADDRESS;
+}
 async function tron(env:Env){
- const q=await env.DB.prepare("SELECT id,title,expected_amount_usd,created_at FROM invoices WHERE asset='USDT_TRC20' AND status='PENDING'").all<{id:string;title:string;expected_amount_usd:number;created_at:string}>();if(!q.results?.length||!env.ADMIN_USDT_TRC20_ADDRESS)return;
+ const q=await env.DB.prepare("SELECT id,title,expected_amount_usd,created_at FROM invoices WHERE asset='USDT_TRC20' AND status='PENDING'").all<{id:string;title:string;expected_amount_usd:number;created_at:string}>();const adminAddr=await trc20Address(env);if(!q.results?.length||!adminAddr)return;
  const h:Record<string,string>={Accept:"application/json"};if(env.TRONGRID_API_KEY)h["TRON-PRO-API-KEY"]=env.TRONGRID_API_KEY;
  // Confirm this TronGrid endpoint, pagination and response schema with current provider docs.
- const url=`https://api.trongrid.io/v1/accounts/${encodeURIComponent(env.ADMIN_USDT_TRC20_ADDRESS)}/transactions/trc20?only_to=true&only_confirmed=true&contract_address=${USDT}&limit=50&order_by=block_timestamp,desc`;
+ const url=`https://api.trongrid.io/v1/accounts/${encodeURIComponent(adminAddr)}/transactions/trc20?only_to=true&only_confirmed=true&contract_address=${USDT}&limit=50&order_by=block_timestamp,desc`;
  const res=await fetch(url,{headers:h});if(!res.ok)return;const data=await res.json() as {data?:Array<{transaction_id:string;value:string;block_timestamp:number}>};const pending=[...q.results];
  for(const tx of data.data||[]){if(!tx.transaction_id||await used(env,tx.transaction_id))continue;const amount=Number(tx.value)/1e6;const idx=pending.findIndex(i=>Number(tx.block_timestamp)>=new Date(i.created_at.replace(" ","T")+"Z").getTime()-60000&&Math.abs(i.expected_amount_usd-amount)<=0.01);if(idx<0)continue;const i=pending.splice(idx,1)[0];await mark(env,{id:i.id,title:i.title,asset:"USDT TRC20",usd:i.expected_amount_usd,received:`${amount.toFixed(6)} USDT`,hash:tx.transaction_id,url:`https://tronscan.org/#/transaction/${tx.transaction_id}`})}
 }
