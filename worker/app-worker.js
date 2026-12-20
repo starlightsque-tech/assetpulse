@@ -31899,7 +31899,7 @@ async function apTronAutoRoutes(ctx) {
     let state = null;
     try { const raw = await apTronStateGet(env, "state"); state = raw ? JSON.parse(raw) : null; } catch (_) { state = null; }
     const wallet = await apTronReceiveWallet(env);
-    return json({
+    const out = {
       ok: true,
       service: "tron-usdt-poller",
       wallet,
@@ -31910,7 +31910,26 @@ async function apTronAutoRoutes(ctx) {
       cron_note: "Cloudflare cron minimum is 1 minute; * * * * * runs every minute. Admin trigger: POST /api/admin/tron-poll.",
       lock_ms: AP_TRON_LOCK_MS,
       state
-    });
+    };
+    if (url.searchParams.get("probe") === "1") {
+      const pathQ = "/api/token_trc20/transfers?relatedAddress=" + encodeURIComponent(wallet) +
+        "&limit=50&start=0&sort=-timestamp&count=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
+      const r = await apTronScanFetch(env, pathQ);
+      const rows = r.ok && r.data ? (Array.isArray(r.data.token_transfers) ? r.data.token_transfers : (Array.isArray(r.data.data) ? r.data.data : [])) : [];
+      let valid = 0, rejected = 0;
+      for (const row of rows) { const v = apTronVerifyRow(row, wallet); if (v.ok) valid++; else rejected++; }
+      out.probe = {
+        ok: !!r.ok,
+        http_status: r.status || 0,
+        host: r.host || null,
+        error: r.error || null,
+        tronscan_key_used: !!r.key_used,
+        transfers_fetched: rows.length,
+        valid_to_wallet_usdt_contract: valid,
+        rejected: rejected
+      };
+    }
+    return json(out);
   }
   if (path === "/api/deposits/create-intent" && method === "POST") {
     const { user, error } = await requireUser(request, env);
