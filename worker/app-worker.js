@@ -31361,6 +31361,14 @@ function apMicroToTrim(m) {
   s = s.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
   return s || "0";
 }
+/* Expected arrival amounts always display exactly 4 decimal places (micro-tag). */
+function apMicroTo4(m) {
+  let neg = m < 0n;
+  let abs = neg ? -m : m;
+  let whole = abs / 1000000n;
+  let frac = ((abs % 1000000n) / 100n).toString().padStart(4, "0");
+  return (neg ? "-" : "") + whole.toString() + "." + frac;
+}
 function apQuantToMicro(quant, decimals) {
   let q = String(quant === undefined || quant === null ? "" : quant).trim();
   if (!/^\d+$/.test(q)) return null;
@@ -31863,8 +31871,8 @@ async function apTronCreateIntent(env, userId, amountRaw) {
          VALUES (?, ?, ?, ?, 'pending', ?, ?) RETURNING id`
       ).bind(userId, Number(apMicroToDecimal(baseMicro)), expectedStr, String(expectedMicro), expiresStr, nowStr).run();
       const id = (ins && ins.results && ins.results[0] && (ins.results[0].id !== undefined ? ins.results[0].id : ins.results[0].ID)) || (ins && ins.meta ? ins.meta.last_row_id : null) || null;
-      const expectedTrim = apMicroToTrim(expectedMicro);
-      const exampleWithFee = apMicroToTrim(expectedMicro + 1000000n);
+      const expectedTrim = apMicroTo4(expectedMicro);
+      const exampleWithFee = apMicroTo4(expectedMicro + 1000000n);
       return {
         ok: true,
         id,
@@ -32045,7 +32053,7 @@ async function apTronAutoRoutes(ctx) {
         id: intent.id,
         user_id: intent.user_id,
         requested_amount: intent.requested_amount,
-        expected_exact_amount: apMicroToTrim(BigInt(String(intent.expected_micro || apDecimalToMicro(intent.expected_exact_amount) || "0"))),
+        expected_exact_amount: apMicroTo4(BigInt(String(intent.expected_micro || apDecimalToMicro(intent.expected_exact_amount) || "0"))),
         expected_micro: String(intent.expected_micro || ""),
         status: intent.status,
         expires_at: intent.expires_at,
