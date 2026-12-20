@@ -6,21 +6,77 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.20-1029` |
-| Published at | `2026-12-20 10:30 UTC` |
+| Version | `2026.12.20-1050` |
+| Published at | `2026-12-20 10:50 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | production alias `assetpulse-app.pages.dev`; `/version.json` stamp `2026.12.16-2341` |
+| Pages deployment | `c3ddf02c` → https://c3ddf02c.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1050` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `b0bb64ede2f7721b9f5612f184f3d2649226a5cd` |
+| Build commit | `dd58490e25d25b6faa43d00fcd246976f7d4a497` — admin-managed USDT (TRC-20) address list |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `668d6490-7104-4da2-9c35-2eab976222bf`; **41 bindings preserved (37 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, Hyperdrive)** and the **four crons unchanged** (`0 * * * *`, `*/10 * * * *`, `*/30 * * * *`, `*/5 * * * *`) |
-| Pages env vars | production **30** vars / preview **11** vars, none removed; `SWAPPER_API_KEY` added as `secret_text` to both, treasury vars (`ADMIN_EVM_ADDRESS`, `ADMIN_USDT_TRC20_ADDRESS`, `ADMIN_BTC_ADDRESS`) confirmed present in both |
-| Deposit assets | five EVM assets only, inside the embedded Swapper Finance widget: USDT on Polygon (137), USDT on BNB Chain (56), USDC on Base (8453), USDC on Arbitrum (42161), USDC on Ethereum (1), plus Pix (BRL) through the AssetPulse Pix checkout |
+| API Worker | `app` — content-only upload, worker deployment `43d3c3f0010a4cb69e1b84d9a226a37f`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| Deposit assets | USDT (TRC-20) address is now the admin-managed primary in `settings.admin_usdt_trc20_addresses` (seeded from `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); BTC address unchanged |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.20-1050
+
+- **Admin USDT (TRC-20) address list, stored in the database.** New setting
+  `settings.admin_usdt_trc20_addresses` holds a JSON array of
+  `{ address, label, active, updated_at, updated_by }`; exactly one record is
+  `active` (the primary). First read seeds it from `ADMIN_USDT_TRC20_ADDRESS`
+  (env) → `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs` (documented default), or from
+  valid legacy `admin_usdt_trc20` / `tron_receiving_wallet` values if present.
+  Every save also rewrites the legacy keys (`admin_usdt_trc20`,
+  `tron_receiving_wallet`, `admin_usdt_trc20_list`) so older code paths agree.
+- **Single resolver `adminUsdtAddress(env)`** (3 s in-isolate cache, cleared on
+  save, env fallback). Every previous direct read now goes through it:
+  `apWalletSettings` (`/api/providers`, `/api/admin/payment-settings`),
+  `apTronReceiveWallet` (deposit intents), `apTronSavedWallets`,
+  `apPixAssetWallet` (`/api/pix/config`, `/api/deposits/pix/history`,
+  `/api/deposits/pix/verify-tx`, Pix reconciler), `apTreasuryAddress`
+  (`/api/checkout/assets`, invoice settlement), `apPixSelfTest`. The legacy
+  `/api/admin/payment-settings` save keeps the structured list in step.
+- **Admin API** (all `requireAdmin`, all audit-logged to `audit_log` with the
+  acting admin): `GET /api/admin/usdt-addresses`, `POST /api/admin/usdt-addresses`
+  (add), `POST /api/admin/usdt-addresses/edit` (address text / label / primary),
+  `POST /api/admin/usdt-addresses/remove`, `POST /api/admin/usdt-addresses/primary`.
+  TRON address validated with `^T[1-9A-HJ-NP-Za-km-z]{33}$`; empty values and
+  duplicates are refused (400 / 409); **removing the last remaining address is
+  refused** with a clear message. `audit_log` is created idempotently if missing.
+- **Admin UI**: new **Admin → USDT address** tab (`/admin?tab=usdtaddress`,
+  header shortcut button) with the saved addresses (label, Primary/Alternate
+  badge, updated time + actor, live `tronscan.org/#/address/<addr>` link),
+  Add form, inline Edit, Make primary and Remove (both with confirm dialogs),
+  and success/error toasts. Cache bump `account.js` v173 → v174,
+  `deposit-flow.js` v10 → v11, `internal-browser.js` v11 → v12.
+- **No hard-coded TRC-20 address left in client display/verification**: the
+  `TCfAcaxa…` fallbacks in `assets/deposit-flow.js` and
+  `assets/internal-browser.js` were removed; both pages read the live address
+  from `/api/providers`. `workers/onchain-watcher/src/index.ts` now reads the
+  same `settings` key (with env fallback) but that worker is not deployed in
+  this account, so nothing there needs redeploying; invoice settlement inside
+  worker `app` already uses the resolver.
+- **Tronscan limitation (honest statement).** Tronscan is a block explorer that
+  indexes the TRON chain on its own; AssetPulse cannot push an address to
+  Tronscan and there is no Tronscan account/label API in this project. What the
+  change does is make every Tronscan link and every on-chain check the app
+  performs (TronGrid incoming scan, Pix verify-tx, Pix reconciler, manual
+  deposit verification, checkout settlement) use the newly saved primary
+  address.
+- **Verified live**: unauthenticated `GET/POST /api/admin/usdt-addresses*` →
+  401 `{"ok":false,"error":"Please sign in to continue."}`; `/api/providers`,
+  `/api/pix/config` and `/api/checkout/assets` all return
+  `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; admin page loads `account.js?v=174`
+  which contains the new panel. Worker bindings 48 → 48 and crons identical
+  before/after upload. The admin-authenticated live round trip was **not**
+  exercised (admin sessions live in Postgres via `DATABASE_URL`, which the
+  sandbox cannot access and no admin credentials exist); a 19/19 unit/route
+  test against the worker source covers add/edit/primary/remove, validation,
+  duplicate, last-address refusal, legacy-key sync, resolver propagation and
+  audit rows.
 
 ## Android 1.2.6 / WebView drawer fix (2026.12.17)
 
