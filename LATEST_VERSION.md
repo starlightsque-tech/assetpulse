@@ -6,20 +6,96 @@
 
 | Field | Value |
 |---|---|
-| Version | `2026.12.20-1051` |
-| Published at | `2026-12-20 10:52 UTC` |
+| Version | `2026.12.20-1104` |
+| Published at | `2026-12-20 11:04 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `385e0ccc` → https://385e0ccc.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1051` |
+| Pages deployment | `288f1998` → https://288f1998.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1104` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `0897d5fda2f0ccc392ba64aae8b555b110ae6e27` — admin-managed USDT (TRC-20) address list |
+| Build commit | `ce64deef38dc8c39d89fbc76ff898853687514a7` — TRC-20 auto-credit + admin deposits records |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `cd38cc71-86fd-433c-88e7-65db5434d747`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
-| Deposit assets | USDT (TRC-20) address is now the admin-managed primary in `settings.admin_usdt_trc20_addresses` (seeded from `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); BTC address unchanged |
-| Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts` |
+| API Worker | `app` — content-only upload, worker deployment `4f7f9804c5f341fabd7580c6393ca453`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| Deposit assets | USDT (TRC-20) primary address from the admin list in `settings.admin_usdt_trc20_addresses` (seeded `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); TRC-20 deposits auto-credit on verification / reconciler |
+| Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts`; now credits matched TRC-20 deposits and logs unmatched transfers |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
+
+## What changed in 2026.12.20-1104
+
+- **TRC-20 (USDT) deposits now credit automatically — no admin click.**
+  - `POST /api/deposits/pix/verify-tx` for `asset = USDT` verifies (current
+    primary admin address from `adminUsdtAddress(env)`, USDT TRC-20 contract
+    `TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`, `Transfer` event, `contractRet =
+    SUCCESS` + block > 0, tx timestamp after the deposit) **and credits in the
+    same request**. Status becomes `approved` (existing vocabulary),
+    `approved_by/credited_by = 'auto'`, `credited_at`, `credit_source =
+    'verify-tx'`, `payout_hash` = tx hash, `credited_micro` = raw integer
+    micro-USDT, `credited_usdt` / `usdt_received` = exact decimal amount,
+    `requested_amount` = expected USDT at creation. Response returns
+    `status: approved`, `credited_usdt`, `credited_micro`, `requested_amount`,
+    `balances`, `usdt_balance`, `tronscan_url`. A second verify of the same
+    deposit + tx returns `ok: true, already_credited: true` with the same
+    balance (no-op); a different tx for an approved deposit → 409.
+  - `apPixReconcile` (the `*/10` cron and `POST /api/admin/pix/reconcile`) now
+    credits matched TRC-20 deposits through the same `apPixCreditDeposit`
+    function: first by recorded `payout_hash`, else by expected amount
+    (tolerance `max(0.5 USDT, 3%)`) + recipient + deposit validity window
+    (tx not older than 5 min before creation, not later than 7 days after).
+    Confirmed transfers with no matching deposit are written to the new
+    `pix_unmatched_transfers` table for admin review and are **not** credited.
+    The watermark `settings.pix_reconciler_ts` still advances as before.
+  - **Exact amounts**: TronGrid `value` is read as the raw integer token-units
+    string and converted with BigInt (`apQuantToMicro` / `apMicroToTrim`), so
+    `100123456` → `100.123456` and large values never float-round.
+  - **Idempotent / race-safe**: one credit function `apPixCreditDeposit`
+    claims the deposit with a conditional `UPDATE ... WHERE id = ? AND status
+    IN ('pending','ready_to_approve') AND (payout_hash IS NULL OR '' OR = ?)`
+    and writes the ledger, balance, welcome bonus and referral bonus in the
+    same Postgres CTE (sequential guarded fallback on D1/SQLite). The unique
+    index on `pix_deposits.payout_hash` (one tx → one deposit) and the unique
+    index on `ledger(reference_id, entry_type = 'PIX_DEPOSIT')` (one ledger
+    row per deposit) make double-credit impossible; a tx already credited to
+    another deposit is rejected with 409 `replay`.
+  - New `pix_deposits` columns (idempotent `ALTER TABLE` in `ensurePixSchema`):
+    `credited_micro`, `credited_usdt`, `credited_by`, `credited_at`,
+    `credit_source`, `requested_amount`, `requested_micro`.
+  - BTC deposits are unchanged (still `ready_to_approve` → manual approval).
+  - `apPixSelfTest` (`/api/pix/diag`) updated for the new auto-credit flow.
+- **Admin deposits page (`/admin/pix` / `admin-pix.html`, `admin/pix.html`).**
+  `/api/admin/deposits/pix` now returns `rows` (status filter via
+  `?status=`), `all`, `counts` (`auto_credited`, `manual_credited`,
+  `pending`, `ready_to_approve`, `rejected`, `unmatched`), `unmatched`, and
+  every row carries user name/email/id, requested amount/currency + expected
+  USDT, exact `credited_usdt` + `credited_micro`, `payout_hash` with
+  `tronscan_url`, `tronscan_address_url` / `receiving_address`, status,
+  `verified_at`, `credited_at`, `credited_by`, `credit_source`, `source`
+  (`auto`/`manual`). Existing `ready`/`approved`/`rejected`/`pending` buckets
+  and the Approve action are kept. The page shows Auto-credited / Manual
+  credits / Ready / Pending / Unmatched counters, a status filter, an
+  **All deposits** table with the new columns, an **Unmatched on-chain
+  transfers** table (tx + address Tronscan links), and the manual-credit
+  queue.
+- **Harness** `work/test_pix_autocredit.mjs` (runs the real worker source on
+  an in-memory SQLite DB with a D1-style shim): **46/46 passed** — exact
+  6-decimal conversion, verify credits once with exact amount, second verify
+  no-op, replay rejected, wrong recipient/token/unconfirmed not credited,
+  reconciler credits matching pending deposit, rerun no double-credit,
+  unmatched logged not credited, hash-linked match, ledger + history + mine
+  reflect credit, admin list record with tx/address Tronscan links and status
+  filter, auth guards, CTE placeholder parity, resolver change respected,
+  manual approve still single-credit.
+- **Verified live**: `/version.json` = `2026.12.20-1104`; unauthenticated
+  `POST /api/deposits/pix/verify-tx` → 401, `GET /api/admin/deposits/pix` →
+  401, `GET /api/admin/usdt-addresses` → 401; `/api/providers`,
+  `/api/pix/config`, `/api/checkout/assets` → 200 with the seeded admin
+  address `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; live worker bundle contains
+  `apPixCreditDeposit`, `apPixCreditSql`, `apPixCreditSequential`,
+  `apPixLogUnmatched`, `pix_unmatched_transfers`, `credited_micro`,
+  `credited_by` and `AP_BUILD_VERSION = '2026.12.20-1104'`; `/admin/pix`
+  serves the new columns/filter/unmatched table. Worker bindings 48 → 48 and
+  crons identical before/after upload. **A real on-chain TRC-20 deposit was
+  not exercised live** (no funded TRON tx / session available in the sandbox).
 
 ## What changed in 2026.12.20-1051
 
