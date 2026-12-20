@@ -23,9 +23,9 @@
   .top p{margin:1px 0 0;font-size:11px;color:var(--muted)}
   .top .sp{margin-left:auto;display:flex;gap:8px}
   .top a.mi{color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:9px;padding:7px 11px;font-size:12px}
-  .wrap{max-width:1180px;margin:0 auto;padding:18px 14px 60px}
+  .wrap{max-width:1280px;margin:0 auto;padding:18px 14px 60px}
   .card{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:14px}
-  .card h2{font-family:Poppins,Inter,sans-serif;font-size:13.5px;margin:0;padding:13px 15px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;gap:8px}
+  .card h2{font-family:Poppins,Inter,sans-serif;font-size:13.5px;margin:0;padding:13px 15px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .count{background:rgba(16,185,129,.16);color:var(--emerald-soft);border-radius:999px;padding:2px 8px;font-size:10px}
   .tw{overflow-x:auto}
   table{width:100%;border-collapse:collapse;font-size:11.5px}
@@ -37,26 +37,37 @@
   .pill{display:inline-block;border-radius:999px;padding:3px 8px;font-size:9.5px;text-transform:uppercase;letter-spacing:.04em;background:rgba(251,191,36,.13);color:#fbbf24}
   .pill.ok{background:rgba(16,185,129,.14);color:#6ee7b7}
   .pill.bad{background:rgba(248,113,113,.14);color:#fca5a5}
+  .pill.auto{background:rgba(59,130,246,.16);color:#93c5fd}
   .badge{display:inline-block;border-radius:999px;padding:2px 8px;font-size:9.5px;background:rgba(16,185,129,.16);color:#6ee7b7;font-weight:700;margin-top:4px}
   .warn{display:inline-block;border-radius:999px;padding:2px 8px;font-size:9.5px;background:rgba(251,191,36,.14);color:#fbbf24;margin-top:4px}
   .btn{background:linear-gradient(135deg,#6ee7b7,#10b981);color:#04140d;border:0;border-radius:8px;padding:7px 11px;font-size:10.5px;font-weight:700;cursor:pointer}
   .btn[disabled]{opacity:.5;cursor:not-allowed}
+  .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
   .empty{padding:26px;text-align:center;color:var(--muted);font-size:12px}
-  .toast{position:fixed;right:16px;bottom:16px;max-width:360px;background:#111a2c;border:1px solid var(--line);border-left:3px solid var(--emerald);border-radius:10px;padding:11px 14px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none}
+  .toast{position:fixed;right:16px;bottom:16px;max-width:360px;background:#111a2c;border:1px solid var(--line);border-left:3px solid var(--emerald);border-radius:10px;padding:11px 14px;font-size:12px;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;z-index:50}
   .toast.show{opacity:1;transform:none}
   .toast.bad{border-left-color:#f87171}
   .gate{max-width:520px;margin:10vh auto;text-align:center;padding:26px;color:var(--muted);font-size:13px}
-  .sum{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
-  @media(max-width:760px){.sum{grid-template-columns:1fr 1fr}}
+  .sum{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:14px}
+  @media(max-width:980px){.sum{grid-template-columns:1fr 1fr}}
+  @media(max-width:520px){.sum{grid-template-columns:1fr 1fr}}
   .stat{background:linear-gradient(160deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:12px;padding:12px 14px}
   .stat span{font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
   .stat b{display:block;font-family:Poppins,Inter,sans-serif;font-size:20px;margin-top:3px;color:var(--emerald-soft)}
+  .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:11px 15px;border-bottom:1px solid rgba(255,255,255,.07)}
+  .toolbar label{font-size:10px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+  .toolbar select{background:#0a1220;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:11.5px}
+  .toolbar .sp{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .txlink{display:inline-block;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+  .src{display:inline-block;border-radius:999px;padding:2px 7px;font-size:9px;text-transform:uppercase;letter-spacing:.04em;border:1px solid rgba(255,255,255,.14);color:var(--muted)}
+  .src.auto{border-color:rgba(59,130,246,.5);color:#93c5fd;background:rgba(59,130,246,.14)}
+  .src.manual{border-color:rgba(16,185,129,.4);color:var(--emerald-soft)}
 </style>
 </head>
 <body>
 <header class="top">
   <img src="/assets/app-icon.png" alt="AssetPulse" />
-  <div><h1>PIX deposits</h1><p>Guardarian · BRL/USD/EUR → BTC / USDT · 5 on-ramp providers · verified on-chain</p></div>
+  <div><h1>PIX / TRC-20 deposits</h1><p>BRL/USD/EUR → USDT (TRC-20) · auto-credited on-chain · every deposit recorded here</p></div>
   <div class="sp">
     <a class="mi" href="/admin">← Admin console</a>
     <a class="mi" href="/pix-deposit">Deposit page</a>
@@ -68,27 +79,55 @@
 
   <div id="console" style="display:none">
     <div class="sum">
+      <div class="stat"><span>Auto-credited</span><b id="n-auto">0</b></div>
+      <div class="stat"><span>Manual credits</span><b id="n-manual">0</b></div>
       <div class="stat"><span>Ready to approve</span><b id="n-ready">0</b></div>
-      <div class="stat"><span>Approved today</span><b id="n-approved">0</b></div>
-      <div class="stat"><span>Awaiting TXID</span><b id="n-pending">0</b></div>
-      <div class="stat"><span>Admin wallets</span><b style="font-size:10px;word-break:break-all;line-height:1.5" id="wallet">—</b></div>
+      <div class="stat"><span>Pending</span><b id="n-pending">0</b></div>
+      <div class="stat"><span>Unmatched</span><b id="n-unmatched">0</b></div>
+      <div class="stat"><span>Admin TRC-20 wallet</span><b style="font-size:10px;word-break:break-all;line-height:1.5" id="wallet">—</b></div>
     </div>
 
     <section class="card">
-      <h2>Verified, waiting for credit <span class="count" id="c-ready">0</span>
-        <button class="btn" id="reconcile" type="button" style="margin-left:auto">Run reconciler</button>
+      <h2>All deposits <span class="count" id="c-all">0</span>
+        <button class="btn" id="reconcile" type="button" style="margin-left:auto">Run reconciler now</button>
       </h2>
+      <div class="toolbar">
+        <label for="statusFilter">Filter by status</label>
+        <select id="statusFilter">
+          <option value="all">All statuses</option>
+          <option value="approved">Approved / credited</option>
+          <option value="pending">Pending</option>
+          <option value="ready_to_approve">Ready to approve</option>
+          <option value="rejected">Rejected / expired</option>
+          <option value="unmatched">Unmatched transfers</option>
+        </select>
+        <span class="dim" id="filterNote"></span>
+        <span class="sp"><button class="btn ghost" id="refresh" type="button">Refresh</button></span>
+      </div>
       <div class="tw"><table>
-        <thead><tr><th># / created</th><th>Investor</th><th>Asset</th><th>BRL</th><th>Verified amount</th><th>Transaction</th><th>Bonus</th><th>Action</th></tr></thead>
-        <tbody id="ready"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+        <thead><tr>
+          <th># / created</th><th>User (name · email · id)</th><th>Requested</th><th>Verified / credited (exact)</th>
+          <th>TX hash (Tronscan)</th><th>Receiving address (Tronscan)</th><th>Status</th>
+          <th>Verified / credited at</th><th>Source</th><th>Action</th>
+        </tr></thead>
+        <tbody id="allRows"><tr><td colspan="10" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </section>
+
+    <section class="card" id="unmatchedCard">
+      <h2>Unmatched on-chain transfers <span class="count" id="c-unmatched">0</span></h2>
+      <p class="dim" style="padding:10px 15px 0;margin:0">Confirmed USDT (TRC-20) transfers to the admin wallet that did not match any pending deposit. They are recorded here for review and are <b>not</b> credited to anyone automatically.</p>
+      <div class="tw"><table>
+        <thead><tr><th>Seen</th><th>TX hash (Tronscan)</th><th>From</th><th>To (admin address)</th><th>Exact amount</th><th>Block time</th><th>Status</th><th>Note</th></tr></thead>
+        <tbody id="unmatchedRows"><tr><td colspan="8" class="empty">No unmatched transfers.</td></tr></tbody>
       </table></div>
     </section>
 
     <section class="card">
-      <h2>History</h2>
+      <h2>Verified, waiting for manual credit <span class="count" id="c-ready">0</span></h2>
       <div class="tw"><table>
-        <thead><tr><th># / date</th><th>Investor</th><th>Asset</th><th>BRL</th><th>Amount</th><th>Status</th><th>Approved by</th><th>Transaction</th></tr></thead>
-        <tbody id="history"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+        <thead><tr><th># / created</th><th>Investor</th><th>Asset</th><th>BRL</th><th>Verified amount</th><th>Transaction</th><th>Bonus</th><th>Action</th></tr></thead>
+        <tbody id="ready"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
       </table></div>
     </section>
   </div>
@@ -100,7 +139,13 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (n, d = 2) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const exact = (v) => {
+    if (v == null || v === '') return '—';
+    const s = String(v);
+    return /^-?\d+(\.\d+)?$/.test(s) ? s : String(v);
+  };
   const short = (h) => (h ? `${String(h).slice(0, 10)}…${String(h).slice(-8)}` : '—');
+  const tsShort = (t) => (t ? String(t).replace('T', ' ').slice(0, 19) : '—');
 
   function toast(msg, bad) {
     const el = $('#toast');
@@ -120,7 +165,11 @@
   function txLink(h, asset) {
     if (!h) return '<span class="dim">—</span>';
     const base = String(asset || 'USDT').toUpperCase() === 'BTC' ? 'https://mempool.space/tx/' : 'https://tronscan.org/#/transaction/';
-    return `<a href="${base}${encodeURIComponent(h)}" target="_blank" rel="noopener noreferrer" class="mono">${esc(short(h))} ↗</a>`;
+    return `<a href="${base}${encodeURIComponent(h)}" target="_blank" rel="noopener noreferrer" class="mono txlink" title="${esc(h)}">${esc(short(h))} ↗</a>`;
+  }
+  function addrLink(addr) {
+    if (!addr) return '<span class="dim">—</span>';
+    return `<a href="https://tronscan.org/#/address/${encodeURIComponent(addr)}" target="_blank" rel="noopener noreferrer" class="mono txlink" title="${esc(addr)}">${esc(short(addr))} ↗</a>`;
   }
 
   function assetPill(r) {
@@ -128,19 +177,75 @@
     const prov = String(r.provider || 'guardarian');
     return `<span class="badge">${isBtc ? 'BTC' : 'USDT'}</span><div class="dim">${isBtc ? 'Bitcoin on-chain' : 'TRC-20 · TRON'}</div><div class="dim">${esc(prov)}</div>`;
   }
-
   function unitOf(r) {
     return String(r.asset || 'USDT').toUpperCase() === 'BTC' ? 'BTC' : 'USDT';
   }
+  function statusPill(s) {
+    const st = String(s || 'pending').toLowerCase();
+    const cls = st === 'approved' ? 'ok' : (st === 'rejected' || st === 'expired') ? 'bad' : '';
+    return `<span class="pill ${cls}">${esc(st.replace(/_/g, ' '))}</span>`;
+  }
+  function sourceTag(r) {
+    if (r.status !== 'approved') return '<span class="dim">—</span>';
+    const src = r.source || (r.credited_by === 'auto' ? 'auto' : 'manual');
+    const who = r.credited_by || r.approved_by || '';
+    const kind = r.credit_source || '';
+    return `<span class="src ${src === 'auto' ? 'auto' : 'manual'}">${esc(src)}</span>${kind ? `<div class="dim">${esc(kind)}</div>` : ''}${who && who !== src ? `<div class="dim">by ${esc(who)}</div>` : ''}`;
+  }
+
+  let lastData = null;
+  let statusFilter = 'all';
 
   function render(data) {
+    lastData = data;
+    const rows = data.rows || [];
+    const all = data.all || [];
+    const unmatched = data.unmatched || [];
+    const counts = data.counts || {};
     const ready = data.ready || [];
-    const approved = data.approved || [];
-    const pending = data.pending || [];
-    $('#n-ready').textContent = ready.length;
-    $('#n-approved').textContent = approved.length;
-    $('#n-pending').textContent = pending.length;
-    $('#c-ready').textContent = ready.length + ' waiting';
+
+    $('#n-auto').textContent = counts.auto_credited != null ? counts.auto_credited : all.filter((r) => r.status === 'approved' && r.source === 'auto').length;
+    $('#n-manual').textContent = counts.manual_credited != null ? counts.manual_credited : all.filter((r) => r.status === 'approved' && r.source === 'manual').length;
+    $('#n-ready').textContent = counts.ready_to_approve != null ? counts.ready_to_approve : ready.length;
+    $('#n-pending').textContent = counts.pending != null ? counts.pending : all.filter((r) => r.status === 'pending').length;
+    $('#n-unmatched').textContent = counts.unmatched != null ? counts.unmatched : unmatched.length;
+    $('#c-all').textContent = all.length;
+    $('#c-unmatched').textContent = unmatched.length;
+    $('#c-ready').textContent = ready.length;
+    $('#filterNote').textContent = statusFilter === 'all' ? '' : `showing ${rows.length} of ${all.length}`;
+
+    $('#allRows').innerHTML = rows.length ? rows.map((r) => {
+      const unit = unitOf(r);
+      const credited = r.credited_usdt != null ? r.credited_usdt : (r.usdt_received != null ? String(r.usdt_received) : null);
+      const req = r.requested_amount != null ? r.requested_amount : (Number(r.fiat_amount_brl) / 5.5);
+      const adminAddr = r.receiving_address || data.admin_wallet || '';
+      const isTrc = unit !== 'BTC';
+      return `
+      <tr data-row="${esc(r.id)}">
+        <td>#${esc(r.id)}<div class="dim">${esc(String(r.created_at || '').slice(0, 16))}</div></td>
+        <td><b>${esc(r.full_name || r.username || r.email || '—')}</b><div class="dim">${esc(r.email || '—')}</div><div class="dim">id ${esc(r.user_id)}${r.username ? ' · @' + esc(r.username) : ''}</div></td>
+        <td><b>${esc(r.fiat_currency || 'BRL')} ${money(r.fiat_amount_brl)}</b><div class="dim">≈ ${exact(req)} ${unit} requested</div></td>
+        <td><b>${exact(credited)} ${unit}</b>${r.credited_micro ? `<div class="dim mono">raw ${esc(r.credited_micro)} µ${unit}</div>` : ''}${Number(r.amount_warning) ? '<div class="warn">amount off — review</div>' : ''}${Number(r.reconciled) ? '<div class="badge">reconciled</div>' : ''}${r.verify_note ? `<div class="dim">${esc(r.verify_note)}</div>` : ''}</td>
+        <td>${txLink(r.payout_hash, r.asset)}</td>
+        <td>${isTrc ? addrLink(adminAddr) : '<span class="dim">—</span>'}</td>
+        <td>${statusPill(r.status)}</td>
+        <td><div class="dim">verified ${esc(tsShort(r.verified_at))}</div><div class="dim">credited ${esc(tsShort(r.credited_at || r.approved_at))}</div></td>
+        <td>${sourceTag(r)}</td>
+        <td>${r.status === 'ready_to_approve' ? `<button class="btn" data-approve="${esc(r.id)}">Approve</button>` : '<span class="dim">—</span>'}</td>
+      </tr>`;
+    }).join('') : '<tr><td colspan="10" class="empty">No deposits match this filter.</td></tr>';
+
+    $('#unmatchedRows').innerHTML = unmatched.length ? unmatched.map((u) => `
+      <tr>
+        <td>${esc(String(u.seen_at || '').slice(0, 16))}</td>
+        <td>${txLink(u.tx_hash, 'USDT')}</td>
+        <td class="mono">${esc(short(u.from_address))}</td>
+        <td>${addrLink(u.to_address)}</td>
+        <td><b>${esc(u.amount_usdt)} USDT</b><div class="dim mono">raw ${esc(u.amount_micro)} µUSDT</div></td>
+        <td>${esc(tsShort(u.block_timestamp ? new Date(Number(u.block_timestamp)).toISOString().replace('T', ' ') : ''))}</td>
+        <td><span class="pill bad">${esc(u.status || 'unmatched')}</span></td>
+        <td class="dim">${esc(u.note || '')}${u.resolved_deposit_id ? ' · deposit #' + esc(u.resolved_deposit_id) : ''}</td>
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">No unmatched transfers.</td></tr>';
 
     $('#ready').innerHTML = ready.length ? ready.map((r) => `
       <tr data-row="${esc(r.id)}">
@@ -152,20 +257,7 @@
         <td>${txLink(r.payout_hash, r.asset)}</td>
         <td>${Number(r.welcome_bonus_preview) ? `<span class="badge">+$10 first deposit</span>` : '<span class="dim">—</span>'}${r.referred_by ? '<div class="dim">referred · 8.5% to referrer</div>' : ''}</td>
         <td><button class="btn" data-approve="${esc(r.id)}">Approve</button></td>
-      </tr>`).join('') : '<tr><td colspan="8" class="empty">Nothing waiting. Verified PIX deposits appear here.</td></tr>';
-
-    const hist = [...approved, ...(data.rejected || [])];
-    $('#history').innerHTML = hist.length ? hist.map((r) => `
-      <tr>
-        <td>#${esc(r.id)}<div class="dim">${esc(String(r.approved_at || r.created_at || '').slice(0, 16))}</div></td>
-        <td>${esc(r.email || '—')}</td>
-        <td>${assetPill(r)}</td>
-        <td>${esc(r.fiat_currency || 'BRL')} ${money(r.fiat_amount_brl)}</td>
-        <td>${money(r.usdt_received, unitOf(r) === 'BTC' ? 8 : 2)} ${unitOf(r)}</td>
-        <td><span class="pill ${r.status === 'approved' ? 'ok' : 'bad'}">${esc(r.status)}</span></td>
-        <td>${esc(r.approved_by || '—')}</td>
-        <td>${txLink(r.payout_hash, r.asset)}</td>
-      </tr>`).join('') : '<tr><td colspan="8" class="empty">No settled deposits yet.</td></tr>';
+      </tr>`).join('') : '<tr><td colspan="8" class="empty">Nothing waiting. TRC-20 deposits are credited automatically; BTC still waits for manual approval.</td></tr>';
   }
 
   async function load() {
@@ -176,21 +268,22 @@
     $('#gate').style.display = 'none';
     $('#console').style.display = 'block';
 
-    const cfg = await api('/api/pix/config');
-    const w = (cfg.body && cfg.body.admin_wallets) || {};
-    if (w.BTC || w.USDT) {
-      $('#wallet').innerHTML = `BTC <span class="mono">${esc(w.BTC || '—')}</span><br>USDT <span class="mono">${esc(w.USDT || '—')}</span>`;
-    } else if (cfg.body && cfg.body.admin_wallet) {
-      $('#wallet').textContent = cfg.body.admin_wallet;
-    }
-
-    const { status, body } = await api('/api/admin/deposits/pix');
+    const qs = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+    const { status, body } = await api('/api/admin/deposits/pix' + qs);
     if (status !== 200 || !body.ok) {
-      $('#ready').innerHTML = `<tr><td colspan="7" class="empty">${esc(body.error || 'Could not load the queue.')}</td></tr>`;
+      $('#allRows').innerHTML = `<tr><td colspan="10" class="empty">${esc(body.error || 'Could not load the deposits list.')}</td></tr>`;
       return;
     }
+    const w = (body.admin_wallets) || {};
+    const wallet = body.admin_wallet || w.USDT || '';
+    $('#wallet').innerHTML = wallet ? `<a href="${esc(body.tronscan_address_url || ('https://tronscan.org/#/address/' + encodeURIComponent(wallet)))}" target="_blank" rel="noopener noreferrer" class="mono">${esc(wallet)} ↗</a>` : '—';
     render(body);
   }
+
+  const filterEl = $('#statusFilter');
+  if (filterEl) filterEl.addEventListener('change', async () => { statusFilter = filterEl.value || 'all'; await load(); });
+  const refreshBtn = $('#refresh');
+  if (refreshBtn) refreshBtn.addEventListener('click', async () => { await load(); });
 
   const rec = $('#reconcile');
   if (rec) rec.addEventListener('click', async () => {
@@ -204,7 +297,7 @@
       toast(body.error || `Reconciler failed (HTTP ${status}).`, true);
       return;
     }
-    toast(`Reconciler scanned ${body.scanned} transfers, matched ${body.matched.length}${body.watermark_after ? ` · watermark ${new Date(Number(body.watermark_after)).toISOString().slice(0, 16)}Z` : ''}.`);
+    toast(`Reconciler scanned ${body.scanned} transfers, auto-credited ${body.credited || 0}, unmatched ${body.unmatched || 0}${body.watermark_after ? ` · watermark ${new Date(Number(body.watermark_after)).toISOString().slice(0, 16)}Z` : ''}.`);
     await load();
   });
 

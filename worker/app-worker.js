@@ -38740,6 +38740,31 @@ async function ensurePixSchema(env) {
     "ALTER TABLE pix_deposits ADD COLUMN reconciled INTEGER DEFAULT 0",
     "ALTER TABLE pix_deposits ADD COLUMN provider TEXT DEFAULT 'transak'",
     "ALTER TABLE pix_deposits ADD COLUMN fiat_currency TEXT DEFAULT 'USD'",
+    /* auto-credit audit columns: exact on-chain amount (micro string + decimal string),
+       who/what credited it, when, and the requested (expected) USDT at creation */
+    "ALTER TABLE pix_deposits ADD COLUMN credited_micro TEXT",
+    "ALTER TABLE pix_deposits ADD COLUMN credited_usdt TEXT",
+    "ALTER TABLE pix_deposits ADD COLUMN credited_by TEXT",
+    "ALTER TABLE pix_deposits ADD COLUMN credited_at TEXT",
+    "ALTER TABLE pix_deposits ADD COLUMN credit_source TEXT",
+    "ALTER TABLE pix_deposits ADD COLUMN requested_amount DOUBLE PRECISION",
+    "ALTER TABLE pix_deposits ADD COLUMN requested_micro TEXT",
+    "CREATE INDEX IF NOT EXISTS pix_deposits_credited_by ON pix_deposits (credited_by)",
+    `CREATE TABLE IF NOT EXISTS pix_unmatched_transfers (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       tx_hash TEXT NOT NULL UNIQUE,
+       from_address TEXT,
+       to_address TEXT,
+       amount_micro TEXT NOT NULL,
+       amount_usdt TEXT NOT NULL,
+       block_timestamp BIGINT,
+       block_number BIGINT,
+       seen_at TEXT DEFAULT (datetime('now')),
+       status TEXT DEFAULT 'unmatched',
+       note TEXT,
+       resolved_deposit_id INTEGER
+     )`,
+    "CREATE INDEX IF NOT EXISTS pix_unmatched_seen ON pix_unmatched_transfers (seen_at)",
     "ALTER TABLE ledger ADD COLUMN entry_type TEXT",
     "ALTER TABLE ledger ADD COLUMN reference_id INTEGER",
     "ALTER TABLE ledger ADD COLUMN tx_hash TEXT",
@@ -38893,6 +38918,284 @@ async function apInvoiceRoutes({ request, env, path, method, body, json: json4, 
   }
   return null;
 }
+/* =========================================================================
+   PIX / TRC-20 auto-credit — the single credit path
+   -------------------------------------------------------------------------
+   Every TRC-20 deposit verified on-chain (user verify-tx OR the 10-minute
+   reconciler) is credited here, with no admin click. The deposit row is
+   claimed with a conditional UPDATE (pending/ready_to_approve -> approved)
+   and the ledger / asset_balances / bonus rows are written in the same
+   statement (CTE on Postgres) or in a guarded sequence (D1 / SQLite).
+   Double-credit is impossible: the unique index on pix_deposits.payout_hash
+   lets one transaction settle one deposit, and the unique index on
+   ledger(reference_id, entry_type='PIX_DEPOSIT') lets one deposit write one
+   deposit ledger row. Amounts are the exact raw micro-USDT integer.
+   ========================================================================= */
+var AP_PIX_MATCH_WINDOW_MS = 7 * 24 * 3600 * 1e3;
+function apPixCreditSql() {
+  return `WITH claimed AS (
+    UPDATE pix_deposits
+       SET status = 'approved', approved_by = ?, approved_at = datetime('now'),
+           payout_hash = ?, usdt_received = ?, verified_at = COALESCE(verified_at, datetime('now')),
+           verify_note = ?, amount_warning = ?,
+           credited_by = ?, credited_at = datetime('now'),
+           credited_micro = ?, credited_usdt = ?, credit_source = ?,
+           requested_amount = COALESCE(requested_amount, ?),
+           reconciled = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(reconciled, 0) END
+     WHERE id = ? AND status IN ('pending', 'ready_to_approve')
+       AND (payout_hash IS NULL OR payout_hash = '' OR payout_hash = ?)
+    RETURNING id, user_id, usdt_received, payout_hash, fiat_amount_brl
+  ), dep_row AS (
+    INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+    SELECT user_id, 'deposit', 'PIX_DEPOSIT', usdt_received, 'USDT', ?, 'PIX_DEPOSIT', id, payout_hash, ?, datetime('now')
+      FROM claimed
+    RETURNING user_id
+  ), bal AS (
+    INSERT INTO asset_balances (user_id, asset, amount)
+    SELECT user_id, 'USDT', usdt_received FROM claimed
+    ON CONFLICT (user_id, asset) DO UPDATE SET amount = asset_balances.amount + EXCLUDED.amount
+    RETURNING user_id
+  ), bonus AS (
+    INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
+    SELECT c.user_id, 'bonus', 'WELCOME_BONUS', ?, 'USDT',
+           'Welcome bonus - first deposit', 'WELCOME_BONUS', c.id, ?, datetime('now')
+      FROM claimed c JOIN users u ON u.id = c.user_id
+     WHERE u.first_deposit_at IS NULL
+    RETURNING user_id
+  ), mark AS (
+    UPDATE users SET first_deposit_at = datetime('now')
+     WHERE id IN (SELECT user_id FROM bonus) AND first_deposit_at IS NULL
+    RETURNING id
+  ), ref AS (
+    INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
+    SELECT u.referred_by, 'capital', 'REFERRAL_BONUS',
+           ROUND(CAST(c.usdt_received AS numeric) * 0.085, 2), 'USDT',
+           'Referral bonus', 'REFERRAL_BONUS', c.id, ?, datetime('now')
+      FROM claimed c JOIN users u ON u.id = c.user_id
+     WHERE u.referred_by IS NOT NULL AND c.usdt_received > 0
+    RETURNING user_id
+  )
+  SELECT (SELECT COUNT(*) FROM claimed) AS claimed,
+         (SELECT COUNT(*) FROM dep_row) AS deposit_rows,
+         (SELECT COUNT(*) FROM bonus) AS bonus_rows,
+         (SELECT COUNT(*) FROM ref) AS referral_rows`;
+}
+async function apPixCreditSnapshot(env, depositId) {
+  const dep = await env.DB.prepare(
+    `SELECT id, user_id, status, payout_hash, usdt_received, credited_usdt, credited_micro, credited_by, credited_at,
+            credit_source, approved_by, approved_at, requested_amount, fiat_amount_brl, asset, network
+       FROM pix_deposits WHERE id = ?`
+  ).bind(depositId).first().catch(() => null);
+  if (!dep) return null;
+  const sums = await env.DB.prepare(
+    "SELECT bucket, COALESCE(SUM(amount),0) AS total FROM ledger WHERE user_id = ? GROUP BY bucket"
+  ).bind(dep.user_id).all().catch(() => ({ results: [] }));
+  const balances = { deposit: 0, capital: 0, wab: 0, bonus: 0 };
+  for (const r of sums.results || []) {
+    if (Object.prototype.hasOwnProperty.call(balances, r.bucket)) balances[r.bucket] = Math.round(Number(r.total) * 100) / 100;
+  }
+  const units = await env.DB.prepare(
+    "SELECT COALESCE(SUM(amount),0) AS n FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+  ).bind(dep.user_id).first().catch(() => null);
+  return { dep, balances, usdt_balance: Number(units && units.n) || 0 };
+}
+async function apPixCreditSequential(env, a) {
+  const existing = await env.DB.prepare(
+    "SELECT id FROM ledger WHERE reference_id = ? AND entry_type = 'PIX_DEPOSIT' LIMIT 1"
+  ).bind(a.depositId).first().catch(() => null);
+  if (existing) return { already: true, claimed: 0 };
+  const used = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(a.txHash, a.depositId).first().catch(() => null);
+  if (used) return { replay: true, claimed: 0, error: `This transaction hash has already been credited to another deposit (#${used.id}).` };
+  const claim = await env.DB.prepare(
+    `UPDATE pix_deposits
+        SET status = 'approved', approved_by = ?, approved_at = datetime('now'),
+            payout_hash = ?, usdt_received = ?, verified_at = COALESCE(verified_at, datetime('now')),
+            verify_note = ?, amount_warning = ?,
+            credited_by = ?, credited_at = datetime('now'),
+            credited_micro = ?, credited_usdt = ?, credit_source = ?,
+            requested_amount = COALESCE(requested_amount, ?),
+            reconciled = CASE WHEN ? = 1 THEN 1 ELSE COALESCE(reconciled, 0) END
+      WHERE id = ? AND status IN ('pending', 'ready_to_approve')
+        AND (payout_hash IS NULL OR payout_hash = '' OR payout_hash = ?)`
+  ).bind(
+    a.reviewer, a.txHash, a.creditedStr, a.noteText, a.warning,
+    a.reviewer, a.microRaw, a.creditedStr, a.source,
+    a.requestedAmount, a.reconciled,
+    a.depositId, a.txHash
+  ).run().catch((e) => ({ __err: String(e && e.message || e) }));
+  if (claim && claim.__err) {
+    const msg = claim.__err;
+    if (/duplicate key|unique/i.test(msg)) {
+      const other = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(a.txHash, a.depositId).first().catch(() => null);
+      if (other) return { replay: true, claimed: 0, error: `This transaction hash has already been credited to another deposit (#${other.id}).` };
+      return { already: true, claimed: 0 };
+    }
+    return { claimed: 0, error: msg.slice(0, 200) };
+  }
+  if (!(Number(claim && claim.meta && claim.meta.changes) > 0)) return { claimed: 0 };
+  const dep = await env.DB.prepare(
+    `SELECT d.id, d.user_id, d.payout_hash, d.usdt_received, d.fiat_amount_brl, u.referred_by, u.first_deposit_at
+       FROM pix_deposits d LEFT JOIN users u ON u.id = d.user_id WHERE d.id = ?`
+  ).bind(a.depositId).first().catch(() => null);
+  const counts = { claimed: 1, deposit_rows: 0, bonus_rows: 0, referral_rows: 0 };
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at)
+       VALUES (?, 'deposit', 'PIX_DEPOSIT', ?, 'USDT', ?, 'PIX_DEPOSIT', ?, ?, ?, datetime('now'))`
+    ).bind(dep.user_id, a.creditedStr, a.noteText, a.depositId, a.txHash, a.reviewer).run();
+    counts.deposit_rows = 1;
+    const bump = await env.DB.prepare(
+      "UPDATE asset_balances SET amount = COALESCE(amount,0) + ? WHERE user_id = ? AND UPPER(asset) = 'USDT'"
+    ).bind(a.creditedStr, dep.user_id).run();
+    if (!(Number(bump && bump.meta && bump.meta.changes) > 0)) {
+      await env.DB.prepare("INSERT INTO asset_balances (user_id, asset, amount) VALUES (?, 'USDT', ?)").bind(dep.user_id, a.creditedStr).run();
+    }
+    if (!dep.first_deposit_at) {
+      await env.DB.prepare(
+        `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
+         VALUES (?, 'bonus', 'WELCOME_BONUS', ?, 'USDT', 'Welcome bonus - first deposit', 'WELCOME_BONUS', ?, ?, datetime('now'))`
+      ).bind(dep.user_id, AP_PIX_WELCOME_BONUS, a.depositId, a.reviewer).run().catch(() => {});
+      counts.bonus_rows = 1;
+      await env.DB.prepare("UPDATE users SET first_deposit_at = datetime('now') WHERE id = ? AND first_deposit_at IS NULL").bind(dep.user_id).run().catch(() => {});
+    }
+    if (dep.referred_by) {
+      const refAmt = Math.round(Number(a.creditedStr) * AP_PIX_REFERRAL_PCT * 100) / 100;
+      if (refAmt > 0) {
+        await env.DB.prepare(
+          `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, reviewer_id, created_at)
+           VALUES (?, 'capital', 'REFERRAL_BONUS', ?, 'USDT', 'Referral bonus', 'REFERRAL_BONUS', ?, ?, datetime('now'))`
+        ).bind(dep.referred_by, refAmt, a.depositId, a.reviewer).run().catch(() => {});
+        counts.referral_rows = 1;
+      }
+    }
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    if (/duplicate key|unique/i.test(msg)) return { already: true, claimed: 0 };
+    await env.DB.prepare(
+      "UPDATE pix_deposits SET status = 'pending', approved_by = NULL, approved_at = NULL, payout_hash = NULL, usdt_received = NULL, credited_by = NULL, credited_at = NULL, credited_micro = NULL, credited_usdt = NULL WHERE id = ?"
+    ).bind(a.depositId).run().catch(() => {});
+    return { claimed: 0, error: msg.slice(0, 200) };
+  }
+  return counts;
+}
+async function apPixCreditDeposit(env, opts = {}) {
+  const depositId = Number(opts.depositId);
+  const txHash = String(opts.txHash || "").trim().toLowerCase();
+  const microRaw = opts.micro === undefined || opts.micro === null ? "" : String(opts.micro);
+  if (!Number.isInteger(depositId) || depositId <= 0) return { ok: false, status: 400, error: "deposit_id is required." };
+  if (!/^[0-9a-f]{64}$/.test(txHash)) return { ok: false, status: 400, error: "Enter the 64-character transaction hash (TXID)." };
+  if (!/^\d+$/.test(microRaw) || BigInt(microRaw) <= 0n) return { ok: false, status: 422, code: "amount", error: "The transfer carries no USDT." };
+  const micro = BigInt(microRaw);
+  const creditedStr = apMicroToTrim(micro);
+  const creditedNum = Number(creditedStr);
+  const source = String(opts.source || "auto").slice(0, 40);
+  const reviewer = String(opts.reviewer || "auto").slice(0, 80);
+  const warning = opts.amountWarning ? 1 : 0;
+  const reconciled = opts.reconciled ? 1 : 0;
+  const noteText = String(opts.note || ("auto-credited " + creditedStr + " USDT (exact on-chain amount)")).slice(0, 300);
+
+  const dep = await env.DB.prepare(
+    "SELECT id, user_id, fiat_amount_brl, asset, network, status, payout_hash, usdt_received, requested_amount FROM pix_deposits WHERE id = ?"
+  ).bind(depositId).first().catch(() => null);
+  if (!dep) return { ok: false, status: 404, error: "Deposit not found." };
+  const expectedUsdt = Number(dep.fiat_amount_brl) / AP_PIX_BRL_PER_USD;
+  const requestedAmount = dep.requested_amount !== null && dep.requested_amount !== undefined && Number(dep.requested_amount) > 0
+    ? Number(dep.requested_amount)
+    : Math.round(expectedUsdt * 1e6) / 1e6;
+
+  const idempotent = async () => {
+    const snap = await apPixCreditSnapshot(env, depositId);
+    const d = snap && snap.dep;
+    const alreadyStr = String((d && (d.credited_usdt || d.usdt_received)) || creditedStr);
+    return {
+      ok: true, credited: false, already_credited: true, deposit_id: depositId,
+      user_id: d ? d.user_id : dep.user_id, status: "approved",
+      tx_hash: String((d && d.payout_hash) || txHash),
+      credited_usdt: alreadyStr, credited_micro: String((d && d.credited_micro) || microRaw),
+      usdt_received: Number(alreadyStr), requested_amount: requestedAmount,
+      balances: snap ? snap.balances : { deposit: 0, capital: 0, wab: 0, bonus: 0 },
+      usdt_balance: snap ? snap.usdt_balance : 0, source,
+      message: "This deposit was already credited \u2014 nothing was added twice."
+    };
+  };
+
+  if (dep.status === "approved") {
+    if (String(dep.payout_hash || "").toLowerCase() === txHash) return await idempotent();
+    return { ok: false, status: 409, code: "already_approved", error: "This deposit is already approved with a different transaction." };
+  }
+  if (!["pending", "ready_to_approve"].includes(String(dep.status))) {
+    return { ok: false, status: 409, code: "bad_status", error: `This deposit is ${dep.status} and cannot be credited.` };
+  }
+  if (dep.payout_hash && String(dep.payout_hash).toLowerCase() !== txHash) {
+    return { ok: false, status: 409, code: "tx_mismatch", error: "This deposit is already linked to a different transaction hash." };
+  }
+  const used = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(txHash, depositId).first().catch(() => null);
+  if (used) {
+    return { ok: false, status: 409, code: "replay", error: `This transaction hash has already been credited to another deposit (#${used.id}).` };
+  }
+
+  let counts = null;
+  let path = "cte";
+  try {
+    const row = await env.DB.prepare(apPixCreditSql()).bind(
+      reviewer, txHash, creditedStr, noteText, warning,
+      reviewer, String(micro), creditedStr, source,
+      requestedAmount, reconciled,
+      depositId, txHash,
+      noteText, reviewer,
+      AP_PIX_WELCOME_BONUS, reviewer,
+      reviewer
+    ).first();
+    counts = {
+      claimed: Number(row && row.claimed) || 0,
+      deposit_rows: Number(row && row.deposit_rows) || 0,
+      bonus_rows: Number(row && row.bonus_rows) || 0,
+      referral_rows: Number(row && row.referral_rows) || 0
+    };
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    if (/duplicate key|unique constraint|UNIQUE constraint/i.test(msg)) {
+      const other = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(txHash, depositId).first().catch(() => null);
+      if (other) return { ok: false, status: 409, code: "replay", error: `This transaction hash has already been credited to another deposit (#${other.id}).` };
+      const again = await env.DB.prepare("SELECT status, payout_hash FROM pix_deposits WHERE id = ?").bind(depositId).first().catch(() => null);
+      if (again && again.status === "approved" && String(again.payout_hash || "").toLowerCase() === txHash) return await idempotent();
+      return { ok: false, status: 409, code: "conflict", error: "This deposit was already settled by another request." };
+    }
+    lastCteError = msg.slice(0, 300);
+    path = "sequential";
+    counts = await apPixCreditSequential(env, {
+      depositId, txHash, creditedStr, microRaw: String(micro), noteText, warning, reconciled,
+      source, reviewer, requestedAmount
+    });
+    if (counts && counts.already) return await idempotent();
+    if (counts && counts.replay) return { ok: false, status: 409, code: "replay", error: counts.error };
+    if (counts && counts.error && !counts.claimed) return { ok: false, status: 500, code: "credit_failed", error: "Could not credit the deposit: " + counts.error };
+    if (!counts || !counts.claimed) {
+      const again = await env.DB.prepare("SELECT status, payout_hash FROM pix_deposits WHERE id = ?").bind(depositId).first().catch(() => null);
+      if (again && again.status === "approved" && String(again.payout_hash || "").toLowerCase() === txHash) return await idempotent();
+      return { ok: false, status: 409, code: "conflict", error: "This deposit could not be credited (it may have changed). Reload and retry." };
+    }
+  }
+  if (!counts || !counts.claimed) {
+    const again = await env.DB.prepare("SELECT status, payout_hash FROM pix_deposits WHERE id = ?").bind(depositId).first().catch(() => null);
+    if (again && again.status === "approved" && String(again.payout_hash || "").toLowerCase() === txHash) return await idempotent();
+    return { ok: false, status: 409, code: "conflict", error: "This deposit was already settled \u2014 nothing was credited twice." };
+  }
+  const snap = await apPixCreditSnapshot(env, depositId);
+  const welcomeBonus = counts.bonus_rows ? AP_PIX_WELCOME_BONUS : 0;
+  const referralBonus = counts.referral_rows ? Math.round(creditedNum * AP_PIX_REFERRAL_PCT * 100) / 100 : 0;
+  return {
+    ok: true, credited: true, already_credited: false, deposit_id: depositId, user_id: dep.user_id,
+    status: "approved", tx_hash: txHash,
+    credited_usdt: creditedStr, credited_micro: String(micro), usdt_received: creditedNum,
+    requested_amount: requestedAmount,
+    balances: snap ? snap.balances : { deposit: 0, capital: 0, wab: 0, bonus: 0 },
+    usdt_balance: snap ? snap.usdt_balance : 0,
+    welcome_bonus: welcomeBonus, referral_bonus: referralBonus,
+    source, atomic_path: path, checks: counts,
+    message: `Deposit #${depositId} credited automatically \u2014 ${creditedStr} USDT added to your deposit balance${welcomeBonus ? " plus the $" + AP_PIX_WELCOME_BONUS + " welcome bonus" : ""}${referralBonus ? ` and ${referralBonus.toFixed(2)} USDT referral bonus` : ""}.`
+  };
+}
 async function apPixRoutes(ctx) {
   const { request, env, path, method, body, json: json4, bad: bad3 } = ctx;
   if (!path.startsWith("/api/deposits/pix") && !path.startsWith("/api/admin/deposits/pix") && !path.startsWith("/api/admin/pix") && !path.startsWith("/api/pix/")) return null;
@@ -39015,22 +39318,46 @@ async function apPixRoutes(ctx) {
     if (!sessionUser) return bad3("Please sign in to continue.", 401);
     const b2 = await body();
     const depositId = Number(b2.deposit_id);
-    const txHash = String(b2.tx_hash || "").trim().toLowerCase();
+    const txHash = String(b2.tx_hash || "").trim().toLowerCase().replace(/^0x/, "");
     if (!Number.isInteger(depositId) || depositId <= 0) return bad3("deposit_id is required.", 400);
     if (!/^[0-9a-f]{64}$/.test(txHash)) return bad3("Enter the 64-character transaction hash (TXID).", 400);
     const dep = await env.DB.prepare(
-      "SELECT id, user_id, fiat_amount_brl, asset, network, status, created_at FROM pix_deposits WHERE id = ? AND user_id = ?"
+      "SELECT id, user_id, fiat_amount_brl, asset, network, status, created_at, payout_hash, usdt_received FROM pix_deposits WHERE id = ? AND user_id = ?"
     ).bind(depositId, sessionUser.id).first().catch(() => null);
     if (!dep) return bad3("Deposit not found.", 404);
-    if (dep.status === "approved") return bad3("This deposit is already approved.", 409);
-    if (dep.status === "ready_to_approve") return bad3("Already verified and waiting for admin approval.", 409);
+    const asset0 = apPixAsset(dep.asset || dep.network || "USDT") || AP_PIX_ASSETS[1];
+    const isTrc = asset0.kind === "trc20";
+    /* idempotent: the same deposit + same tx already credited is a no-op that
+       returns the current balance instead of an error */
+    if (dep.status === "approved") {
+      if (String(dep.payout_hash || "").toLowerCase() === txHash) {
+        const snap = await apPixCreditSnapshot(env, depositId);
+        const creditedStr = String((snap && snap.dep && (snap.dep.credited_usdt || snap.dep.usdt_received)) || dep.usdt_received || "");
+        return json4({
+          ok: true, deposit_id: depositId, status: "approved", credited: false, already_credited: true,
+          asset: asset0.key, network: asset0.network, tx_hash: txHash,
+          usdt_received: Number(creditedStr), credited_usdt: creditedStr, amount: Number(creditedStr),
+          credited_micro: String((snap && snap.dep && snap.dep.credited_micro) || ""),
+          unit: asset0.ticker,
+          balances: snap ? snap.balances : { deposit: 0, capital: 0, wab: 0, bonus: 0 },
+          usdt_balance: snap ? snap.usdt_balance : 0,
+          tronscan_url: isTrc ? `https://tronscan.org/#/transaction/${txHash}` : null,
+          message: "This deposit was already credited \u2014 nothing was added twice."
+        });
+      }
+      return bad3("This deposit is already approved with a different transaction.", 409, { check: "approved" });
+    }
+    if (!isTrc && dep.status === "ready_to_approve") return bad3("Already verified and waiting for admin approval.", 409);
+    if (!["pending", "ready_to_approve"].includes(String(dep.status))) {
+      return bad3(`This deposit is ${dep.status} and cannot be verified.`, 409);
+    }
     const tries = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM pix_deposits WHERE user_id = ? AND verify_note IS NOT NULL AND created_at > datetime('now','-1 hour')"
     ).bind(sessionUser.id).first().catch(() => null);
     if (Number(tries && tries.n) > AP_PIX_MAX_VERIFY_PER_HOUR) return bad3("Too many verification attempts \u2014 wait a few minutes.", 429);
     const used = await env.DB.prepare("SELECT id FROM pix_deposits WHERE payout_hash = ? AND id <> ? LIMIT 1").bind(txHash, depositId).first().catch(() => null);
     if (used) return bad3("This transaction hash has already been used for another deposit.", 409, { check: "replay" });
-    const asset = apPixAsset(dep.asset || dep.network || "USDT") || AP_PIX_ASSETS[1];
+    const asset = asset0;
     const wallet = await apPixAssetWallet(env, asset);
     if (asset.kind === "trc20" && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) return bad3("ADMIN_TRON_WALLET is not a valid TRON address.", 503);
     if (asset.kind === "btc" && !/^(bc1|[13])[a-zA-HJ-NP-Z0-9]{25,90}$/.test(wallet)) return bad3("ADMIN_BTC_WALLET is not a valid Bitcoin address.", 503);
@@ -39091,6 +39418,61 @@ async function apPixRoutes(ctx) {
       await note("tx predates the deposit");
       return bad3("That transaction is older than this deposit request \u2014 paste a fresh payment.", 422, { check: "confirmed" });
     }
+
+    if (isTrc) {
+      /* ---- TRC-20: verify AND credit in one step (exact on-chain amount) ---- */
+      const microStr = String(transfer.micro || "");
+      if (!/^\d+$/.test(microStr) || BigInt(microStr) <= 0n) {
+        await note("zero value");
+        return bad3("That transfer carries no USDT.", 422, { check: "amount" });
+      }
+      const creditedStr = apMicroToTrim(BigInt(microStr));
+      const creditedNum = Number(creditedStr);
+      const ratio = expected && expected > 0 ? creditedNum / expected : 1;
+      const warning = !!(expected && expected > 0) && (ratio < 0.5 || ratio > 1.6);
+      const requestedAmount = Math.round(expected * 1e6) / 1e6;
+      const noteText = warning
+        ? `amount looks off: R$ ${Number(dep.fiat_amount_brl).toFixed(2)} \u2248 ${expected.toFixed(6)} USDT, received ${creditedStr} USDT (auto-credited exact on-chain amount)`
+        : `auto-credited ${creditedStr} USDT (exact on-chain amount)`;
+      const credit = await apPixCreditDeposit(env, {
+        depositId, txHash, micro: microStr, source: "verify-tx", reviewer: "auto",
+        amountWarning: warning, note: noteText
+      });
+      if (!credit.ok) {
+        const st = Number(credit.status) || 409;
+        return bad3(credit.error || "Could not credit this deposit.", st, { check: credit.code || "credit" });
+      }
+      return json4({
+        ok: true,
+        deposit_id: depositId,
+        status: "approved",
+        credited: !!credit.credited,
+        already_credited: !!credit.already_credited,
+        asset: asset.key,
+        network: asset.network,
+        tx_hash: txHash,
+        usdt_received: Number(credit.credited_usdt),
+        credited_usdt: credit.credited_usdt,
+        credited_micro: credit.credited_micro,
+        requested_amount: requestedAmount,
+        amount: Number(credit.credited_usdt),
+        unit: asset.ticker,
+        to: transfer.toAddress,
+        block_number: transfer.blockNumber,
+        confirmations_note: transfer.confirmations || null,
+        amount_warning: warning,
+        credited_by: "auto",
+        source: "verify-tx",
+        balances: credit.balances,
+        usdt_balance: credit.usdt_balance,
+        welcome_bonus: credit.welcome_bonus || 0,
+        referral_bonus: credit.referral_bonus || 0,
+        tronscan_url: `https://tronscan.org/#/transaction/${txHash}`,
+        message: credit.message
+      });
+    }
+
+    /* ---- BTC: verified, still waits for admin approval (unchanged) ---- */
     const received = Math.round(transfer.amount * 1e8) / 1e8;
     if (!(received > 0)) {
       await note("zero value");
@@ -39128,29 +39510,88 @@ async function apPixRoutes(ctx) {
   if (path === "/api/admin/deposits/pix" && method === "GET") {
     const gate = await requireAdmin(request, env);
     if (gate.error) return gate.error;
+    const qs = new URL(request.url).searchParams;
+    const wantStatus = String(qs.get("status") || "all").trim().toLowerCase();
+    const wantLimit = Math.min(500, Math.max(1, Number(qs.get("limit")) || 200));
     const { results } = await env.DB.prepare(
-      `SELECT d.id, d.user_id, u.email, u.full_name, d.fiat_amount_brl, d.fiat_currency, d.provider, d.asset, d.network, d.usdt_received, d.payout_hash,
-              d.status, d.amount_warning, d.reconciled, d.verify_note, d.created_at, d.verified_at, d.approved_at,
-              d.approved_by, u.first_deposit_at, u.referred_by
+      `SELECT d.id, d.user_id, u.email, u.full_name, u.username, d.fiat_amount_brl, d.fiat_currency, d.provider,
+              d.asset, d.network, d.usdt_received, d.payout_hash, d.status, d.amount_warning, d.reconciled,
+              d.verify_note, d.created_at, d.verified_at, d.approved_at, d.approved_by,
+              d.credited_by, d.credited_at, d.credited_micro, d.credited_usdt, d.credit_source, d.requested_amount,
+              u.first_deposit_at, u.referred_by
          FROM pix_deposits d LEFT JOIN users u ON u.id = d.user_id
-        ORDER BY d.id DESC LIMIT 200`
-    ).all().catch(() => ({ results: [] }));
+        ORDER BY d.id DESC LIMIT ?`
+    ).bind(wantLimit).all().catch(() => ({ results: [] }));
+    const adminWalletNow = await adminUsdtAddress(env);
     const rows = (results || []).map((r) => {
       const isBtc = String(r.asset || "USDT").toUpperCase() === "BTC";
+      const status = String(r.status || "pending").toLowerCase();
+      const requested = r.requested_amount !== null && r.requested_amount !== undefined && Number(r.requested_amount) > 0
+        ? Number(r.requested_amount)
+        : Math.round((Number(r.fiat_amount_brl) / AP_PIX_BRL_PER_USD) * 1e6) / 1e6;
+      const creditedStr = r.credited_usdt !== null && r.credited_usdt !== undefined && String(r.credited_usdt) !== ""
+        ? String(r.credited_usdt)
+        : (r.usdt_received !== null && r.usdt_received !== undefined ? String(r.usdt_received) : null);
+      const by = r.credited_by || r.approved_by || null;
+      const source = status !== "approved" ? null
+        : (by && (/^auto/i.test(String(by)) || String(by) === "auto") ? "auto" : "manual");
       return {
         ...r,
+        status,
         asset: isBtc ? "BTC" : "USDT",
         network: isBtc ? "BTC" : r.network || "TRC20",
         reconciled: Number(r.reconciled) || 0,
+        requested_amount: requested,
+        credited_usdt: creditedStr,
+        credited_amount: creditedStr,
+        credited_micro: r.credited_micro || null,
+        credited_by: by,
+        credited_at: r.credited_at || r.approved_at || null,
+        credit_source: r.credit_source || null,
+        source,
+        receiving_address: isBtc ? null : adminWalletNow,
         explorer_url: r.payout_hash ? isBtc ? `https://mempool.space/tx/${r.payout_hash}` : `https://tronscan.org/#/transaction/${r.payout_hash}` : null,
         tronscan_url: r.payout_hash && !isBtc ? `https://tronscan.org/#/transaction/${r.payout_hash}` : null,
+        tronscan_address_url: !isBtc && adminWalletNow ? `https://tronscan.org/#/address/${adminWalletNow}` : null,
         welcome_bonus_preview: !r.first_deposit_at ? AP_PIX_WELCOME_BONUS : 0
       };
     });
+    let unmatched = [];
+    try {
+      const um = await env.DB.prepare(
+        `SELECT id, tx_hash, from_address, to_address, amount_micro, amount_usdt, block_timestamp, block_number,
+                seen_at, status, note, resolved_deposit_id
+           FROM pix_unmatched_transfers ORDER BY id DESC LIMIT 200`
+      ).all();
+      unmatched = (um.results || []).map((u) => ({
+        ...u,
+        tronscan_url: u.tx_hash ? `https://tronscan.org/#/transaction/${u.tx_hash}` : null,
+        tronscan_address_url: u.to_address ? `https://tronscan.org/#/address/${u.to_address}` : null
+      }));
+    } catch (_) { unmatched = []; }
+    const counts = {
+      total: rows.length,
+      pending: rows.filter((r) => r.status === "pending").length,
+      ready_to_approve: rows.filter((r) => r.status === "ready_to_approve").length,
+      approved: rows.filter((r) => r.status === "approved").length,
+      auto_credited: rows.filter((r) => r.status === "approved" && r.source === "auto").length,
+      manual_credited: rows.filter((r) => r.status === "approved" && r.source === "manual").length,
+      rejected: rows.filter((r) => r.status === "rejected" || r.status === "expired").length,
+      unmatched: unmatched.length
+    };
+    const filtered = wantStatus === "all" || !wantStatus
+      ? rows
+      : rows.filter((r) => r.status === wantStatus || (wantStatus === "rejected" && (r.status === "expired")));
     return json4({
       ok: true,
-      admin_wallet: await adminUsdtAddress(env),
+      status_filter: wantStatus,
+      admin_wallet: adminWalletNow,
       admin_wallets: { BTC: await apPixAssetWallet(env, AP_PIX_ASSETS[0]), USDT: await apPixAssetWallet(env, AP_PIX_ASSETS[1]) },
+      tronscan_address_url: `https://tronscan.org/#/address/${adminWalletNow}`,
+      counts,
+      rows: filtered,
+      all: rows,
+      unmatched,
       ready: rows.filter((r) => r.status === "ready_to_approve"),
       approved: rows.filter((r) => r.status === "approved"),
       rejected: rows.filter((r) => r.status === "rejected" || r.status === "expired"),
@@ -39235,7 +39676,24 @@ async function apPixFetchBtcTx(env, txid, adminAddress) {
 var AP_PIX_RECON_TOL_FRACTION = 0.03;
 var AP_PIX_RECON_TOL_MIN_USDT = 0.5;
 var AP_PIX_RECON_WATERMARK_KEY = "pix_reconciler_ts";
+async function apPixLogUnmatched(env, rec) {
+  try {
+    const res = await env.DB.prepare(
+      `INSERT INTO pix_unmatched_transfers (tx_hash, from_address, to_address, amount_micro, amount_usdt, block_timestamp, block_number, seen_at, status, note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), 'unmatched', ?)
+       ON CONFLICT (tx_hash) DO NOTHING`
+    ).bind(
+      rec.tx_hash, rec.from_address || null, rec.to_address || null,
+      rec.amount_micro, rec.amount_usdt, rec.block_timestamp || null, rec.block_number || null,
+      String(rec.note || "Incoming USDT transfer with no matching pending deposit").slice(0, 240)
+    ).run();
+    return Number(res && res.meta && res.meta.changes) > 0;
+  } catch (_) {
+    return false;
+  }
+}
 async function apPixReconcile(env, opts = {}) {
+  await ensurePixSchema(env).catch(() => {});
   const dryRun = !!(opts && (opts.dry_run || opts.dryRun)) || Array.isArray(opts && opts.fixture);
   const wallet = await apPixAssetWallet(env, AP_PIX_ASSETS[1]);
   const apiKey2 = String(env.TRONGRID_API_KEY || env.TRON_PRO_API_KEY || "").trim();
@@ -39258,10 +39716,15 @@ async function apPixReconcile(env, opts = {}) {
     http_status: null,
     scanned: 0,
     matched: [],
+    credited: 0,
+    unmatched: 0,
+    unmatched_logged: 0,
     already_used: 0,
     not_to_wallet: 0,
+    wrong_token: 0,
     skipped_no_match: 0,
     conflicts: 0,
+    errors: [],
     rate_limited: false,
     trongrid_key_used: !!apiKey2,
     error: null
@@ -39274,7 +39737,7 @@ async function apPixReconcile(env, opts = {}) {
       transaction_id: String(f && (f.tx_hash || f.transaction_id) || "").toLowerCase(),
       to: String(f && f.to || wallet),
       value: String(Math.round((Number(f && (f.usdt ?? f.amount)) || 0) * 1e6)),
-      token_info: { address: AP_PIX_USDT, decimals: 6 },
+      token_info: { address: String(f && f.contract || AP_PIX_USDT), decimals: 6 },
       block_timestamp: Number(f && (f.block_timestamp || f.ts)) || Date.now(),
       block_number: Number(f && f.block_number) || 0
     }));
@@ -39303,19 +39766,36 @@ async function apPixReconcile(env, opts = {}) {
   out.scanned = rows.length;
   rows.sort((a, b2) => (Number(a.block_timestamp) || 0) - (Number(b2.block_timestamp) || 0));
   const depRes = await env.DB.prepare(
-    `SELECT id, user_id, fiat_amount_brl, asset, created_at FROM pix_deposits
-      WHERE status = 'pending' AND (payout_hash IS NULL OR payout_hash = '')
-      ORDER BY id ASC LIMIT 500`
+    `SELECT id, user_id, fiat_amount_brl, asset, created_at, status, payout_hash, requested_amount FROM pix_deposits
+      WHERE status IN ('pending', 'ready_to_approve') ORDER BY id ASC LIMIT 500`
   ).all().catch(() => ({ results: [] }));
-  const candidates = (depRes.results || []).filter((r) => String(r.asset || "USDT").toUpperCase() === "USDT").map((r) => ({
-    id: Number(r.id),
-    user_id: r.user_id,
-    fiat: Number(r.fiat_amount_brl),
-    created_ms: apTsMs(r.created_at),
-    claimed: false
-  }));
-  const usedRes = await env.DB.prepare("SELECT payout_hash FROM pix_deposits WHERE payout_hash IS NOT NULL").all().catch(() => ({ results: [] }));
-  const used = new Set((usedRes.results || []).map((r) => String(r.payout_hash || "").toLowerCase()).filter(Boolean));
+  const candidates = [];
+  const hashLinked = /* @__PURE__ */ new Map();
+  for (const r of depRes.results || []) {
+    if (String(r.asset || "USDT").toUpperCase() !== "USDT") continue;
+    const h = String(r.payout_hash || "").toLowerCase();
+    if (h) {
+      hashLinked.set(h, r);
+      continue;
+    }
+    candidates.push({
+      id: Number(r.id),
+      user_id: r.user_id,
+      fiat: Number(r.fiat_amount_brl),
+      requested: Number(r.requested_amount) > 0 ? Number(r.requested_amount) : null,
+      created_ms: apTsMs(r.created_at),
+      claimed: false
+    });
+  }
+  const usedRes = await env.DB.prepare("SELECT payout_hash, status FROM pix_deposits WHERE payout_hash IS NOT NULL").all().catch(() => ({ results: [] }));
+  const used = /* @__PURE__ */ new Set();
+  for (const r of usedRes.results || []) {
+    const h = String(r.payout_hash || "").toLowerCase();
+    if (!h) continue;
+    const st = String(r.status || "").toLowerCase();
+    if (st === "pending" || st === "ready_to_approve") continue;
+    used.add(h);
+  }
   let maxTs = since;
   for (const row of rows) {
     const tx = String(row && row.transaction_id || "").toLowerCase();
@@ -39330,59 +39810,110 @@ async function apPixReconcile(env, opts = {}) {
       out.not_to_wallet++;
       continue;
     }
-    const amount = (Number(row.value) || 0) / Math.pow(10, Number(row.token_info && row.token_info.decimals) || 6);
-    if (!(amount > 0)) continue;
-    let best = null;
-    for (const c of candidates) {
-      if (c.claimed || !(c.fiat > 0)) continue;
-      const expected = c.fiat / AP_PIX_BRL_PER_USD;
-      const diff = Math.abs(amount - expected);
-      const tol = Math.max(AP_PIX_RECON_TOL_MIN_USDT, expected * AP_PIX_RECON_TOL_FRACTION);
-      if (diff > tol) continue;
-      if (Number.isFinite(c.created_ms) && ts && ts < c.created_ms - 5 * 60 * 1e3) continue;
-      if (!best || diff < best.diff) best = { c, diff, expected, tol };
+    const tokAddr = String(row && row.token_info && row.token_info.address || "");
+    if (tokAddr && tokAddr !== AP_PIX_USDT) {
+      out.wrong_token++;
+      continue;
     }
-    if (!best) {
+    const rawVal = String(row && row.value !== undefined && row.value !== null ? row.value : "");
+    if (!/^\d+$/.test(rawVal)) continue;
+    const decRaw = Number(row && row.token_info && row.token_info.decimals);
+    const decimals = Number.isFinite(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 6;
+    const micro = apQuantToMicro(rawVal, decimals);
+    if (micro === null || micro <= 0n) continue;
+    const amountStr = apMicroToTrim(micro);
+    const amountNum = Number(amountStr);
+    /* 1) match by recorded tx hash; 2) else by exact expected amount within
+       the tolerance + recipient (already checked) + deposit validity window */
+    let match = null;
+    if (hashLinked.has(tx)) {
+      const r = hashLinked.get(tx);
+      match = {
+        c: { id: Number(r.id), user_id: r.user_id, fiat: Number(r.fiat_amount_brl), requested: Number(r.requested_amount) > 0 ? Number(r.requested_amount) : null, created_ms: apTsMs(r.created_at), claimed: false },
+        by_hash: true, diff: 0, expected: Number(r.fiat_amount_brl) / AP_PIX_BRL_PER_USD, tol: 0
+      };
+    } else {
+      let best = null;
+      for (const c of candidates) {
+        if (c.claimed || !(c.fiat > 0)) continue;
+        const expected = c.requested && c.requested > 0 ? c.requested : c.fiat / AP_PIX_BRL_PER_USD;
+        const diff = Math.abs(amountNum - expected);
+        const tol = Math.max(AP_PIX_RECON_TOL_MIN_USDT, expected * AP_PIX_RECON_TOL_FRACTION);
+        if (diff > tol) continue;
+        if (Number.isFinite(c.created_ms) && ts) {
+          if (ts < c.created_ms - 5 * 60 * 1e3) continue;
+          if (ts > c.created_ms + AP_PIX_MATCH_WINDOW_MS) continue;
+        }
+        if (!best || diff < best.diff) best = { c, diff, expected, tol };
+      }
+      if (best) match = best;
+    }
+    if (!match) {
+      out.unmatched++;
       out.skipped_no_match++;
+      if (!dryRun) {
+        const logged = await apPixLogUnmatched(env, {
+          tx_hash: tx,
+          from_address: String(row && row.from || ""),
+          to_address: String(row && row.to || wallet),
+          amount_micro: String(micro),
+          amount_usdt: amountStr,
+          block_timestamp: ts || null,
+          block_number: Number(row && row.block_number) || null,
+          note: "Incoming USDT TRC-20 transfer has no matching pending deposit"
+        });
+        if (logged) out.unmatched_logged++;
+      }
       continue;
     }
     const rec = {
-      deposit_id: best.c.id,
-      user_id: best.c.user_id,
+      deposit_id: match.c.id,
+      user_id: match.c.user_id,
       tx_hash: tx,
-      usdt_received: Math.round(amount * 1e6) / 1e6,
-      expected_usdt: Math.round(best.expected * 100) / 100,
-      tolerance_usdt: Math.round(best.tol * 100) / 100,
-      diff_usdt: Math.round(best.diff * 1e6) / 1e6,
+      amount_usdt: amountStr,
+      credited_micro: String(micro),
+      usdt_received: amountNum,
+      expected_usdt: Math.round(match.expected * 100) / 100,
+      tolerance_usdt: Math.round((match.tol || 0) * 100) / 100,
+      diff_usdt: Math.round((match.diff || 0) * 1e6) / 1e6,
+      matched_by: match.by_hash ? "tx_hash" : "amount_window",
       block_timestamp: ts,
       block_iso: ts ? new Date(ts).toISOString() : null,
-      applied: false
+      applied: false,
+      credited: false
     };
-    best.c.claimed = true;
+    match.c.claimed = true;
     if (dryRun) {
       out.matched.push(rec);
       continue;
     }
-    const noteText = `reconciled from TRON transfer (${rec.usdt_received.toFixed(2)} USDT)`;
-    let upd = null;
-    try {
-      upd = await env.DB.prepare(
-        `UPDATE pix_deposits
-            SET status = 'ready_to_approve', payout_hash = ?, usdt_received = ?, verified_at = datetime('now'),
-                verify_note = ?, amount_warning = 0, reconciled = 1
-          WHERE id = ? AND status = 'pending' AND (payout_hash IS NULL OR payout_hash = '')`
-      ).bind(tx, rec.usdt_received, noteText, best.c.id).run();
-    } catch (e) {
-      upd = null;
-    }
-    if (Number(upd && upd.meta && upd.meta.changes) > 0) {
+    const expected = match.expected || (match.c.fiat / AP_PIX_BRL_PER_USD);
+    const ratio = expected > 0 ? amountNum / expected : 1;
+    const warning = !!(expected > 0) && (ratio < 0.5 || ratio > 1.6);
+    const noteText = warning
+      ? `reconciled from TRON transfer: received ${amountStr} USDT, expected ~${expected.toFixed(6)} USDT (auto-credited exact on-chain amount)`
+      : `reconciled from TRON transfer: auto-credited ${amountStr} USDT (exact on-chain amount)`;
+    const credit = await apPixCreditDeposit(env, {
+      depositId: match.c.id, txHash: tx, micro: String(micro), source: "reconciler", reviewer: "auto",
+      amountWarning: warning, reconciled: 1, note: noteText
+    });
+    if (credit.ok && credit.credited) {
       used.add(tx);
       rec.applied = true;
+      rec.credited = true;
+      out.credited++;
+      out.matched.push(rec);
+    } else if (credit.ok && credit.already_credited) {
+      used.add(tx);
+      rec.applied = true;
+      rec.already_credited = true;
+      out.already_used++;
       out.matched.push(rec);
     } else {
-      best.c.claimed = false;
+      match.c.claimed = false;
       out.conflicts++;
       out.skipped_no_match++;
+      if (out.errors.length < 5) out.errors.push({ tx_hash: tx, deposit_id: match.c.id, error: String(credit.error || "credit failed").slice(0, 160) });
     }
   }
   if (!dryRun) {
@@ -39393,6 +39924,9 @@ async function apPixReconcile(env, opts = {}) {
       at: (/* @__PURE__ */ new Date()).toISOString(),
       scanned: out.scanned,
       matched: out.matched.length,
+      credited: out.credited,
+      unmatched: out.unmatched,
+      unmatched_logged: out.unmatched_logged,
       since,
       watermark_after: after,
       http_status: out.http_status
@@ -39517,8 +40051,17 @@ async function apPixFetchTransfer(env, txHash) {
   }
   const toHex = String(row.result && row.result.to || "");
   const fromHex = String(row.result && row.result.from || "");
-  const value = Number(row.result && row.result.value);
-  if (!Number.isFinite(value) || value < 0) throw Object.assign(new Error("TronGrid returned a non-numeric value."), { status: 502 });
+  /* Exact amount: TronGrid returns the raw integer token units as a string.
+     USDT has 6 decimals; convert with BigInt so no float rounding ever touches
+     the credited amount. */
+  const valueRaw = String(row.result && row.result.value !== undefined && row.result.value !== null ? row.result.value : "");
+  if (!/^\d+$/.test(valueRaw)) throw Object.assign(new Error("TronGrid returned a non-numeric value."), { status: 502 });
+  const decRaw = Number(row.token_info && row.token_info.decimals);
+  const decimals = Number.isFinite(decRaw) && decRaw >= 0 && decRaw <= 18 ? decRaw : 6;
+  const micro = apQuantToMicro(valueRaw, decimals);
+  if (micro === null || micro < 0n) throw Object.assign(new Error("TronGrid returned a non-numeric value."), { status: 502 });
+  const amountStr = apMicroToTrim(micro);
+  const value = Number(valueRaw);
   return {
     txHash: String(row.transaction_id || txHash),
     contract: String(row.contract_address || ""),
@@ -39527,7 +40070,12 @@ async function apPixFetchTransfer(env, txHash) {
     fromHex,
     toAddress: await apPixHexToTron(toHex),
     value,
-    usdt: value / 1e6,
+    valueRaw,
+    decimals,
+    micro: String(micro),
+    amountStr,
+    usdt: Number(amountStr),
+    amount: Number(amountStr),
     blockNumber: Number(row.block_number) || 0,
     blockTimestamp: Number(row.block_timestamp) || 0,
     confirmed: contractRet === "SUCCESS" && Number(row.block_number) > 0
@@ -39757,7 +40305,7 @@ async function apPixSelfTest(env) {
     step("5c reject stale tx", stale.status === 422 && stale.body && stale.body.check === "confirmed", String(stale.body && stale.body.error).slice(0, 70));
     globalThis.fetch = stub("0x" + adminHex.slice(2), nowMs, "SUCCESS");
     const good = await call("/api/deposits/pix/verify-tx", "POST", { deposit_id: depositId, tx_hash: fakeTx });
-    step("2 verify ok \u2192 ready_to_approve", good.status === 200 && good.body && good.body.status === "ready_to_approve", `usdt ${good.body && good.body.usdt_received}`);
+    step("2 verify ok \u2192 auto-credited (approved, exact 100 USDT)", good.status === 200 && good.body && good.body.status === "approved" && good.body.credited === true && good.body.credited_usdt === "100", `usdt ${good.body && good.body.credited_usdt}`);
     step("5d recipient decoded to admin wallet", good.body && good.body.to === adminWallet, good.body && good.body.to);
     const d2 = await call("/api/deposits/pix/create", "POST", { fiat_amount_brl: 550 });
     if (d2.body && d2.body.deposit_id) ids2.deposits.push(d2.body.deposit_id);
@@ -39774,8 +40322,10 @@ async function apPixSelfTest(env) {
       (e, s2) => new Response(JSON.stringify({ ok: false, error: e }), { status: s2 || 400 })
     );
     const appr = await approveRes.json().catch(() => null);
-    step("3 approve \u2192 credited", approveRes.status === 200 && appr && appr.ok, appr && appr.message);
-    out.approve_path = appr && appr.atomic_path;
+    step("3 verify-tx auto-credited (manual approve is a 409 no-op)", approveRes.status === 409, appr && appr.error);
+    out.approve_path = good.body && good.body.atomic_path || "auto";
+    const verifyAgain = await call("/api/deposits/pix/verify-tx", "POST", { deposit_id: depositId, tx_hash: fakeTx });
+    step("3a second verify-tx is an idempotent no-op", verifyAgain.status === 200 && verifyAgain.body && verifyAgain.body.already_credited === true && verifyAgain.body.credited === false, verifyAgain.body && verifyAgain.body.message);
     const bal = await env.DB.prepare(
       "SELECT bucket, COALESCE(SUM(amount),0) AS total FROM ledger WHERE user_id = ? GROUP BY bucket"
     ).bind(userId).all().catch(() => ({ results: [] }));
