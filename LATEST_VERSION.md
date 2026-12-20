@@ -9,19 +9,19 @@
 | Version | `2026.12.20-1106` |
 | Published at | `2026-12-20 11:07 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `288f1998` → https://288f1998.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1104` |
+| Pages deployment | `06410d06` → https://06410d06.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1106` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `ce64deef38dc8c39d89fbc76ff898853687514a7` — TRC-20 auto-credit + admin deposits records |
+| Build commit | `d3895511c6f8c8850c6e49d1d7499b3856b10a2c` — TRC-20 auto-credit + admin deposits records |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployment `4f7f9804c5f341fabd7580c6393ca453`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| API Worker | `app` — content-only upload, worker deployment `3ab4c42c-e76c-402e-890d-f99fcb2078b3`; **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
 | Deposit assets | USDT (TRC-20) primary address from the admin list in `settings.admin_usdt_trc20_addresses` (seeded `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); TRC-20 deposits auto-credit on verification / reconciler |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts`; now credits matched TRC-20 deposits and logs unmatched transfers |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
-## What changed in 2026.12.20-1104
+## What changed in 2026.12.20-1106
 
 - **TRC-20 (USDT) deposits now credit automatically — no admin click.**
   - `POST /api/deposits/pix/verify-tx` for `asset = USDT` verifies (current
@@ -85,17 +85,24 @@
   reflect credit, admin list record with tx/address Tronscan links and status
   filter, auth guards, CTE placeholder parity, resolver change respected,
   manual approve still single-credit.
-- **Verified live**: `/version.json` = `2026.12.20-1104`; unauthenticated
+- **Verified live**: `/version.json` = `2026.12.20-1106`; unauthenticated
   `POST /api/deposits/pix/verify-tx` → 401, `GET /api/admin/deposits/pix` →
   401, `GET /api/admin/usdt-addresses` → 401; `/api/providers`,
   `/api/pix/config`, `/api/checkout/assets` → 200 with the seeded admin
   address `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; live worker bundle contains
   `apPixCreditDeposit`, `apPixCreditSql`, `apPixCreditSequential`,
   `apPixLogUnmatched`, `pix_unmatched_transfers`, `credited_micro`,
-  `credited_by` and `AP_BUILD_VERSION = '2026.12.20-1104'`; `/admin/pix`
+  `credited_by` and `AP_BUILD_VERSION = '2026.12.20-1106'`; `/admin/pix`
   serves the new columns/filter/unmatched table. Worker bindings 48 → 48 and
   crons identical before/after upload. **A real on-chain TRC-20 deposit was
   not exercised live** (no funded TRON tx / session available in the sandbox).
+
+> **Deploy note.** `tools/publish.sh` published `2026.12.20-1104` (deployment
+> `288f1998`, code commit `ce64dee`, worker deployment `4f7f9804`); the push to
+> `main` then triggered `.github/workflows/publish.yml`, which re-stamped and
+> published `2026.12.20-1106` (deployment `06410d06`, commit `d389551`) and
+> re-uploaded the same worker bundle (deployment `3ab4c42c-e76c-402e-890d-f99fcb2078b3`,
+> 48 bindings and 4 crons intact). `2026.12.20-1106` is the live stamp.
 
 ## What changed in 2026.12.20-1051
 
