@@ -9,20 +9,20 @@
 | Version | `2026.12.20-1124` |
 | Published at | `2026-12-20 11:26 UTC` |
 | Live URL | https://assetpulse-app.pages.dev |
-| Pages deployment | `da8cb4b8` → https://da8cb4b8.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1121` |
+| Pages deployment | `6f8cc78b` → https://6f8cc78b.assetpulse-app.pages.dev (production alias `assetpulse-app.pages.dev`); `/version.json` stamp `2026.12.20-1124` |
 | GitHub repository | https://github.com/starlightsque-tech/assetpulse |
-| Build commit | `ba2b130e8036bfd097033df36d6a014072d5466a` — TRC-20 deposit credit fix + self-healing repair |
+| Build commit | `ce8bd142e7579be6e049a70ca15906396e209d56` — TRC-20 deposit credit fix + self-healing repair |
 | Branch | `main` |
 | Tag | `latest-published` |
 | Cloudflare account ID | `e9df2ba58c4555fd121c9175630770ad` |
 | Cloudflare Pages project | `assetpulse-app` |
-| API Worker | `app` — content-only upload, worker deployments `7e02be35f51d4fc680ed44e08c7f85e9` then `71dd504519bd4295bdf2e8ef2cbf5f20` (diagnostic); **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
+| API Worker | `app` — content-only upload, worker deployments `2b3bbfba-c48f-44d9-80fc-d1580e8227f2` (fix), `d312e46c-3771-4498-81df-270c08ee73cb` (diagnostic), then `be04327b-71f2-4c49-9176-cc553170eec6` (CI re-upload); **48 bindings preserved (44 `secret_text`, D1 `DB`, D1 `BOOK_DB`, KV `CACHE`, service `CREWAI`)** and the **four crons unchanged** (`* * * * *`, `0 * * * *`, `*/10 * * * *`, `*/5 * * * *`) |
 | Deposit assets | USDT (TRC-20) primary address from the admin list in `settings.admin_usdt_trc20_addresses` (seeded `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`); TRC-20 deposits auto-credit on verification / poller, with self-healing credit repair on the every-minute cron and `POST /api/admin/deposits/repair-credits` |
 | Reconciler | `*/10` cron + `POST /api/admin/pix/reconcile` (admin); watermark in `settings.pix_reconciler_ts`; credits matched TRC-20 deposits and logs unmatched transfers |
 | Credit repair | `deposit_credit_marks` marker table + `apRepairDepositCredits()` on the `* * * * *` cron (2-min throttle) and `*/10` cron (forced); admin `GET/POST /api/admin/deposits/repair-credits`; safe diagnostic on `GET /api/tron/status` (`credit_repair`, `credit_repair_marks`) |
 | Ledger guard | Postgres triggers on `ledger`: pre-existing `ledger_append_only` + `ledger_append_only_truncate`, plus the Worker-created `ledger_no_update_delete` (idempotent `ensureLedgerGuard()`, proved by `POST /api/admin/pix/ledger-guard`); D1 triggers in `schema.sql` |
 
-## What changed in 2026.12.20-1121 — TRC-20 deposit credited but USDT balance stayed 0.00
+## What changed in 2026.12.20-1124 — TRC-20 deposit credited but USDT balance stayed 0.00
 
 ### Root cause (reproduced against the real worker source)
 
@@ -53,7 +53,7 @@ Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source wit
 
 - `GET /api/tron/status` → `credit_repair_marks.by_source = {"repair": {"count": 7, "total_usdt": 1343.513565, "last_at": "2026-12-20 11:22:35"}}`; `recent_repairs` includes **`{"kind":"crypto","deposit_id":26,"amount":291.08327,"source":"repair","credited_at":"2026-12-20 11:22:35"}`** — the user's 291.08327 USDT deposit was credited automatically by the repair on the first cron tick after the worker deploy (the repair inserts the ledger row and credits `asset_balances` before writing a `source='repair'` mark).
 - `GET/POST /api/admin/deposits/repair-credits` unauthenticated → **401** `{"ok":false,"error":"Please sign in to continue."}`.
-- `/api/providers`, `/api/pix/config`, `/api/checkout/assets` → 200 with `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; `/version.json` → `2026.12.20-1121`.
+- `/api/providers`, `/api/pix/config`, `/api/checkout/assets` → 200 with `TRDoyv5KV1DgVzcy9c7DHrfH7x1binbdfs`; `/version.json` → `2026.12.20-1124`.
 - Live worker bundle contains `apBalanceCreditQ`, `apRepairDepositCredits`, `apEnsureDepositCreditMarks`, `apMarkDepositCreditQ`, `apUsdtBalanceOf`, `deposit_credit_marks`, `balance_ok`, `__apPg: !!db.__apPg`; no `ON CONFLICT (user_id, asset)` statement remains. Worker bindings 48 → 48 and 4 crons identical before/after upload.
 - Harnesses: `work/test_deposit_balance.mjs` **38/38**, `work/test_pix_autocredit.mjs` **46/46**, `work/test_trc20_addresses.mjs` **19/19**.
 
@@ -62,6 +62,13 @@ Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source wit
 - No admin-authenticated call (admin sessions live in Postgres; no credentials in the sandbox) — the admin repair endpoint is covered by the harness and by the 401 guard.
 - No direct Postgres query: the Postgres transaction path is validated by the guarded-DB + transaction shim and by `translateSql` output checks, not against a live Postgres server. The 7 live repairs prove the runtime repair SQL works on the live database.
 - The exact per-user balance after repair was not read directly (no user session); it follows from `source='repair'` only being written after `apCreditUsdtBalance` succeeded.
+
+> **Deploy note.** `tools/publish.sh` published `2026.12.20-1121`
+> (deployment `da8cb4b8`, code commit `ba2b130`); the push to `main` triggered
+> `.github/workflows/publish.yml`, which re-stamped and published
+> `2026.12.20-1124` (deployment `6f8cc78b`, commit `ce8bd14`) and re-uploaded
+> the same worker bundle (deployment `be04327b-71f2-4c49-9176-cc553170eec6`,
+> 48 bindings and 4 crons intact). `2026.12.20-1124` is the live stamp.
 
 ## What changed in 2026.12.20-1106
 
