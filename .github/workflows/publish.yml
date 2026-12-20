@@ -295,11 +295,11 @@ jobs:
           crons = []
           if cur.get("success"):
               crons = [x.get("cron") for x in (cur.get("result") or {}).get("schedules") or [] if x.get("cron")]
-          for want in ["* * * * *", "*/5 * * * *", "*/10 * * * *", "*/30 * * * *", "0 * * * *"]:
-              if want not in crons:
-                  crons.append(want)
-          # Cloudflare allows 5 cron triggers on the account plan
-          crons = crons[:5]
+          if "* * * * *" not in crons:
+              # Workers Free caps the account at 5 cron triggers in total; replace the
+              # every-30-minutes slot (its job now runs from the every-minute handler).
+              crons = [c for c in crons if c != "*/30 * * * *"]
+              crons.append("* * * * *")
           out = call("PUT", url, [{"cron": c} for c in crons])
           print("worker schedules:", crons, "updated:", bool(out.get("success")), out.get("errors") or "")
           PY

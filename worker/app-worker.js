@@ -39327,6 +39327,27 @@ var worker = {
         } catch (e) {
           await beat(env, "tron_poller", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
+        /* The account is capped at 5 cron triggers, so the old every-30-minute
+           Telegram news-desk slot now runs from this every-minute trigger when
+           the UTC minute is :00 or :30. */
+        if ((/* @__PURE__ */ new Date()).getUTCMinutes() % 30 === 0) {
+          try {
+            await ensureTelegram(env);
+            const out = await telegramLiveDesk(env);
+            await beat(env, "telegram_news_desk", {
+              ok: !!(out && out.ok),
+              detail: {
+                slot: out?.slot || null,
+                sent: out?.sent?.length ? out.sent : null,
+                failed: out?.failed?.length ? out.failed : null,
+                skipped: out?.skipped || null,
+                pool: out?.pool || null
+              }
+            });
+          } catch (e) {
+            await beat(env, "telegram_news_desk", { ok: false, detail: { error: String(e && e.message || e).slice(0, 300) } });
+          }
+        }
         return;
       }
       const hourly = cron === "0 * * * *" || cron === "";
