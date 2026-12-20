@@ -31483,7 +31483,7 @@ async function apTronScanFetch(env, pathQuery) {
         if (useKey) headers["TRON-PRO-API-KEY"] = key;
         const res = await fetch(host + pathQuery, { headers, signal: ctrl.signal });
         clearTimeout(timer);
-        if (res.status === 429) { last = { ok: false, status: 429, error: "rate_limited", host, key_used: useKey }; return last; }
+        if (res.status === 429) { last = { ok: false, status: 429, error: "rate_limited", host, key_used: useKey }; break; }
         if ((res.status === 401 || res.status === 403) && useKey) { last = { ok: false, status: res.status, error: "auth_" + res.status, host, key_used: true }; continue; }
         if (!res.ok) { last = { ok: false, status: res.status, error: "http_" + res.status, host, key_used: useKey }; break; }
         const j = await res.json().catch(() => null);
@@ -31497,6 +31497,63 @@ async function apTronScanFetch(env, pathQuery) {
     }
   }
   return last;
+}
+/* TronGrid fallback when TRONSCAN is rate-limited/unreachable: the Worker
+   already has TRONGRID_API_KEY. Rows are normalised to the TRONSCAN shape and
+   each new transaction is confirmed with gettransactionbyid (contractRet). */
+async function apTronGridFetchTransfers(env, wallet) {
+  const key = String(env && env.TRONGRID_API_KEY || "").trim();
+  const headers = { accept: "application/json" };
+  if (key) headers["TRON-PRO-API-KEY"] = key;
+  const url = "https://api.trongrid.io/v1/accounts/" + encodeURIComponent(wallet) +
+    "/transactions/trc20?limit=50&only_to=true&only_confirmed=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 10000);
+    const res = await fetch(url, { headers, signal: ctrl.signal });
+    clearTimeout(timer);
+    if (res.status === 429) return { ok: false, status: 429, error: "trongrid_rate_limited", host: "api.trongrid.io", key_used: !!key };
+    if (!res.ok) return { ok: false, status: res.status, error: "trongrid_http_" + res.status, host: "api.trongrid.io", key_used: !!key };
+    const j = await res.json().catch(() => null);
+    if (!j || !Array.isArray(j.data)) return { ok: false, status: 200, error: "trongrid_bad_json", host: "api.trongrid.io", key_used: !!key };
+    const rows = j.data.map((r) => {
+      const ti = r.token_info || {};
+      const dec = Number(ti.decimals !== undefined ? ti.decimals : 6);
+      return {
+        transaction_id: r.transaction_id,
+        event_type: "Transfer",
+        confirmed: true,
+        contractRet: "SUCCESS",
+        finalResult: "SUCCESS",
+        status: 0,
+        from_address: r.from || "",
+        to_address: r.to || "",
+        contract_address: ti.address || "",
+        quant: r.value,
+        tokenInfo: { tokenId: ti.address || "", tokenDecimal: dec },
+        block_ts: Number(r.block_timestamp || 0) || null,
+        _source: "trongrid"
+      };
+    });
+    return { ok: true, status: 200, host: "api.trongrid.io", data: { token_transfers: rows }, key_used: !!key };
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e && e.message || e).slice(0, 120), host: "api.trongrid.io", key_used: !!key };
+  }
+}
+async function apTronGridConfirmSuccess(env, txid) {
+  try {
+    const key = String(env && env.TRONGRID_API_KEY || "").trim();
+    const headers = { "content-type": "application/json", accept: "application/json" };
+    if (key) headers["TRON-PRO-API-KEY"] = key;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 8000);
+    const res = await fetch("https://api.trongrid.io/wallet/gettransactionbyid", { method: "POST", headers, body: JSON.stringify({ txID: txid }), signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return false;
+    const j = await res.json().catch(() => null);
+    const ret = j && Array.isArray(j.ret) && j.ret[0] ? String(j.ret[0].contractRet || "").toUpperCase() : "";
+    return ret === "SUCCESS" && Number(j && j.blockNumber || 0) > 0;
+  } catch (_) { return false; }
 }
 function apTronVerifyRow(row, wallet) {
   if (!row || typeof row !== "object") return { ok: false, reason: "invalid_row" };
@@ -31678,24 +31735,36 @@ async function apTronPoll(env, opts = {}) {
     }
     const pathQ = "/api/token_trc20/transfers?relatedAddress=" + encodeURIComponent(wallet) +
       "&limit=50&start=0&sort=-timestamp&count=true&contract_address=" + encodeURIComponent(AP_TRON_AUTO_USDT);
-    const r = await apTronScanFetch(env, pathQ);
+    let r = await apTronScanFetch(env, pathQ);
+    let dataSource = "tronscan";
+    let tronscanError = r.ok ? null : (r.error || ("http_" + r.status));
     if (!r.ok) {
-      if (r.status === 429) await apTronStateSet(env, "rate_limit_until", String(nowMs + AP_TRON_BACKOFF_MS));
-      const state = {
-        last_run: nowStr,
-        last_ok: false,
-        wallet,
-        contract: AP_TRON_AUTO_USDT,
-        host: r.host || null,
-        http_status: r.status,
-        error: r.error,
-        tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
-        tronscan_key_used: !!r.key_used,
-        rate_limited: r.status === 429,
-        rate_limit_until: r.status === 429 ? new Date(nowMs + AP_TRON_BACKOFF_MS).toISOString() : null
-      };
-      await apTronStateSet(env, "state", state);
-      return { ok: false, ...state };
+      /* TRONSCAN is rate-limited/unreachable (common from shared Cloudflare
+         egress IPs without a TRONSCAN_API_KEY): fall back to TronGrid using the
+         existing TRONGRID_API_KEY binding. */
+      const g = await apTronGridFetchTransfers(env, wallet);
+      if (g.ok) {
+        r = g;
+        dataSource = "trongrid-fallback";
+      } else {
+        if (r.status === 429) await apTronStateSet(env, "rate_limit_until", String(nowMs + AP_TRON_BACKOFF_MS));
+        const state = {
+          last_run: nowStr,
+          last_ok: false,
+          wallet,
+          contract: AP_TRON_AUTO_USDT,
+          host: r.host || null,
+          http_status: r.status,
+          error: r.error,
+          tronscan_error: tronscanError,
+          tronscan_key_configured: !!String(env && env.TRONSCAN_API_KEY || "").trim(),
+          tronscan_key_used: !!r.key_used,
+          rate_limited: r.status === 429,
+          rate_limit_until: r.status === 429 ? new Date(nowMs + AP_TRON_BACKOFF_MS).toISOString() : null
+        };
+        await apTronStateSet(env, "state", state);
+        return { ok: false, ...state };
+      }
     }
     const data = r.data || {};
     const rows = Array.isArray(data.token_transfers) ? data.token_transfers : (Array.isArray(data.data) ? data.data : []);
@@ -31705,6 +31774,13 @@ async function apTronPoll(env, opts = {}) {
     for (const row of rows) {
       const v = apTronVerifyRow(row, wallet);
       if (!v.ok) { rejected++; rejectedReasons[v.reason] = (rejectedReasons[v.reason] || 0) + 1; continue; }
+      if (dataSource === "trongrid-fallback") {
+        const already = await env.DB.prepare("SELECT id FROM crypto_deposits WHERE tx_hash = ? LIMIT 1").bind(v.txid).first().catch(() => null);
+        if (!already) {
+          const okTx = await apTronGridConfirmSuccess(env, v.txid);
+          if (!okTx) { rejected++; rejectedReasons.trongrid_not_success = (rejectedReasons.trongrid_not_success || 0) + 1; continue; }
+        }
+      }
       verified++;
       const res = await apTronCreditTransfer(env, v);
       if (res && res.duplicate) { duplicate++; continue; }
@@ -31720,6 +31796,8 @@ async function apTronPoll(env, opts = {}) {
     const state = {
       last_run: nowStr,
       last_ok: true,
+      data_source: dataSource,
+      tronscan_error: tronscanError,
       wallet,
       contract: AP_TRON_AUTO_USDT,
       host: r.host || null,
@@ -31932,6 +32010,10 @@ async function apTronAutoRoutes(ctx) {
         valid_to_wallet_usdt_contract: valid,
         rejected: rejected
       };
+      if (!r.ok) {
+        const g = await apTronGridFetchTransfers(env, wallet);
+        out.probe.trongrid_fallback = { ok: !!g.ok, http_status: g.status || 0, host: g.host || null, key_used: !!g.key_used, transfers_fetched: g.ok && g.data && Array.isArray(g.data.token_transfers) ? g.data.token_transfers.length : 0, error: g.error || null };
+      }
     }
     return json(out);
   }
