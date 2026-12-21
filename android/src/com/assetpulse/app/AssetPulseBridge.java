@@ -44,6 +44,16 @@ public class AssetPulseBridge {
     }
 
     @JavascriptInterface
+    public void openExternalBrowser(final String url) {
+        if (activity == null) return;
+        activity.runOnUiThread(new Runnable() {
+            public void run() {
+                activity.openExternalBrowserNative(url);
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void closeEmbeddedWebView() {
         if (activity == null) return;
         activity.runOnUiThread(new Runnable() {

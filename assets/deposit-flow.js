@@ -7,9 +7,9 @@ import { api, toast, esc, fmtUSD } from './app.js?v=76';
 import {
   PROVIDER_DEFAULTS, normalizeProviders, createProviderDropdown, providerLogoHtml,
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep
-} from './deposit-ui.js?v=29';
+} from './deposit-ui.js?v=30';
 import { CURRENCIES, findCurrencyForCountry, createCurrencyDropdown } from './currencies.js?v=4';
-import { openInternalBrowserTab } from './internal-browser.js?v=12';
+import { openInternalBrowserTab } from './internal-browser.js?v=13';
 import { resolveLang } from './lang.js?v=1';
 
 const FALLBACK = {
@@ -512,26 +512,65 @@ export async function renderDepositView() {
     removeTrxOverlay();
     state.step = 1;
     state.verify = false;
+    const isOneShot = state.coin === '1SHOT';
     const nets = networksForCoin(state.coin);
     if (!nets.some((n) => n.value === state.network)) state.network = nets[0].value;
-    host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
-      <section class="ap-fund-hero" data-oneshot-hero></section>
-      <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
-      <div class="ap-fund-card">
-        <div data-cur-host></div>
-        <div data-coin-host></div>
-        <div data-net-host></div>
-        <label class="ap-dep-label" for="ap-usd-input">${esc(L(lang, 'AMOUNT (USD)', 'VALOR (USD)'))}</label>
-        <div class="ap-amt-box"><span>$</span><input id="ap-usd-input" data-usd-input type="number" min="1" step="0.01" inputmode="decimal" placeholder="500" value="${esc(state.amountUsd)}" /></div>
-        <div class="ap-fx-line" data-fx-line></div>
-        <button type="button" class="ap-dep-purple ap-fund-btn" data-step1-continue>${esc(L(lang, 'Continue', 'Continuar'))}</button>
-        <button type="button" class="ap-fund-secondary" data-crypto-slip>${esc(L(lang, 'I will send with crypto deposit', 'Vou enviar com depósito em cripto'))}</button>
-      </div>
-      <div class="ap-fund-links">
-        <a href="/history">${esc(L(lang, 'Deposit history', 'Histórico de depósitos'))}</a>
-        <button type="button" data-open-verify>${esc(L(lang, 'I have sent — Verify deposit', 'Já enviei — Verificar depósito'))}</button>
-      </div>
-    </div>`;
+    if (isOneShot) {
+      host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
+        <section class="ap-fund-hero" data-oneshot-hero></section>
+        <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
+        <div class="ap-fund-card" data-oneshot-only>
+          <div data-coin-host></div>
+          <div class="ap-dep-note" style="margin-top:12px;text-align:center">${esc(L(lang, 'Use your 1Shot wallet to buy USDC on Arbitrum One with card or bank transfer, then send your total wallet balance to AssetPulse (minimum 10 USDC).', 'Use sua carteira 1Shot para comprar USDC na Arbitrum One com cartão ou transferência bancária e depois envie o saldo total da carteira para a AssetPulse (mínimo 10 USDC).'))}</div>
+          <button type="button" class="ap-dep-purple ap-fund-btn" data-open-oneshot-wallet style="margin-top:12px">${esc(L(lang, 'Open 1Shot wallet', 'Abrir carteira 1Shot'))}</button>
+        </div>
+      </div>`;
+    } else {
+      host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
+        <section class="ap-fund-hero" data-oneshot-hero></section>
+        <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
+        <div class="ap-fund-card">
+          <div data-cur-host></div>
+          <div data-coin-host></div>
+          <div data-net-host></div>
+          <label class="ap-dep-label" for="ap-usd-input">${esc(L(lang, 'AMOUNT (USD)', 'VALOR (USD)'))}</label>
+          <div class="ap-amt-box"><span>$</span><input id="ap-usd-input" data-usd-input type="number" min="1" step="0.01" inputmode="decimal" placeholder="500" value="${esc(state.amountUsd)}" /></div>
+          <div class="ap-fx-line" data-fx-line></div>
+          <button type="button" class="ap-dep-purple ap-fund-btn" data-step1-continue>${esc(L(lang, 'Continue', 'Continuar'))}</button>
+          <button type="button" class="ap-fund-secondary" data-crypto-slip>${esc(L(lang, 'I will send with crypto deposit', 'Vou enviar com depósito em cripto'))}</button>
+        </div>
+        <div class="ap-fund-links">
+          <a href="/history">${esc(L(lang, 'Deposit history', 'Histórico de depósitos'))}</a>
+          <button type="button" data-open-verify>${esc(L(lang, 'I have sent — Verify deposit', 'Já enviei — Verificar depósito'))}</button>
+        </div>
+      </div>`;
+    }
+
+    makeSelect(host.querySelector('[data-coin-host]'), {
+      label: L(lang, 'PAYMENT METHOD', 'MÉTODO DE PAGAMENTO'),
+      placeholder: L(lang, 'Select payment method', 'Selecione o método'),
+      searchPlaceholder: L(lang, 'Search...', 'Buscar...'),
+      emptyText: L(lang, 'No match found.', 'Nenhum resultado encontrado.'),
+      options: COINS,
+      value: state.coin,
+      onChange: (v) => {
+        state.coin = v;
+        const list = networksForCoin(v);
+        state.network = list[0].value;
+        state._osAutoOpened = v === '1SHOT';
+        renderStep1();
+        if (v === '1SHOT') {
+          try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {}
+        }
+      }
+    });
+
+    if (isOneShot) {
+      const openBtn = host.querySelector('[data-open-oneshot-wallet]');
+      if (openBtn) openBtn.onclick = () => { try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {} };
+      saveState();
+      return;
+    }
 
     createCurrencyDropdown(host.querySelector('[data-cur-host]'), {
       label: L(lang, 'COUNTRY', 'PAÍS'),
@@ -546,21 +585,6 @@ export async function renderDepositView() {
         paintFxLine();
         await loadFx(state.currency);
         paintFxLine();
-      }
-    });
-    makeSelect(host.querySelector('[data-coin-host]'), {
-      label: L(lang, 'PAYMENT METHOD', 'MÉTODO DE PAGAMENTO'),
-      placeholder: L(lang, 'Select payment method', 'Selecione o método'),
-      searchPlaceholder: L(lang, 'Search...', 'Buscar...'),
-      emptyText: L(lang, 'No match found.', 'Nenhum resultado encontrado.'),
-      options: COINS,
-      value: state.coin,
-      onChange: (v) => {
-        state.coin = v;
-        const list = networksForCoin(v);
-        state.network = list[0].value;
-        if (v === '1SHOT') { try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {} }
-        renderStep1();
       }
     });
     makeSelect(host.querySelector('[data-net-host]'), {

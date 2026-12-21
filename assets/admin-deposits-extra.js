@@ -28,13 +28,13 @@
       const tx = d.tx_hash || '';
       const ex = d.explorer_url || (d.asset === 'BTC' ? 'https://mempool.space/tx/' + tx : d.network === 'Arbitrum' ? 'https://arbiscan.io/tx/' + tx : 'https://etherscan.io/tx/' + tx);
       const amt = Number(d.amount || d.amount_usdt || 0);
-      const asset = d.asset || 'USDT';
+      const asset = d.asset || (kind === 'oneshot' ? 'USDC' : 'USDT');
       const when = d.created_at || '';
       const status = d.status || '';
       return `<tr>
         <td><b>${esc(d.full_name || d.username || d.email || ('#' + (d.user_id || '')))}</b><div class="text-[10px] text-muted">${esc(d.email || '')}</div></td>
         <td>${esc(asset)}</td><td class="text-[11px]">${esc(d.network || (kind === 'oneshot' ? 'Arbitrum' : ''))}</td>
-        <td class="numeric">${amt.toFixed(asset === 'USDT' ? 6 : 8)}</td>
+        <td class="numeric">${amt.toFixed(asset === 'BTC' ? 8 : 6)}</td>
         <td class="text-[10px]" style="max-width:180px;word-break:break-all">${esc(String(tx).slice(0, 18))}…<div class="text-muted">${esc(String(d.from_address || '').slice(0, 12))}${d.from_address ? '…' : ''}</div></td>
         <td class="text-[10px]">${esc(String(when).slice(0, 19))}<div class="text-muted">conf ${Number(d.confirmations) || 0}${d.seen_at ? ' · seen' : ''}</div></td>
         <td><span class="${status === 'CREDITED' ? 'badge-live' : status === 'REJECTED' ? 'badge-warn' : 'badge-on'}">${esc(status)}</span>${d.reason ? `<div class="text-[10px] text-muted">${esc(d.reason)}</div>` : ''}</td>
@@ -48,12 +48,12 @@
     };
     card.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Direct BTC / ETH + 1Shot wallet deposits</h2>
       <div class="flex items-center gap-2"><span class="badge-on">${direct.length + oneshot.length} total</span><button type="button" class="btn btn-ghost btn-sm" data-ad-seen-all>Mark all as seen</button></div></div>
-      <p class="mt-1 text-[11px] text-muted">Backend-verified deposits (BTC mempool.space, ETH Ethereum mainnet, USDT Arbitrum Transfer log). Only Recheck Transaction is available per row; crediting is automatic and idempotent.</p>
+      <p class="mt-1 text-[11px] text-muted">Backend-verified deposits (BTC mempool.space, ETH Ethereum mainnet, USDC Arbitrum Transfer log). Only Recheck Transaction is available per row; crediting is automatic and idempotent.</p>
       <h3 class="display mt-3 text-[12.5px] font-bold">BTC / ETH direct TXID deposits</h3>
       <div class="table-wrap mt-2"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Network</th><th>Amount</th><th>TXID</th><th>Date / confirmations</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${direct.map((d) => row(d, 'direct')).join('') || '<tr><td colspan="8" class="py-3 text-center text-[12px] text-muted">No direct BTC/ETH deposits yet.</td></tr>'}
       </tbody></table></div>
-      <h3 class="display mt-3 text-[12.5px] font-bold">1Shot wallet USDT Arbitrum deposits</h3>
+      <h3 class="display mt-3 text-[12.5px] font-bold">1Shot wallet USDC Arbitrum deposits</h3>
       <div class="table-wrap mt-2"><table class="data"><thead><tr><th>User</th><th>Asset</th><th>Network</th><th>Amount</th><th>TXID</th><th>Date / confirmations</th><th>Status</th><th>Actions</th></tr></thead><tbody>
       ${oneshot.map((d) => row(d, 'oneshot')).join('') || '<tr><td colspan="8" class="py-3 text-center text-[12px] text-muted">No 1Shot wallet deposits yet.</td></tr>'}
       </tbody></table></div>`;

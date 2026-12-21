@@ -3,7 +3,7 @@
    sandboxed iframe; native Android in-app WebView via the AssetPulseAndroid
    bridge). Never uses window.open / target=_blank. Closing the overlay returns
    to the same AssetPulse page with all state preserved. */
-import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=29';
+import { copyToClipboard, tDep, injectDepositStyles } from './deposit-ui.js?v=30';
 
 const DEFAULT_TRC20 = '';
 const DEFAULT_ARB = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
@@ -59,6 +59,8 @@ export function openInternalBrowserTab(opts = {}) {
   const walletFor = (n) => n === 'solana' && solana ? solana : n === 'btc' && btc ? btc : n === 'arb' && arb ? arb : trc20;
   let address = walletFor(network);
   const providerName = provider.name || provider.id || 'Provider';
+  const addressLabel = opts.addressLabel || t('showAdminAddress') || 'Show Admin Address';
+  const addressTitle = opts.addressTitle || t('secureWallet') || 'AssetPulse Secure Wallet';
   let url = buildProviderUrl(provider, address) || String(provider.launch_url || provider.website || provider.url || '').trim();
 
   const prev = document.getElementById('ap-ib-overlay');
@@ -83,7 +85,7 @@ export function openInternalBrowserTab(opts = {}) {
     <div class="ap-ib-progress indeterminate" data-ib-progress></div>
     <div class="ap-ib-body" data-ib-body></div>
     <div class="ap-ib-bottom">
-      <button type="button" class="ap-ib-btn" data-ib-addr>${esc(t('showAdminAddress') || 'Show Admin Address')}</button>
+      <button type="button" class="ap-ib-btn" data-ib-addr>${esc(addressLabel)}</button>
       <button type="button" class="ap-ib-btn" data-ib-help>${esc(t('needHelp') || 'Need Help?')}</button>
       <button type="button" class="ap-ib-btn ap-ib-primary" data-ib-sent>${esc(t('iHaveSent') || "I've already sent it")}</button>
     </div>`;
@@ -231,7 +233,7 @@ export function openInternalBrowserTab(opts = {}) {
     sheet.className = 'ap-sheet-backdrop';
     sheet.innerHTML = `<div class="ap-sheet" role="dialog" aria-modal="true">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <div><div style="font-size:13px;font-weight:800;color:#111418">${esc(t('secureWallet') || 'AssetPulse Secure Wallet')}</div><div class="ap-dep-note">${esc(t('sendUsdtTo') || 'Send your USDT to this address:')}</div></div>
+        <div><div style="font-size:13px;font-weight:800;color:#111418">${esc(addressTitle)}</div><div class="ap-dep-note">${esc(t('sendUsdtTo') || 'Send your USDT to this address:')}</div></div>
         <button type="button" class="ap-ib-btn" data-sheet-x>✕</button>
       </div>
       <div class="ap-ib-addr" data-sheet-addr style="font-size:15px">${esc(address)}</div>

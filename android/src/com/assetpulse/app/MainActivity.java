@@ -1053,6 +1053,18 @@ public class MainActivity extends Activity {
         }, 280);
     }
 
+    /** Open a provider checkout in the device's external browser (Chrome / default browser). */
+    public void openExternalBrowserNative(final String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception ignored) {
+            try { openExternally(Uri.parse(url)); } catch (Exception ignored2) {}
+        }
+    }
+
     /** Keep the app's own pages inside; open everything else in the browser. */
     private boolean openExternally(Uri uri) {
         if (uri == null) return false;

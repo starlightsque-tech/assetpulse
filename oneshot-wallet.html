@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>1Shot Wallet — AssetPulse</title>
+<meta name="theme-color" content="#1b2330" />
+<link rel="icon" href="/assets/favicon.png" type="image/png" sizes="64x64" />
+<link rel="stylesheet" href="/assets/styles.css" />
+<link rel="stylesheet" href="/assets/app-theme.css?v=7" />
+<style>
+html,body{margin:0;height:100%;background:#f6f7f9}
+#oneshot-wallet-root{height:100%}
+</style>
+</head>
+<body>
+<div id="oneshot-wallet-root">
+  <div style="display:grid;place-items:center;height:100%;font:600 13px Inter,sans-serif;color:#475569">Opening 1Shot wallet…</div>
+</div>
+<script type="module">
+import { oneshotWalletPage } from '/assets/oneshot.js?v=12';
+oneshotWalletPage().catch((e) => {
+  const root = document.getElementById('oneshot-wallet-root');
+  if (root) root.innerHTML = '<div style="padding:24px;text-align:center;font:600 13px Inter,sans-serif;color:#b91c1c">Could not open 1Shot wallet: ' + String(e && e.message || e) + '</div>';
+});
+</script>
+<!-- Cloudflare Pages Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "3245d9e455a04920bd74f06c4a22e88f"}'></script><!-- Cloudflare Pages Analytics --></body>
+</html>

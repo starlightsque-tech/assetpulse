@@ -3,14 +3,22 @@
    Uses the bundled EVM-only @1shotapi/ows-provider (OWSProxyCore) iframe proxy. */
 import { api, toast, esc, fmtUSD } from './app.js?v=77';
 import { OWSProxyCore, EWalletPresentationMode } from './ows-provider.js?v=1';
+import { PROVIDER_DEFAULTS, normalizeProviders, buildProviderTargetUrl } from './deposit-ui.js?v=30';
+import { openInternalBrowserTab } from './internal-browser.js?v=13';
 
 const WALLET_URL = 'https://wallet.1shotapi.com/';
+const ONESHOT_PROJECT_ID = 'ef72b092-90d8-498f-8553-add59e5ba00c';
 const ADMIN_EVM = '0x72DC44Ca787d83F28349F658F63F2F0daA76c316';
-const USDT_ARB = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9';
+const USDC_ARB = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const ADMIN_BTC = 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f';
-let walletState = { address: null, balance: 0, adminEvm: ADMIN_EVM, contract: USDT_ARB };
+const ARBITRUM_CHAIN_HEX = '0xa4b1';
+const MIN_SEND_USDC = 10;
+let walletState = { address: null, balance: 0, credited: 0, adminEvm: ADMIN_EVM, contract: USDC_ARB };
 let proxy = null, proxyHost = null, proxyReady = false;
 let busyRender = false;
+let renderQueuedForce = false;
+let incomingWatchTimer = null;
+let walletModalBox = null;
 
 function injectCss() {
   if (document.getElementById('ap-oneshot-css')) return;
@@ -41,6 +49,19 @@ function injectCss() {
   .ap-os-fab>div{width:100%;max-width:460px;max-height:92vh;background:var(--t-bg,#fff);color:var(--t-text,#111418);border-radius:18px 18px 0 0;padding:14px;overflow:auto}
   @media(min-width:641px){.ap-os-fab>div{border-radius:18px}}
   .ap-os-embed-inline{width:100%;height:min(70vh,620px);border:1px solid var(--t-border,#d7dce3);border-radius:14px;overflow:hidden;background:#fff;position:relative}
+  .ap-os-page{position:fixed;inset:0;z-index:2147483000;background:#f6f7f9;display:flex;flex-direction:column;color:#111418;font-family:Inter,system-ui,sans-serif}
+  .ap-os-page-top{display:flex;align-items:center;gap:10px;padding:10px 14px;background:#fff;border-bottom:1px solid #e6e8ec;flex-wrap:wrap}
+  .ap-os-page-top h1{margin:0;font:800 15px Poppins,Inter,sans-serif}
+  .ap-os-page-top .sub{font-size:11px;color:#5f6b7a}
+  .ap-os-page-bal{margin-left:auto;font:800 13px Inter,sans-serif;color:#111418}
+  .ap-os-page-body{flex:1;min-height:0;position:relative;background:#fff}
+  .ap-os-page-body .ap-os-embed{position:absolute;inset:0;height:100%;margin:0;border:0;border-radius:0}
+  .ap-os-page-bar{display:flex;align-items:center;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));background:#fff;border-top:1px solid #e6e8ec;flex-wrap:wrap}
+  .ap-os-page-bar .state{flex:1;min-width:150px;font:600 11.5px Inter,sans-serif;color:#5b21b6}
+  .ap-os-page-bar button{border:0;border-radius:12px;padding:10px 14px;font:700 12px Inter,sans-serif;cursor:pointer;background:#5b21b6;color:#fff}
+  .ap-os-page-bar button.alt{background:#fff;color:#111418;border:1px solid #d7dce3}
+  .ap-os-page-bar button:disabled{opacity:.45;cursor:not-allowed}
+  .ap-os-native-buy-catch{position:absolute;left:calc(50% - 132px);top:240px;width:48px;height:74px;border:0;border-radius:16px;background:transparent;cursor:pointer;z-index:8;padding:0}
   `;
   document.head.appendChild(st);
 }
@@ -50,9 +71,10 @@ async function loadWallet(force) {
     const r = await api('/api/oneshot/wallet' + (force ? '?t=' + Date.now() : ''));
     if (r && r.ok) {
       walletState.address = r.address || (r.wallet && r.wallet.address) || null;
-      walletState.balance = Number(r.balance_usdt) || 0;
+      walletState.balance = Number(r.balance_usdc ?? r.balance_usdt) || 0;
+      walletState.credited = Number(r.credited_usdc ?? r.credited_usdt) || 0;
       walletState.adminEvm = r.admin_evm || ADMIN_EVM;
-      walletState.contract = r.usdt_contract || USDT_ARB;
+      walletState.contract = r.usdc_contract || r.usdt_contract || USDC_ARB;
     }
   } catch (_) {}
   return walletState;
@@ -67,24 +89,73 @@ function modal(html) {
   return box;
 }
 
-async function ensureProxy(container) {
-  if (proxy && proxyHost && document.body.contains(proxyHost)) {
-    try { proxy.destroy(); } catch (_) {}
-    proxy = null; proxyReady = false;
-  }
-  container.innerHTML = '<div style="display:grid;place-items:center;height:100%;font:600 12px Inter,sans-serif;color:#475569">Opening 1Shot wallet…</div>';
+const PROXY_OPEN_TIMEOUT_MS = 9000;
+
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Request timed out')), ms))
+  ]);
+}
+
+async function configureWallet(p) {
+  if (!p) return;
+  // Restrict the embedded wallet to Arbitrum One and focus the USDC Arbitrum asset only.
   try {
-    proxyHost = container;
-    proxy = await OWSProxyCore.create(container, WALLET_URL, {
-      name: 'ASSETPULSE',
-      presentationMode: EWalletPresentationMode.Inline,
-      walletSizeX: 380,
-      walletSizeY: 620
-    });
+    await withTimeout(p.rpc('configure', {
+      features: { allowedChains: [ARBITRUM_CHAIN_HEX], disableCredentials: true },
+      copy: { productName: 'AssetPulse', tagline: 'USDC on Arbitrum One' },
+      theme: { primary: '#5b21b6' }
+    }), 5000);
+  } catch (_) {}
+  try { await withTimeout(p.rpc('switchChain', { chainId: ARBITRUM_CHAIN_HEX }), 5000); } catch (_) {}
+  try { await withTimeout(p.rpc('focusWallet', { chainId: ARBITRUM_CHAIN_HEX, assetAddress: USDC_ARB }), 5000); } catch (_) {}
+  try { await withTimeout(p.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ARBITRUM_CHAIN_HEX }] }), 5000); } catch (_) {}
+}
+
+async function ensureProxy(container) {
+  if (proxy) {
+    if (proxyHost && document.body.contains(proxyHost)) {
+      try { proxy.destroy(); } catch (_) {}
+    }
+    proxy = null; proxyReady = false; proxyHost = null;
+  }
+  container.innerHTML = '<div data-os-loading style="display:grid;place-items:center;height:100%;font:600 12px Inter,sans-serif;color:#475569">Opening 1Shot wallet…</div>';
+  // OWSProxy Inline mode rewrites its container to position:absolute; inset:0.
+  // Give it a disposable child so that rule fills only this embed box, never
+  // the whole modal/screen.
+  const mount = document.createElement('div');
+  mount.setAttribute('data-os-proxy-mount', '1');
+  mount.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;';
+  container.appendChild(mount);
+  proxyHost = mount;
+  let timedOut = false;
+  const pending = OWSProxyCore.create(mount, WALLET_URL, {
+    name: 'ASSETPULSE',
+    presentationMode: EWalletPresentationMode.Inline,
+    walletSizeX: 380,
+    walletSizeY: 620
+  });
+  pending.then((p) => { if (timedOut) { try { p.destroy(); } catch (_) {} } }).catch(() => {});
+  const timeout = new Promise((_, reject) => setTimeout(() => { timedOut = true; reject(new Error('1Shot wallet opening timed out')); }, PROXY_OPEN_TIMEOUT_MS));
+  try {
+    const created = await Promise.race([pending, timeout]);
+    if (timedOut || !document.body.contains(container)) {
+      try { created.destroy(); } catch (_) {}
+      throw new Error('1Shot wallet opening timed out');
+    }
+    proxy = created;
     proxyReady = true;
+    await configureWallet(proxy);
+    const loading = container.querySelector('[data-os-loading]');
+    if (loading) loading.remove();
     return proxy;
   } catch (e) {
-    container.innerHTML = '<div style="padding:18px;font:500 12px/1.6 Inter,sans-serif;color:#475569">1Shot wallet could not be embedded in this browser. Open <a href="' + WALLET_URL + '" target="_blank" rel="noopener" style="color:#5b21b6;font-weight:700">wallet.1shotapi.com</a> and connect with your passkey.</div>';
+    if (proxyHost === mount) proxyHost = null;
+    proxy = null; proxyReady = false;
+    try { mount.remove(); } catch (_) {}
+    if (!document.body.contains(container)) return null;
+    container.innerHTML = '<div style="padding:18px;font:500 12px/1.6 Inter,sans-serif;color:#475569">1Shot wallet could not be opened in this browser. Allow cookies and site storage for <b>wallet.1shotapi.com</b> (or use Chrome/Safari), then close and tap retry. You can also open <a href="' + WALLET_URL + '" target="_blank" rel="noopener" style="color:#5b21b6;font-weight:700">wallet.1shotapi.com</a> directly.</div>';
     return null;
   }
 }
@@ -99,9 +170,37 @@ async function switchArbitrum(p) {
   }
 }
 
+async function createOrConnectWallet(p) {
+  await switchArbitrum(p);
+  let addr = '';
+  try {
+    const existing = await p.ethereum.request({ method: 'eth_accounts' });
+    addr = Array.isArray(existing) && existing[0] ? String(existing[0]) : '';
+  } catch (_) {}
+  if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+    try {
+      // Host-driven create: opens 1Shot's passkey-create panel (and its own
+      // first-party /create handoff where the browser needs it).
+      const created = await p.rpc('createAccount', {});
+      const accounts = created && Array.isArray(created.accounts) ? created.accounts : [];
+      addr = accounts[0] ? String(accounts[0]) : '';
+    } catch (e) {
+      const msg = String((e && e.message) || '');
+      // A wallet may already exist on this device but be locked/unlinked.
+      if (!/already|exist|unlock|login|passkey/i.test(msg)) throw e;
+    }
+  }
+  if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) {
+    const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
+    addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+  }
+  if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) throw new Error('No wallet address returned by 1Shot.');
+  return addr;
+}
+
 async function createWalletFlow() {
   const box = modal(`<h3>Create your 1Shot wallet</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">AssetPulse uses 1Shot for your embedded wallet. Approve wallet creation once with your passkey. The wallet runs on Arbitrum One (chain 42161).</p>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">AssetPulse uses 1Shot for your embedded wallet. Approve wallet creation once with your passkey. Your wallet is created for <b>USDC on Arbitrum One (chain 42161)</b> only — no other network assets.</p>
     <div class="ap-os-embed" data-os-embed></div>
     <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
     <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-create>Approve with passkey</button><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
@@ -114,77 +213,262 @@ async function createWalletFlow() {
     if (!p) return;
     stateEl.textContent = 'Waiting for your passkey approval…';
     try {
-      await switchArbitrum(p);
-      const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
-      const addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
-      if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) throw new Error('No wallet address returned by 1Shot.');
-      const r = await api('/api/oneshot/wallet', { method: 'POST', body: JSON.stringify({ address: addr, walletId: 'ows' }) });
+      const addr = await createOrConnectWallet(p);
+      const r = await api('/api/oneshot/wallet', { method: 'POST', body: JSON.stringify({ address: addr, walletId: 'ows', projectId: ONESHOT_PROJECT_ID }) });
       walletState.address = addr;
-      walletState.balance = Number(r && r.balance_usdt) || 0;
+      walletState.balance = Number(r && (r.balance_usdc ?? r.balance_usdt)) || 0;
+      walletState.credited = Number(r && (r.credited_usdc ?? r.credited_usdt)) || 0;
+      await configureWallet(p);
       stateEl.textContent = '1Shot wallet ready: ' + addr.slice(0, 6) + '…' + addr.slice(-4);
       toast('1Shot wallet created and linked to your account.', 'ok');
       setTimeout(() => { box.remove(); renderAll(true); }, 700);
+      setTimeout(() => { renderAll(true); }, 1600);
     } catch (e) {
       stateEl.textContent = (e && e.message) || 'Wallet creation was cancelled.';
     }
   };
 }
 
-function openEmbedded(mode) {
-  const title = mode === 'buy' ? 'Buy USDT with 1Shot' : mode === 'topup' ? 'Top up from your 1Shot wallet' : '1Shot embedded wallet';
-  const box = modal(`<h3>${title}</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">${mode === 'buy' ? 'Buy USDT directly into your own 1Shot wallet on Arbitrum. We record your balance before the purchase and detect the new USDT automatically.' : 'Your 1Shot embedded wallet (ASSETPULSE) — Arbitrum One · chain 42161.'}</p>
-    <div class="ap-os-embed" data-os-embed></div>
-    <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
-    <div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
-  const host = box.querySelector('[data-os-embed]');
-  const stateEl = box.querySelector('[data-os-state]');
-  box.querySelector('[data-os-close]').onclick = () => { box.remove(); renderAll(true); };
-  ensureProxy(host).then(async (p) => {
-    if (!p) { stateEl.textContent = 'Embedded wallet unavailable in this browser.'; return; }
-    await switchArbitrum(p);
-    stateEl.textContent = '1Shot wallet ready · Arbitrum One.';
-    if (mode === 'buy') startBuyWatch(box, stateEl);
-  });
+function closeWalletModal() {
+  if (walletModalBox) {
+    try { walletModalBox.remove(); } catch (_) {}
+    walletModalBox = null;
+  }
 }
 
-async function startBuyWatch(box, stateEl) {
-  let before = walletState.balance;
-  try { const w = await loadWallet(true); before = Number(w.balance) || 0; } catch (_) {}
-  stateEl.textContent = 'Waiting for balance · balance before: ' + before.toFixed(6) + ' USDT';
-  let stopped = false;
-  const stop = () => { stopped = true; };
-  box.addEventListener('click', (e) => { if (e.target === box || e.target.hasAttribute('data-os-close')) stop(); });
-  const poll = async () => {
-    if (stopped || !document.body.contains(box)) return;
+function openOneShotWalletTab() {
+  const url = '/oneshot-wallet.html';
+  let w = null;
+  try {
+    w = window.open(url, '_blank');
+    if (w) { try { w.opener = null; } catch (_) {} }
+  } catch (_) { w = null; }
+  if (!w) { try { location.href = url; } catch (_) {} }
+}
+
+function openOneShotWalletModal() {
+  openOneShotWalletTab();
+}
+
+function openEmbedded(mode) {
+  openOneShotWalletTab();
+}
+
+function stopIncomingWatch() {
+  if (incomingWatchTimer) { clearTimeout(incomingWatchTimer); incomingWatchTimer = null; }
+}
+
+function closeInternalBrowserOverlay() {
+  try {
+    const ov = document.getElementById('ap-ib-overlay');
+    if (ov) ov.remove();
+    window.__apInternalBrowserOpen = false;
+    document.documentElement.classList.remove('ap-ib-open');
+    document.dispatchEvent(new CustomEvent('ap:internal-browser', { detail: { open: false } }));
+  } catch (_) {}
+}
+
+function startIncomingWatch(baseline, providerName) {
+  stopIncomingWatch();
+  const started = Date.now();
+  let checking = false;
+  const check = async () => {
+    if (checking) return;
+    checking = true;
+    incomingWatchTimer = null;
     try {
       const r = await api('/api/oneshot/balance?t=' + Date.now());
-      const now = Number(r && r.balance_usdt) || 0;
+      const now = Number(r && (r.balance_usdc ?? r.balance_usdt)) || 0;
       walletState.balance = now;
-      stateEl.textContent = 'Waiting for balance · now: ' + now.toFixed(6) + ' USDT';
-      if (now > before + 1e-6) {
-        const bought = Math.round((now - before) * 1e6) / 1e6;
-        stop();
-        box.remove();
-        sendModal(bought, true);
+      walletState.credited = Number(r && (r.credited_usdc ?? r.credited_usdt)) || walletState.credited || 0;
+      if (now > baseline + 1e-6) {
+        const total = Math.round(now * 1e6) / 1e6;
+        closeInternalBrowserOverlay();
+        toast(`Received USDC in your 1Shot wallet — total ${total.toFixed(6)} USDC.`, 'ok');
+        await loadWallet(true);
+        renderAll(true);
+        sendModal(total, true);
         return;
       }
     } catch (_) {}
-    setTimeout(poll, 5000);
+    checking = false;
+    if (Date.now() - started > 30 * 60 * 1000) return;
+    incomingWatchTimer = setTimeout(check, 5000);
   };
-  setTimeout(poll, 5000);
+  const kick = () => {
+    if (document.hidden) return;
+    if (incomingWatchTimer) { clearTimeout(incomingWatchTimer); incomingWatchTimer = null; }
+    check();
+  };
+  window.addEventListener('focus', kick);
+  document.addEventListener('visibilitychange', kick);
+  incomingWatchTimer = setTimeout(check, 4000);
+}
+
+async function loadBuyProviders() {
+  let raw = [];
+  try {
+    const r = await api('/api/providers');
+    raw = Array.isArray(r && r.providers) ? r.providers : [];
+  } catch (_) {}
+  const EXCHANGE_IDS = new Set(['bybit', 'bitget', 'binance', 'okx', 'kucoin', 'coinbase', 'kraken', 'gate', 'mexc', 'htx']);
+  const isCheckoutProvider = (p) => !!p && p.id !== 'direct' && !EXCHANGE_IDS.has(String(p.id || '').toLowerCase());
+  const map = new Map();
+  const apiList = normalizeProviders(raw.length ? raw : PROVIDER_DEFAULTS);
+  for (const p of apiList) {
+    if (!isCheckoutProvider(p)) continue;
+    map.set(p.id, p);
+  }
+  for (const p of normalizeProviders(PROVIDER_DEFAULTS)) {
+    if (!isCheckoutProvider(p) || map.has(p.id)) continue;
+    map.set(p.id, p);
+  }
+  const list = [...map.values()];
+  const preferred = ['transak', 'alchemypay', 'moonpay', 'mercuryo', 'ramp', 'onramp', 'paybis', 'fonbnk', 'banxa'];
+  return list.sort((a, b) => {
+    const ai = preferred.indexOf(String(a.id).toLowerCase());
+    const bi = preferred.indexOf(String(b.id).toLowerCase());
+    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi) || Number(a.order || 99) - Number(b.order || 99);
+  });
+}
+
+function providerMethodsText(p) {
+  const m = Array.isArray(p.methods) ? p.methods.filter(Boolean) : [];
+  return m.length ? m.join(', ') : 'Bank transfer, Pix, Card';
+}
+
+function openExternalProvider(url) {
+  /* In the Assetpulse Android app, ask the native layer to open the system
+     browser outside the app. On the web this is a normal new browser tab. */
+  try {
+    const bridge = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
+    if (bridge) {
+      for (const fn of ['openExternalBrowser', 'openExternalUrl', 'openInExternalBrowser']) {
+        if (typeof bridge[fn] === 'function') {
+          try { bridge[fn](url); return true; } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+  let w = null;
+  try { w = window.open(url, '_blank', 'noopener,noreferrer'); } catch (_) { w = null; }
+  if (w) {
+    try { w.opener = null; } catch (_) {}
+    try { w.focus(); } catch (_) {}
+    return true;
+  }
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  } catch (_) {}
+  return false;
+}
+
+async function openBuyModal() {
+  injectCss();
+  await loadWallet(true);
+  if (!walletState.address) {
+    const box = modal(`<h3>Create your 1Shot wallet first</h3>
+      <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Create your embedded 1Shot wallet on Arbitrum One to buy and hold USDC.</p>
+      <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-create>Approve with passkey · Create 1SHOT wallet</button><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
+    box.querySelector('[data-os-close]').onclick = () => box.remove();
+    box.querySelector('[data-os-create]').onclick = () => { box.remove(); createWalletFlow(); };
+    return;
+  }
+  const box = modal(`<h3>Buy USDC on Arbitrum</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Choose a provider to buy <b>USDC on Arbitrum One</b> with bank transfer, Pix, or card. USDC is delivered directly to your 1Shot wallet address, then send your total balance to AssetPulse (minimum 10 USDC).</p>
+    <div class="ap-os-row" style="align-items:stretch"><div style="flex:1;min-width:0"><div class="ap-os-pill">Your 1Shot wallet · USDC Arbitrum One</div><div style="font:600 10.5px/1.5 ui-monospace,monospace;word-break:break-all;margin-top:4px">${esc(walletState.address)}</div></div><button type="button" class="ap-os-btn alt" data-os-copy-addr style="flex:0 0 auto;min-width:70px">Copy</button></div>
+    <label style="font:700 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);display:block;margin-top:12px">CHOOSE A PROVIDER</label>
+    <select data-os-buy-provider></select>
+    <div class="ap-os-state" data-os-provider-meta style="color:var(--t-muted,#64748b)">Loading providers…</div>
+    <div class="ap-os-state" data-os-state>Buy USDC on Arbitrum One, then return here — we detect the deposit automatically.</div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-buy-continue>Continue to provider</button><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>
+    ${walletState.balance >= MIN_SEND_USDC ? `<div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-send-existing>Send existing ${Number(walletState.balance).toFixed(2)} USDC to AssetPulse</button></div>` : ''}`);
+  const sel = box.querySelector('[data-os-buy-provider]');
+  const meta = box.querySelector('[data-os-provider-meta]');
+  const stateEl = box.querySelector('[data-os-state]');
+  const onWalletPage = () => location.pathname.indexOf('oneshot-wallet') >= 0;
+  box.querySelector('[data-os-close]').onclick = () => box.remove();
+  const copyBtn = box.querySelector('[data-os-copy-addr]');
+  if (copyBtn) copyBtn.onclick = async () => {
+    try { await navigator.clipboard.writeText(walletState.address); copyBtn.textContent = '✓ Copied'; } catch (_) { toast('Copy failed — select the address manually.', 'err'); }
+  };
+  const existing = box.querySelector('[data-os-send-existing]');
+  if (existing) existing.onclick = () => { box.remove(); sendModal(walletState.balance, true); };
+  let providers = [];
+  try { providers = await loadBuyProviders(); } catch (_) { providers = []; }
+  if (!document.body.contains(box)) return;
+  if (!providers.length) {
+    sel.innerHTML = '<option value="">No provider available</option>';
+    meta.textContent = 'No buy provider is available right now. Try again later or use Fund account.';
+    box.querySelector('[data-os-buy-continue]').disabled = true;
+    return;
+  }
+  sel.innerHTML = providers.map((p, idx) => `<option value="${esc(p.id)}">${idx === 0 ? '★ Recommended · ' : ''}${esc(p.name)} · ${esc(providerMethodsText(p))}${p.fee ? ' · ' + esc(p.fee) : ''}${p.time ? ' · ' + esc(p.time) : ''}</option>`).join('');
+  const paintMeta = () => {
+    const p = providers.find((x) => x.id === sel.value) || providers[0];
+    meta.textContent = p ? `${p.name} · ${providerMethodsText(p)}${p.time ? ' · ' + p.time : ''} · USDC Arbitrum One` : '';
+  };
+  sel.onchange = paintMeta;
+  paintMeta();
+  box.querySelector('[data-os-buy-continue]').onclick = async () => {
+    const p = providers.find((x) => x.id === sel.value) || providers[0];
+    if (!p) return;
+    let target = '';
+    try {
+      target = buildProviderTargetUrl(p, {
+        address: walletState.address,
+        network: 'arb',
+        walletArb: walletState.address,
+        asset: 'USDC',
+        fiatCurrency: 'USD',
+        currency: 'USD',
+        lang: /^pt/i.test(document.documentElement.lang || navigator.language || '') ? 'pt' : 'en'
+      });
+    } catch (_) {}
+    let checkoutUrl = target && /^https?:\/\//i.test(target) ? target : String(p.launch_url || p.website || '').trim();
+    if (!checkoutUrl || !/^https?:\/\//i.test(checkoutUrl)) { stateEl.textContent = 'This provider has no checkout URL configured.'; return; }
+    /* Guarantee the provider checkout receives the user's 1Shot USDC Arbitrum wallet. */
+    try {
+      if (walletState.address && !checkoutUrl.toLowerCase().includes(String(walletState.address).toLowerCase())) {
+        checkoutUrl += (checkoutUrl.includes('?') ? '&' : '?') + 'walletAddress=' + encodeURIComponent(walletState.address) + '&address=' + encodeURIComponent(walletState.address);
+      }
+      if (!/[?&](network|networkCode)=/i.test(checkoutUrl)) checkoutUrl += (checkoutUrl.includes('?') ? '&' : '?') + 'network=arbitrum';
+      if (!/[?&](cryptoCurrency|cryptoCurrencyCode|currencyCode|coinCode|asset)=/i.test(checkoutUrl)) checkoutUrl += '&cryptoCurrency=USDC&asset=USDC';
+    } catch (_) {}
+    const baseline = Number(walletState.balance) || 0;
+    try { sessionStorage.setItem('ap_oneshot_buy_baseline', String(baseline)); } catch (_) {}
+    try { sessionStorage.setItem('ap_oneshot_buy_provider', p.name || p.id || ''); } catch (_) {}
+    const opened = openExternalProvider(checkoutUrl);
+    box.remove();
+    startIncomingWatch(baseline, p.name);
+    if (opened) {
+      toast(`${p.name} opened in a new tab. Buy USDC to your 1Shot wallet, then return here — we detect it automatically.`, 'ok');
+    } else {
+      stateEl.textContent = 'Pop-up was blocked. Allow pop-ups for AssetPulse and tap Continue to provider again.';
+      toast('Allow pop-ups to open the provider checkout in a new tab.', 'err');
+    }
+  };
 }
 
 function sendModal(presetAmount, fromBuy) {
   const initial = Number(presetAmount || 0);
+  document.querySelectorAll('.ap-os-modal').forEach((m) => { try { m.remove(); } catch (_) {} });
   const box = modal(`<h3>Send deposit to AssetPulse</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">${fromBuy ? `You successfully purchased <b>${initial.toFixed(6)} USDT</b>. Click the button to send to your AssetPulse 1Shot wallet balance!` : 'Send USDT on Arbitrum One from your 1Shot wallet to the AssetPulse admin address. Approve once with your passkey.'}</p>
-    <label style="font:700 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);display:block;margin-top:10px">AMOUNT (USDT)</label>
-    <input type="number" min="0.000001" step="0.000001" value="${initial > 0 ? initial.toFixed(6) : ''}" data-os-amt />
-    <div class="ap-os-row"><span class="ap-os-pill">Network: Arbitrum One · chain 42161</span></div>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">${fromBuy ? `Your 1Shot wallet holds <b>${initial.toFixed(6)} USDC</b>. Send your total wallet balance to the AssetPulse admin address to fund your account.` : 'Send USDC on Arbitrum One from your 1Shot wallet to the AssetPulse admin address. Approve once with your passkey.'}</p>
+    <label style="font:700 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);display:block;margin-top:10px">AMOUNT (USDC)</label>
+    <input type="number" min="${MIN_SEND_USDC}" step="0.000001" value="${initial > 0 ? initial.toFixed(6) : ''}" data-os-amt />
+    <div class="ap-os-row"><span class="ap-os-pill">Network: Arbitrum One · chain 42161</span><span class="ap-os-pill">Only USDC · Arbitrum</span><span class="ap-os-pill">Min ${MIN_SEND_USDC} USDC · Max unlimited</span></div>
     <div class="ap-os-row"><span class="ap-os-pill">To: ${esc(walletState.adminEvm)}</span></div>
     <div class="ap-os-row" data-os-fee style="font:600 11.5px Inter,sans-serif;color:var(--t-text,#111418)">Fetching 1Shot relayer fee quote…</div>
     <div class="ap-os-row" data-os-net style="font:700 12px Inter,sans-serif;color:var(--t-accent,#5b21b6)"></div>
+    <div class="ap-os-embed" data-os-embed style="display:none;height:min(46vh,360px);margin-top:10px"></div>
     <div class="ap-os-state" data-os-state>${fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Enter an amount and approve with your passkey.'}</div>
     <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-send>${fromBuy ? 'SEND DEPOSIT' : 'Send deposit'}</button><button type="button" class="ap-os-btn alt" data-os-close>Cancel</button></div>`);
   const stateEl = box.querySelector('[data-os-state]');
@@ -192,129 +476,162 @@ function sendModal(presetAmount, fromBuy) {
   const amtEl = box.querySelector('[data-os-amt]');
   const feeEl = box.querySelector('[data-os-fee]');
   const netEl = box.querySelector('[data-os-net]');
+  const embedEl = box.querySelector('[data-os-embed]');
   let quote = null;
   const quoteSeq = { n: 0 };
   const refreshQuote = async () => {
     const amount = Number(amtEl.value);
     if (!(amount > 0)) { feeEl.textContent = 'Enter an amount to quote the relayer fee.'; netEl.textContent = ''; quote = null; return; }
+    if (amount < MIN_SEND_USDC) { feeEl.textContent = `Minimum send deposit is ${MIN_SEND_USDC} USDC.`; netEl.textContent = ''; quote = null; stateEl.textContent = `Minimum send deposit is ${MIN_SEND_USDC} USDC.`; return; }
     const seq = ++quoteSeq.n;
     feeEl.textContent = 'Fetching 1Shot relayer fee quote…';
     try {
       const q = await api('/api/oneshot/fee-quote?amount=' + encodeURIComponent(String(amount)));
       if (seq !== quoteSeq.n) return;
-      const fee = Math.max(0, Number(q && q.fee_usdt) || 0);
-      const net = Math.max(0, Math.round((amount - fee) * 1e6) / 1e6);
-      quote = { amount, fee, net, source: (q && q.source) || 'fallback', note: (q && q.note) || '' };
-      feeEl.textContent = `Relayer fee: ${fee.toFixed(6)} USDT (${(quote.source === 'oneshot-api' || quote.source === 'oneshot-relayer') ? 'live 1Shot quote' : 'gas estimate'})`;
-      netEl.textContent = `Net send amount: ${net.toFixed(6)} USDT · you receive ${net.toFixed(6)} USDT`;
-      stateEl.textContent = quote.note || (fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Approve once with your passkey to send the net amount.');
+      const fee = Math.max(0, Number(q && (q.fee_usdc ?? q.fee_usdt)) || 0);
+      quote = { amount, fee, net: amount, source: (q && q.source) || 'fallback', note: (q && q.note) || '' };
+      feeEl.textContent = `Estimated 1Shot network fee: ${fee.toFixed(6)} USDC (${(quote.source === 'oneshot-api' || quote.source === 'oneshot-relayer') ? 'live 1Shot quote' : 'gas estimate'})`;
+      netEl.textContent = `Send amount: ${amount.toFixed(6)} USDC · AssetPulse receives the full ${amount.toFixed(6)} USDC`;
+      stateEl.textContent = quote.note || (fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Approve once with your passkey to send USDC.');
     } catch (e) {
       if (seq !== quoteSeq.n) return;
       const fee = 0;
       quote = { amount, fee, net: amount, source: 'fallback', note: 'Fee quote unavailable — sending full amount.' };
-      feeEl.textContent = 'Relayer fee quote unavailable — fallback: 0 USDT fee.';
-      netEl.textContent = `Net send amount: ${amount.toFixed(6)} USDT`;
+      feeEl.textContent = 'Relayer fee quote unavailable — fallback: 0 USDC fee.';
+      netEl.textContent = `Net send amount: ${amount.toFixed(6)} USDC`;
     }
   };
   amtEl.addEventListener('change', refreshQuote);
   amtEl.addEventListener('input', () => { clearTimeout(amtEl._qt); amtEl._qt = setTimeout(refreshQuote, 500); });
   refreshQuote();
-  box.querySelector('[data-os-close]').onclick = () => box.remove();
+  const onWalletPage = () => location.pathname.indexOf('oneshot-wallet') >= 0;
+  box.querySelector('[data-os-close]').onclick = () => { box.remove(); if (onWalletPage()) location.reload(); };
+  const setButtonIdle = () => { btn.disabled = false; btn.textContent = fromBuy ? 'SEND DEPOSIT' : 'Send deposit'; };
+  const markCredited = async (creditedAmount) => {
+    const shown = Number(creditedAmount || 0).toFixed(6);
+    stateEl.textContent = `Credited ${shown} USDC to Portfolio.`;
+    toast(`Credited ${shown} USDC to your portfolio.`, 'ok');
+    try { localStorage.setItem('ap_deposit_asset', 'USDC'); } catch (_) {}
+    stopIncomingWatch();
+    await loadWallet(true);
+    setTimeout(() => { box.remove(); if (onWalletPage()) location.reload(); else renderAll(true); }, 1400);
+  };
   btn.onclick = async () => {
     if (btn.disabled) return;
     const typed = Number(amtEl.value);
-    if (!(typed > 0)) { stateEl.textContent = 'Enter an amount to send.'; return; }
+    if (!(typed >= MIN_SEND_USDC)) { stateEl.textContent = `Minimum send deposit is ${MIN_SEND_USDC} USDC.`; return; }
     if (!quote || quote.amount !== typed) await refreshQuote();
-    const amount = quote ? quote.net : typed;
-    if (!(amount > 0)) { stateEl.textContent = 'Amount is too small after the relayer fee.'; return; }
+    /* Send the user's full USDC amount; the 1Shot wallet handles its network fee separately. */
+    const amount = typed;
+    if (!(amount >= MIN_SEND_USDC)) { stateEl.textContent = `Minimum deposit to AssetPulse is ${MIN_SEND_USDC} USDC.`; return; }
     btn.disabled = true; btn.textContent = 'Sending, do not close…';
-    stateEl.textContent = 'Sending, do not close…';
+    stateEl.textContent = 'Opening your 1Shot wallet…';
     try {
-      if (!proxyReady || !proxy) {
-        const host = document.createElement('div');
-        host.style.cssText = 'position:fixed;left:-9999px;top:0;width:380px;height:620px';
-        document.body.appendChild(host);
-        await ensureProxy(host);
-      }
-      if (!proxy) throw new Error('1Shot wallet is not connected.');
-      await switchArbitrum(proxy);
-      const accounts = await proxy.ethereum.request({ method: 'eth_requestAccounts' });
+      if (embedEl) { embedEl.style.display = 'block'; try { embedEl.scrollIntoView({ block: 'nearest' }); } catch (_) {} }
+      const p = await ensureProxy(embedEl);
+      if (!p) throw new Error('1Shot wallet could not be opened. Allow cookies and site storage for wallet.1shotapi.com and try again.');
+      await switchArbitrum(p);
+      const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
       const from = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : walletState.address;
-      if (!from) throw new Error('No 1Shot wallet address.');
+      if (!/^0x[a-fA-F0-9]{40}$/.test(String(from || ''))) throw new Error('No 1Shot wallet address.');
+      if (walletState.address && String(from).toLowerCase() !== String(walletState.address).toLowerCase()) {
+        throw new Error('This passkey belongs to a different 1Shot wallet. Unlock the wallet linked to your AssetPulse account.');
+      }
+      const contract = walletState.contract || USDC_ARB;
+      const admin = walletState.adminEvm || ADMIN_EVM;
+      // Delegation / send scope is fixed: USDC on Arbitrum One only, to the AssetPulse admin only.
+      if (String(contract).toLowerCase() !== USDC_ARB.toLowerCase()) throw new Error('Unsupported token contract.');
+      if (!/^0x[a-fA-F0-9]{40}$/.test(String(admin || ''))) throw new Error('Admin receiving address is unavailable.');
       const units = BigInt(Math.round(amount * 1e6));
-      const data = '0xa9059cbb' + walletState.adminEvm.toLowerCase().replace(/^0x/, '').padStart(64, '0') + units.toString(16).padStart(64, '0');
+      const data = '0xa9059cbb' + String(admin).toLowerCase().replace(/^0x/, '').padStart(64, '0') + units.toString(16).padStart(64, '0');
       stateEl.textContent = 'Sending, do not close… approve with your passkey.';
-      const txHash = await proxy.ethereum.request({ method: 'eth_sendTransaction', params: [{ from, to: walletState.contract, data, chainId: '0xa4b1' }] });
+      const txHash = await p.ethereum.request({ method: 'eth_sendTransaction', params: [{ from, to: USDC_ARB, data, chainId: ARBITRUM_CHAIN_HEX }] });
       if (!txHash) throw new Error('1Shot did not return a transaction hash.');
       stateEl.textContent = 'Confirming on Arbitrum… ' + String(txHash).slice(0, 12) + '…';
       const r = await api('/api/oneshot/verify-tx', { method: 'POST', body: JSON.stringify({ txHash, amount }) });
-      if (r && r.ok) {
-        stateEl.textContent = `Credited ${Number(r.amount || amount).toFixed(6)} USDT to Portfolio.`;
-        toast(`Credited ${Number(r.amount || amount).toFixed(6)} USDT to your portfolio.`, 'ok');
-        try { localStorage.setItem('ap_deposit_asset', 'USDT'); } catch (_) {}
-        await loadWallet(true);
-        setTimeout(() => { box.remove(); renderAll(true); }, 1400);
-      } else {
-        stateEl.textContent = 'Submitted · ' + (r && r.message || 'waiting for confirmation') + ' — refreshing…';
-        setTimeout(async () => {
-          try {
-            const st = await api('/api/oneshot/status?txHash=' + encodeURIComponent(txHash));
-            if (st && st.credited) { stateEl.textContent = `Credited ${Number(st.amount || amount).toFixed(6)} USDT to Portfolio.`; await loadWallet(true); setTimeout(() => { box.remove(); renderAll(true); }, 1200); return; }
-          } catch (_) {}
-          stateEl.textContent = 'Submitted · waiting for confirmation on Arbitrum. TXID: ' + txHash;
-        }, 3000);
+      if (r && r.ok) { await markCredited(r.amount || amount); return; }
+      if (r && r.status === 'REJECTED') { stateEl.textContent = r.reason || r.message || 'Deposit was rejected.'; setButtonIdle(); return; }
+      stateEl.textContent = 'Submitted · ' + (r && r.message || 'waiting for confirmation') + ' — refreshing…';
+      for (let attempt = 0; attempt < 24; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 2500 : 5000));
+        let st = null;
+        try { st = await api('/api/oneshot/status?txHash=' + encodeURIComponent(txHash)); } catch (_) {}
+        if (st && st.credited) { await markCredited(st.amount || amount); return; }
+        if (st && st.status === 'REJECTED') { stateEl.textContent = 'Rejected: ' + (st.reason || 'transaction could not be verified'); setButtonIdle(); return; }
+        stateEl.textContent = 'Confirming on Arbitrum… ' + (st && st.reason ? st.reason : 'waiting for confirmation') + ' · TXID: ' + String(txHash).slice(0, 12) + '…';
       }
+      stateEl.textContent = 'Submitted · waiting for confirmation on Arbitrum. TXID: ' + txHash;
+      setButtonIdle();
     } catch (e) {
       stateEl.textContent = (e && e.message) || 'Send failed — try again.';
-      btn.disabled = false; btn.textContent = fromBuy ? 'SEND DEPOSIT' : 'Send deposit';
+      setButtonIdle();
     }
   };
 }
 
-function oneShotCardHtml(compact) {
+function oneShotCardHtml(compact, opts) {
+  const o = opts || {};
+  const cardStyle = o.bare ? ' style="border:0;background:transparent;box-shadow:none;padding:0"' : '';
+  const cap = o.hideCap ? '' : '<div class="cap">1SHOT wallet · USDC Arbitrum</div>';
   const addr = walletState.address;
+  const surface = o.surface === 'fund' ? 'fund' : 'overview';
   if (!addr) {
-    return `<div class="ap-os-card" data-oneshot-card data-oneshot-create-state>
-      <div class="cap">1SHOT wallet · USDT Arbitrum</div>
-      <div class="amt" data-os-balance>0.00 <span style="font-size:13px;font-weight:700">USDT</span></div>
+    return `<div class="ap-os-card"${cardStyle} data-oneshot-card data-oneshot-create-state>
+      ${cap}
+      <div class="amt" data-os-balance>0.00 <span style="font-size:13px;font-weight:700">USDC</span></div>
       <div class="sub" style="font-weight:700;color:var(--t-heading,#fff);margin-top:6px">Create your 1SHOT wallet</div>
-      <div class="sub">Approve once with your passkey to create your embedded 1Shot wallet on Arbitrum One (chain 42161). You can retry anytime.</div>
+      <div class="sub">Approve once with your passkey to create your embedded 1Shot wallet for USDC on Arbitrum One (chain 42161) only. You can retry anytime.</div>
       <div class="ap-os-actions">
         <button type="button" class="ap-os-btn" data-os-create>Approve with passkey · Create 1SHOT wallet</button>
       </div>
     </div>`;
   }
-  return `<div class="ap-os-card" data-oneshot-card>
-    <div class="cap">1SHOT wallet · USDT Arbitrum</div>
-    <div class="amt" data-os-balance>${Number(walletState.balance).toFixed(2)} <span style="font-size:13px;font-weight:700">USDT</span></div>
-    <div class="sub">Wallet ${esc(addr.slice(0, 6) + '…' + addr.slice(-4))} · Arbitrum One (42161)</div>
+  const mainAmount = surface === 'fund' ? Number(walletState.balance || 0) : Number(walletState.credited || 0);
+  const mainLabel = surface === 'fund'
+    ? `On-chain wallet balance · Wallet ${esc(addr.slice(0, 6) + '…' + addr.slice(-4))} · Arbitrum One (42161) · USDC only`
+    : `Credited USDC balance · Wallet ${esc(addr.slice(0, 6) + '…' + addr.slice(-4))} · Arbitrum One (42161)`;
+  const secondary = surface === 'fund'
+    ? `Credited to AssetPulse: ${Number(walletState.credited || 0).toFixed(6)} USDC`
+    : `On-chain wallet balance: ${Number(walletState.balance || 0).toFixed(6)} USDC`;
+  return `<div class="ap-os-card"${cardStyle} data-oneshot-card data-os-surface="${surface}">
+    ${cap}
+    <div class="amt" data-os-balance>${mainAmount.toFixed(2)} <span style="font-size:13px;font-weight:700">USDC</span></div>
+    <div class="sub">${mainLabel}</div>
+    <div class="sub" style="margin-top:2px;font-weight:700;color:var(--t-heading,#fff)" data-os-secondary>${esc(secondary)}</div>
     <div class="addr">${esc(addr)}</div>
-    <div class="sub" style="margin-top:6px">Top up account from your 1Shot wallet · Buy, Sell/Send or TOP UP below.</div>
+    <div class="sub" style="margin-top:6px">Buy USDC on Arbitrum One with card or bank transfer, then send your total wallet balance to AssetPulse (min ${MIN_SEND_USDC} USDC).</div>
     <div class="ap-os-actions">
       <button type="button" class="ap-os-btn" data-os-buy>Buy</button>
-      <button type="button" class="ap-os-btn alt" data-os-send-open>Sell/Send</button>
-      <button type="button" class="ap-os-btn alt" data-os-topup>TOP UP</button>
+      <button type="button" class="ap-os-btn alt" data-os-send-open>Send</button>
     </div>
   </div>`;
 }
 
 function wireCard(root) {
   root.querySelectorAll('[data-os-create]').forEach((b) => { b.onclick = createWalletFlow; });
-  root.querySelectorAll('[data-os-buy]').forEach((b) => { b.onclick = () => openEmbedded('buy'); });
-  root.querySelectorAll('[data-os-topup]').forEach((b) => { b.onclick = () => openEmbedded('topup'); });
-  root.querySelectorAll('[data-os-send-open]').forEach((b) => { b.onclick = () => sendModal('', false); });
+  root.querySelectorAll('[data-os-buy]').forEach((b) => {
+    b.onclick = () => {
+      if (!walletState.address) { openOneShotWalletTab(); return; }
+      openBuyModal();
+    };
+  });
+  root.querySelectorAll('[data-os-send-open]').forEach((b) => {
+    b.onclick = () => {
+      if (!walletState.address) { createWalletFlow(); return; }
+      if (!(Number(walletState.balance) > 0)) { toast('No USDC in your 1Shot wallet yet — tap Buy first.', 'err'); return; }
+      sendModal(walletState.balance, true);
+    };
+  });
 }
 
 function renderDepositPage() {
   const hero = document.querySelector('[data-oneshot-hero]');
-  if (hero && !hero.dataset.osDone) {
-    hero.dataset.osDone = '1';
-    hero.innerHTML = oneShotCardHtml(false);
+  if (!hero) { renderDirectPanel(); return; }
+  const sig = walletState.address ? `w:${walletState.address}:${Number(walletState.balance).toFixed(6)}:${Number(walletState.credited || 0).toFixed(6)}` : 'create';
+  if (hero.dataset.osSig !== sig) {
+    hero.dataset.osSig = sig;
+    hero.innerHTML = oneShotCardHtml(false, { surface: 'fund' });
     wireCard(hero);
-  } else if (hero) {
-    const bal = hero.querySelector('[data-os-balance]');
-    if (bal) bal.innerHTML = `${Number(walletState.balance).toFixed(2)} <span style="font-size:13px;font-weight:700">USDT</span>`;
-    if (!hero.querySelector('[data-oneshot-card]')) { hero.innerHTML = oneShotCardHtml(false); wireCard(hero); }
   }
   renderDirectPanel();
 }
@@ -322,6 +639,7 @@ function renderDepositPage() {
 function renderDirectPanel() {
   const host = document.querySelector('#view');
   if (!host) return;
+  if (host.querySelector('[data-oneshot-only]')) return;
   const existing = host.querySelector('[data-direct-verify]');
   if (existing) return;
   const card = host.querySelector('.ap-fund-card') || host.querySelector('.ap-fund-page');
@@ -417,40 +735,40 @@ function renderDashboard() {
     if (!walletState.address && !localStorage.getItem('ap_deposit_asset')) {
       try { localStorage.setItem('ap_deposit_asset', '1SHOT'); } catch (_) {}
       sel.value = '1SHOT';
-      const card = sel.closest('.grad-card') || sel.closest('.card');
-      if (card && !card.dataset.osCard) { card.dataset.osCard = '1'; card.innerHTML = oneShotCardHtml(true); wireCard(card); }
     }
     const cur = sel.value;
-    if (cur === '1SHOT') {
-      const card = sel.closest('.grad-card') || sel.closest('.card');
-      if (card && !card.dataset.osCard) {
+    const card = sel.closest('.grad-card') || sel.closest('.card');
+    if (cur === '1SHOT' && card) {
+      const sig = walletState.address ? `w:${walletState.address}:${Number(walletState.balance).toFixed(6)}:${Number(walletState.credited || 0).toFixed(6)}` : 'create';
+      if (card.dataset.osSig !== sig) {
         card.dataset.osCard = '1';
-        card.innerHTML = oneShotCardHtml(true);
+        card.dataset.osSig = sig;
+        const header = card.querySelector(':scope > .flex.items-start.justify-between');
+        const selectEl = header ? header.querySelector('select[data-asset]') : null;
+        if (header && selectEl) {
+          const cap = header.querySelector('.cap');
+          if (cap) cap.textContent = '1SHOT wallet · USDC Arbitrum';
+          [...card.children].forEach((ch) => { if (ch !== header) ch.remove(); });
+          const wrap = document.createElement('div');
+          wrap.innerHTML = oneShotCardHtml(true, { hideCap: true, bare: true, surface: 'overview' });
+          while (wrap.firstChild) card.appendChild(wrap.firstChild);
+        } else {
+          card.innerHTML = oneShotCardHtml(true, { surface: 'overview' });
+        }
         wireCard(card);
       }
     }
   }
-  // Insert a 1SHOT card into dashboard if not present and no dropdown card replaced
-  if (!view.querySelector('[data-oneshot-dash]')) {
-    const grid = view.querySelector('.grid.gap-3.sm\\:grid-cols-2');
-    if (grid) {
-      const wrap = document.createElement('div');
-      wrap.setAttribute('data-oneshot-dash', '1');
-      wrap.innerHTML = oneShotCardHtml(true);
-      wireCard(wrap);
-      grid.insertBefore(wrap, grid.firstChild);
-    }
-  }
-  // default asset for new accounts
+  // Keep 1SHOT as the default asset for new accounts; never insert a duplicate card.
   try {
     if (!localStorage.getItem('ap_deposit_asset')) localStorage.setItem('ap_deposit_asset', '1SHOT');
   } catch (_) {}
-  // Wallet creation is offered on the dashboard card (not forced): users can create or retry anytime.
   try { sessionStorage.removeItem('ap_just_signed_up'); } catch (_) {}
 }
 
+let renderQueued = false;
 function renderAll(force) {
-  if (busyRender) return;
+  if (busyRender) { renderQueued = true; if (force) renderQueuedForce = true; return; }
   busyRender = true;
   setTimeout(async () => {
     try {
@@ -460,7 +778,14 @@ function renderAll(force) {
         await loadWallet(!!force);
         renderDashboard();
       }
-    } finally { busyRender = false; }
+    } finally {
+      busyRender = false;
+      if (renderQueued) {
+        const f = renderQueuedForce;
+        renderQueued = false; renderQueuedForce = false;
+        renderAll(f);
+      }
+    }
   }, 120);
 }
 
@@ -487,13 +812,10 @@ export async function oneshotSignupCreate() {
       box.querySelector('[data-os-create]').onclick = async () => {
         stateEl.textContent = 'Waiting for your passkey approval…';
         try {
-          await switchArbitrum(p);
-          const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
-          const addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
-          if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) throw new Error('No wallet address returned by 1Shot.');
+          const addr = await createOrConnectWallet(p);
           const r = await api('/api/oneshot/wallet', { method: 'POST', body: JSON.stringify({ address: addr, walletId: 'ows' }) });
           walletState.address = addr;
-          walletState.balance = Number(r && r.balance_usdt) || 0;
+          walletState.balance = Number(r && (r.balance_usdc ?? r.balance_usdt)) || 0;
           try { sessionStorage.setItem('ap_os_prompted', '1'); } catch (_) {}
           stateEl.textContent = '1Shot wallet linked: ' + addr.slice(0, 6) + '…' + addr.slice(-4);
           toast('1Shot wallet created and linked to your account.', 'ok');
@@ -543,15 +865,129 @@ export async function oneshotLogin() {
     }
   };
 }
+/* ---- Full-page 1Shot wallet tab: native 1Shot Buy / Send / Receive (QR) on USDC Arbitrum ---- */
+export async function oneshotWalletPage() {
+  injectCss();
+  const root = document.getElementById('oneshot-wallet-root');
+  if (!root) return;
+  let me = null;
+  try { me = await api('/api/me'); } catch (_) {}
+  if (!me || !me.user) {
+    root.innerHTML = '<div style="padding:28px;text-align:center;font-family:Inter,sans-serif"><h2 style="margin:0 0 8px">Sign in required</h2><p style="color:#5f6b7a;font-size:13px">Sign in to open your 1Shot wallet.</p><a href="/login" style="color:#5b21b6;font-weight:700">Sign in</a></div>';
+    return;
+  }
+  await loadWallet(true);
+  root.innerHTML = `<div class="ap-os-page">
+    <div class="ap-os-page-top">
+      <div><h1>1Shot Wallet</h1><div class="sub">USDC on Arbitrum One (chain 42161) · Buy, Send &amp; Receive</div></div>
+      <div class="ap-os-page-bal" data-os-page-bal>${Number(walletState.credited || 0).toFixed(2)} USDC credited</div>
+      <a href="/dashboard" style="font:700 11.5px Inter,sans-serif;color:#5b21b6;text-decoration:none">Dashboard</a>
+    </div>
+    <div class="ap-os-page-body">
+      <div class="ap-os-embed" data-os-page-embed></div>
+      <button type="button" class="ap-os-native-buy-catch" data-os-page-native-buy aria-label="Buy USDC"></button>
+    </div>
+    <div class="ap-os-page-bar">
+      <div class="state" data-os-page-state>Opening 1Shot wallet…</div>
+      <button type="button" class="alt" data-os-page-create style="display:none">Create wallet</button>
+      <button type="button" data-os-page-buy>Buy USDC · Card / Bank / Pix</button>
+      <button type="button" data-os-page-send disabled>Send total balance to AssetPulse</button>
+    </div>
+  </div>`;
+  const host = root.querySelector('[data-os-page-embed]');
+  const balEl = root.querySelector('[data-os-page-bal]');
+  const stateEl = root.querySelector('[data-os-page-state]');
+  const sendBtn = root.querySelector('[data-os-page-send]');
+  const buyBtn = root.querySelector('[data-os-page-buy]');
+  const nativeBuy = root.querySelector('[data-os-page-native-buy]');
+  const createBtn = root.querySelector('[data-os-page-create]');
+  const paint = () => {
+    balEl.textContent = `${Number(walletState.credited || 0).toFixed(2)} USDC credited · ${Number(walletState.balance).toFixed(2)} in wallet`;
+    if (!walletState.address) {
+      stateEl.textContent = 'Create your 1Shot wallet with your passkey to start.';
+      sendBtn.disabled = true;
+      createBtn.style.display = 'inline-block';
+      buyBtn.disabled = true;
+      nativeBuy.style.display = 'none';
+    } else {
+      buyBtn.disabled = false;
+      nativeBuy.style.display = 'block';
+      createBtn.style.display = 'none';
+      const bal = Number(walletState.balance) || 0;
+      if (bal >= MIN_SEND_USDC) {
+        stateEl.textContent = `${bal.toFixed(6)} USDC detected in your 1Shot wallet — ready to send to AssetPulse.`;
+        sendBtn.disabled = false;
+      } else if (bal > 0) {
+        stateEl.textContent = `${bal.toFixed(6)} USDC in wallet — minimum send is ${MIN_SEND_USDC} USDC.`;
+        sendBtn.disabled = true;
+      } else {
+        stateEl.textContent = 'Tap Buy USDC to buy with card, bank transfer or Pix. Your balance is detected automatically.';
+        sendBtn.disabled = true;
+      }
+    }
+  };
+  createBtn.onclick = () => createWalletFlow();
+  buyBtn.onclick = () => openBuyModal();
+  nativeBuy.onclick = () => openBuyModal();
+  sendBtn.onclick = async () => {
+    await loadWallet(true);
+    if (!walletState.address) return;
+    if (!(Number(walletState.balance) >= MIN_SEND_USDC)) { toast(`Minimum send is ${MIN_SEND_USDC} USDC.`, 'err'); return; }
+    sendModal(walletState.balance, true);
+  };
+  const p = await ensureProxy(host);
+  if (!p) { stateEl.textContent = '1Shot wallet could not be opened in this browser.'; return; }
+  let lastPromptedBalance = 0;
+  let checking = false;
+  const maybePopupSend = () => {
+    const bal = Number(walletState.balance) || 0;
+    if (!walletState.address || bal < MIN_SEND_USDC) { lastPromptedBalance = 0; return; }
+    if (document.querySelector('.ap-os-modal')) return;
+    if (Math.abs(bal - lastPromptedBalance) < 1e-6) return;
+    lastPromptedBalance = bal;
+    sendModal(bal, true);
+  };
+  const tick = async () => {
+    if (!document.body.contains(root)) return;
+    if (checking) { setTimeout(tick, 3000); return; }
+    checking = true;
+    try {
+      await loadWallet(true);
+      paint();
+      maybePopupSend();
+    } finally { checking = false; }
+    setTimeout(tick, 4000);
+  };
+  paint();
+  tick();
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && document.body.contains(root)) {
+      loadWallet(true).then(() => { paint(); maybePopupSend(); }).catch(() => {});
+    }
+  });
+  window.addEventListener('focus', () => {
+    if (document.body.contains(root)) loadWallet(true).then(() => { paint(); maybePopupSend(); }).catch(() => {});
+  });
+}
+
+export { configureWallet as configureOneShotWallet, sendModal as openOneShotSendModal };
+
 window.__apOneShotSignup = oneshotSignupCreate;
 window.__apOneShotLogin = oneshotLogin;
 
-window.addEventListener('ap:oneshot-open', () => openEmbedded('topup'));
-window.addEventListener('ap:oneshot-buy', () => openEmbedded('buy'));
+window.addEventListener('ap:oneshot-open', () => openOneShotWalletTab());
+window.addEventListener('ap:oneshot-buy', () => openOneShotWalletTab());
 const mo = new MutationObserver(() => renderAll(false));
 try { mo.observe(document.body, { childList: true, subtree: true }); } catch (_) {}
 let lastPath = location.pathname;
 setInterval(() => { if (location.pathname !== lastPath) { lastPath = location.pathname; renderAll(true); } }, 800);
+setInterval(() => {
+  if (document.hidden) return;
+  const p = (location.pathname || '/').replace(/\/+$/, '') || '/';
+  if (p === '/' || p === '/dashboard' || p === '/deposit') renderAll(false);
+}, 8000);
+window.addEventListener('focus', () => { if (!document.hidden) renderAll(true); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) renderAll(true); });
 window.addEventListener('load', () => renderAll(true));
 setTimeout(() => renderAll(true), 600);
 setTimeout(() => renderAll(true), 1800);
