@@ -1,7 +1,7 @@
 /* AssetPulse — 1Shot embedded wallet (OWS) + direct BTC/ETH verification UI.
    Loaded on account pages. Talks to /api/oneshot/* and /api/deposits/direct/*.
    Uses the bundled EVM-only @1shotapi/ows-provider (OWSProxyCore) iframe proxy. */
-import { api, toast, esc, fmtUSD } from './app.js?v=76';
+import { api, toast, esc, fmtUSD } from './app.js?v=77';
 import { OWSProxyCore, EWalletPresentationMode } from './ows-provider.js?v=1';
 
 const WALLET_URL = 'https://wallet.1shotapi.com/';
@@ -273,16 +273,26 @@ function sendModal(presetAmount, fromBuy) {
 
 function oneShotCardHtml(compact) {
   const addr = walletState.address;
+  if (!addr) {
+    return `<div class="ap-os-card" data-oneshot-card data-oneshot-create-state>
+      <div class="cap">1SHOT wallet · USDT Arbitrum</div>
+      <div class="amt" data-os-balance>0.00 <span style="font-size:13px;font-weight:700">USDT</span></div>
+      <div class="sub" style="font-weight:700;color:var(--t-heading,#fff);margin-top:6px">Create your 1SHOT wallet</div>
+      <div class="sub">Approve once with your passkey to create your embedded 1Shot wallet on Arbitrum One (chain 42161). You can retry anytime.</div>
+      <div class="ap-os-actions">
+        <button type="button" class="ap-os-btn" data-os-create>Approve with passkey · Create 1SHOT wallet</button>
+      </div>
+    </div>`;
+  }
   return `<div class="ap-os-card" data-oneshot-card>
     <div class="cap">1SHOT wallet · USDT Arbitrum</div>
     <div class="amt" data-os-balance>${Number(walletState.balance).toFixed(2)} <span style="font-size:13px;font-weight:700">USDT</span></div>
-    <div class="sub">${addr ? 'Wallet ' + esc(addr.slice(0, 6) + '…' + addr.slice(-4)) + ' · Arbitrum One (42161)' : 'No 1Shot wallet yet — create one with your passkey.'}</div>
-    ${addr ? `<div class="addr">${esc(addr)}</div>` : ''}
+    <div class="sub">Wallet ${esc(addr.slice(0, 6) + '…' + addr.slice(-4))} · Arbitrum One (42161)</div>
+    <div class="addr">${esc(addr)}</div>
     <div class="sub" style="margin-top:6px">Top up account from your 1Shot wallet · Buy, Sell/Send or TOP UP below.</div>
     <div class="ap-os-actions">
-      ${addr ? '' : '<button type="button" class="ap-os-btn" data-os-create>Create 1Shot wallet</button>'}
       <button type="button" class="ap-os-btn" data-os-buy>Buy</button>
-      <button type="button" class="ap-os-btn alt" data-os-send-open>${compact ? 'Sell/Send' : 'Sell/Send'}</button>
+      <button type="button" class="ap-os-btn alt" data-os-send-open>Sell/Send</button>
       <button type="button" class="ap-os-btn alt" data-os-topup>TOP UP</button>
     </div>
   </div>`;
@@ -404,6 +414,12 @@ function renderDashboard() {
       const opt = document.createElement('option'); opt.value = '1SHOT'; opt.textContent = '1SHOT';
       sel.insertBefore(opt, sel.firstChild);
     }
+    if (!walletState.address && !localStorage.getItem('ap_deposit_asset')) {
+      try { localStorage.setItem('ap_deposit_asset', '1SHOT'); } catch (_) {}
+      sel.value = '1SHOT';
+      const card = sel.closest('.grad-card') || sel.closest('.card');
+      if (card && !card.dataset.osCard) { card.dataset.osCard = '1'; card.innerHTML = oneShotCardHtml(true); wireCard(card); }
+    }
     const cur = sel.value;
     if (cur === '1SHOT') {
       const card = sel.closest('.grad-card') || sel.closest('.card');
@@ -429,15 +445,8 @@ function renderDashboard() {
   try {
     if (!localStorage.getItem('ap_deposit_asset')) localStorage.setItem('ap_deposit_asset', '1SHOT');
   } catch (_) {}
-  // On first dashboard visit without a wallet, ask the user to approve 1Shot wallet creation once.
-  if (!walletState.address) {
-    try {
-      if (!sessionStorage.getItem('ap_os_prompted')) {
-        sessionStorage.setItem('ap_os_prompted', '1');
-        setTimeout(() => { if (!walletState.address) createWalletFlow(); }, 900);
-      }
-    } catch (_) {}
-  }
+  // Wallet creation is offered on the dashboard card (not forced): users can create or retry anytime.
+  try { sessionStorage.removeItem('ap_just_signed_up'); } catch (_) {}
 }
 
 function renderAll(force) {

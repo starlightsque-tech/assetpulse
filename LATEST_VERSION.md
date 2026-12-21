@@ -631,3 +631,14 @@ Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source wit
 - 1Shot public relayer: JSON-RPC POST `https://relayer.1shotapi.com/relayers` (override `ONESHOT_RELAYER_URL`). Methods: `relayer_getCapabilities(["0xa4b1"])` and `relayer_getFeeData({chainId:"42161", token:"0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"})`. Returns `gasPrice` (wei), `rate` (USDT per ETH), `minFee` (USDT decimal floor), `expiry`, `context`, `feeCollector`, `targetAddress`. Fee = max(gasPrice * 65000 / 1e18 * rate, minFee).
 - `GET /api/oneshot/fee-quote?amount=X` now returns `source: "oneshot-relayer"` with `quote_context` etc.; falls back to legacy API candidates then live Arbitrum gas estimate.
 - ABI details from the ChatGPT link were not fetched/guessed; only the documented relayer fee API was used.
+
+
+---
+
+## 2026.12.21-0230 — 1Shot wallet creation moved to dashboard (post-signup)
+
+### Resume instructions for next agents
+- Live base: 2026.12.21-0130 (commit ea1bbd6). Deploy worker: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad node tools/deploy-worker.mjs`; Pages: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad bash tools/deploy-pages.sh`.
+- Signup no longer opens the 1Shot iframe or passkey: `assets/app.js` sets `sessionStorage.ap_just_signed_up` and redirects directly to the dashboard/verify page.
+- Dashboard (`assets/oneshot.js`): shows the 1SHOT balance card in a create-wallet state (`Create your 1SHOT wallet` + `Approve with passkey · Create 1SHOT wallet`) when no wallet exists; clicking opens the 1Shot iframe modal, switches to Arbitrum 42161, calls `eth_requestAccounts`, and saves via `POST /api/oneshot/wallet`. Retryable anytime (no auto-popup). New accounts default to the 1SHOT card.
+- Asset query bumps: `app.js?v=77`, `oneshot.js?v=4`, `account.js?v=177`.
