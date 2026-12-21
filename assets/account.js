@@ -2252,4 +2252,4 @@ Share it with the account holder, then ask them to change it.`),c("Password upda
       <button class="btn btn-ghost btn-sm" data-b-code="${s.id}">Get token code</button>
     </div></div>`).join(""),e.insertBefore(l,e.firstChild.nextSibling||null),l.querySelectorAll("[data-b-claim]").forEach(s=>s.onclick=async()=>{const a=prompt("Paste the claim code you received from support:");if(a)try{const o=await h("/api/bonus/claim",{method:"POST",body:JSON.stringify({taskId:+s.dataset.bClaim,code:a})});c(o.message),z.dashboard()}catch(o){c(o.message,"err")}}),l.querySelectorAll("[data-b-code]").forEach(s=>s.onclick=async()=>{try{const a=await h("/api/bonus/request-code",{method:"POST",body:JSON.stringify({taskId:+s.dataset.bCode})});c(a.message||"Our team is verifying your task.");try{window.APSupport&&window.APSupport.open&&window.APSupport.open()}catch{}}catch(a){c(a.message,"err")}})}if(typeof window<"u"){const e=z.dashboard;z.dashboard=async(...n)=>{const l=await e(...n);return Ft().catch(()=>{}),l}}
 
-try{import('./oneshot.js?v=14')}catch(e){}
+try{import('./oneshot.js?v=15')}catch(e){}

@@ -33589,11 +33589,24 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     const amt = Number(b && b.amount);
     if (amt > 0) payload.amount = String(Math.round(amt * 100) / 100);
     let relayerRes = null, relayerText = "";
+    /* Optional 1Shot API bearer token (IShot API key + secret). The public
+       relayer onramp endpoint is permissionless; send the token when present. */
+    let osToken = "";
+    try {
+      const cid = env && (env.ISHOT_API_KEY || env.ONESHOT_API_KEY || env.ONESHOT_CLIENT_ID);
+      const csec = env && (env.ISHOT_API_SECRET || env.ONESHOT_API_SECRET || env.ONESHOT_CLIENT_SECRET);
+      if (cid && csec) {
+        const tr = await fetch("https://api.1shotapi.com/v0/token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ grant_type: "client_credentials", client_id: cid, client_secret: csec }) });
+        if (tr.ok) { const tj = await tr.json().catch(() => null); osToken = String(tj && tj.access_token || ""); }
+      }
+    } catch (_) {}
     for (const endpoint of ["https://relayer.1shotapi.com/wallet/onramp", "https://relayer.1shotapi.dev/wallet/onramp"]) {
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 12000);
-        const r = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(payload), signal: ctrl.signal });
+        const headers = { "content-type": "application/json", accept: "application/json" };
+        if (osToken) headers.authorization = "Bearer " + osToken;
+        const r = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload), signal: ctrl.signal });
         clearTimeout(timer);
         relayerText = await r.text().catch(() => "");
         if (r.ok) { try { relayerRes = JSON.parse(relayerText); } catch (_) { relayerRes = null; } }

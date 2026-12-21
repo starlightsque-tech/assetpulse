@@ -383,45 +383,134 @@ function openExternalProvider(url, preOpenedWindow) {
   return false;
 }
 
-/* Open the 1Shot Circle onramp (USDC on Arbitrum One) in a browser tab.
-   The onramp session is minted by the 1Shot relayer for the user's wallet
-   address, so the checkout is prefilled and KYC + card/bank purchase happen
-   in Circle's top-level page (popups work even from an installed PWA). */
-async function openOneShotOnramp(amountHint) {
-  injectCss();
-  /* Open the tab while we still have the user's click gesture so mobile
-     browsers and installed PWAs do not block it after the session fetch. */
+/* Open the built-in 1Shot Circle onramp (USDC on Arbitrum One) from the
+   embedded wallet. Calls the official host RPC `onramp` on the unlocked
+   wallet; if the in-wallet popup is blocked (installed PWA / Android), falls
+   back to the server-minted Circle onramp page in the external browser. */
+async function openCircleOnrampTab(amountHint) {
   let preTab = null;
   if (!nativeExternalBridge()) {
     try { preTab = window.open('about:blank', '_blank'); } catch (_) { preTab = null; }
   }
-  await loadWallet(true);
-  if (!walletState.address) { try { if (preTab && !preTab.closed) preTab.close(); } catch (_) {} createWalletFlow(); return; }
-  const stateBox = modal(`<h3>Opening Circle onramp…</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Buy <b>USDC on Arbitrum One</b> with card or bank transfer. Circle will ask you to verify your identity (KYC) and deliver USDC straight to your 1Shot wallet.</p>
-    <div class="ap-os-row"><span class="ap-os-pill">Wallet: ${esc(walletState.address.slice(0, 6) + '…' + walletState.address.slice(-4))}</span><span class="ap-os-pill">USDC · Arbitrum One</span></div>
-    <div class="ap-os-state" data-os-onramp-state>Preparing your onramp session…</div>`);
-  const st = stateBox.querySelector('[data-os-onramp-state]');
   try {
     const r = await api('/api/oneshot/onramp', { method: 'POST', body: JSON.stringify(amountHint && Number(amountHint) > 0 ? { amount: Number(amountHint) } : {}) });
     const url = r && (r.url || r.widget_url || r.widgetUrl);
     if (!url || !/^https?:\/\//i.test(url)) throw new Error((r && r.error) || 'Could not start the onramp.');
     const opened = openExternalProvider(url, preTab);
     preTab = null;
-    try { stateBox.remove(); } catch (_) {}
     if (opened) {
-      toast('Circle onramp opened in a new tab — verify KYC and buy USDC on Arbitrum. Your wallet balance updates automatically.', 'ok');
+      toast('Circle onramp opened in your browser — verify KYC and buy USDC on Arbitrum. Your wallet balance updates automatically.', 'ok');
       startIncomingWatch(Number(walletState.balance) || 0, 'Circle onramp');
-    } else {
-      toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
+      return true;
     }
+    toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
+    return false;
   } catch (e) {
     try { if (preTab && !preTab.closed) preTab.close(); } catch (_) {}
-    preTab = null;
-    try { stateBox.remove(); } catch (_) {}
-    toast((e && e.message) || 'Onramp unavailable — choose a provider instead.', 'err');
-    openBuyModal();
+    throw e;
   }
+}
+
+async function openOneShotOnramp(amountHint) {
+  injectCss();
+  await loadWallet(true);
+  if (!walletState.address) { createWalletFlow(); return; }
+  const amountStr = amountHint && Number(amountHint) > 0 ? String(Math.round(Number(amountHint) * 100) / 100) : '';
+  const baseline = Number(walletState.balance) || 0;
+  /* On the full-screen 1Shot wallet page the wallet is already embedded and
+     usually unlocked — drive its onramp directly instead of opening a second one. */
+  if (location.pathname.indexOf('oneshot-wallet') >= 0 && proxy && proxyReady) {
+    try {
+      const accs = await proxy.ethereum.request({ method: 'eth_accounts' });
+      if (Array.isArray(accs) && accs[0]) {
+        const params = { chainId: 42161 };
+        if (amountStr) params.amount = amountStr;
+        try {
+          await proxy.rpc('onramp', params);
+          await loadWallet(true);
+          const now = Number(walletState.balance) || 0;
+          if (now > baseline + 1e-6) { toast(`Received ${now.toFixed(6)} USDC in your 1Shot wallet.`, 'ok'); sendModal(now, true); }
+          else startIncomingWatch(baseline, 'Circle onramp');
+        } catch (e) {
+          const msg = String((e && e.message) || '');
+          if (/popup|pwa|window|mountIframe|blocked/i.test(msg)) { await openCircleOnrampTab(amountStr); }
+          else if (!/reject|cancel/i.test(msg)) toast(msg || 'Could not open the onramp.', 'err');
+        }
+        return;
+      }
+    } catch (_) {}
+  }
+  const box = modal(`<h3>Buy USDC on Arbitrum</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Unlock your 1Shot wallet with your passkey to open Circle onramp — buy <b>USDC on Arbitrum One</b> with card or bank transfer and it is delivered straight to your 1Shot wallet.</p>
+    <div class="ap-os-row"><span class="ap-os-pill">Wallet: ${esc(walletState.address.slice(0, 6) + '…' + walletState.address.slice(-4))}</span><span class="ap-os-pill">USDC · Arbitrum One</span></div>
+    <div class="ap-os-embed" data-os-onramp-embed style="height:min(56vh,520px);margin-top:10px"></div>
+    <div class="ap-os-state" data-os-onramp-state>Opening your 1Shot wallet…</div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-onramp-rpc>Open onramp</button><button type="button" class="ap-os-btn alt" data-os-onramp-tab>Open Circle onramp in browser</button></div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
+  const st = box.querySelector('[data-os-onramp-state]');
+  const host = box.querySelector('[data-os-onramp-embed]');
+  const rpcBtn = box.querySelector('[data-os-onramp-rpc]');
+  const tabBtn = box.querySelector('[data-os-onramp-tab]');
+  box.querySelector('[data-os-close]').onclick = () => { stopOnrampPoll(); box.remove(); };
+  let stopped = false;
+  let onrampBusy = false;
+  let autoOpened = false;
+  let pollTimer = null;
+  const stopOnrampPoll = () => { stopped = true; if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; } };
+  box.addEventListener('remove', stopOnrampPoll);
+  tabBtn.onclick = async () => {
+    tabBtn.disabled = true; st.textContent = 'Opening Circle onramp in your browser…';
+    try { await openCircleOnrampTab(amountStr); stopOnrampPoll(); box.remove(); }
+    catch (e) { st.textContent = (e && e.message) || 'Onramp unavailable right now.'; tabBtn.disabled = false; }
+  };
+  const p = await ensureProxy(host);
+  if (!p) { st.textContent = '1Shot wallet could not be opened in this browser.'; rpcBtn.disabled = true; return; }
+  const runOnramp = async () => {
+    if (onrampBusy) return;
+    onrampBusy = true; rpcBtn.disabled = true;
+    st.textContent = 'Opening 1Shot onramp…';
+    try {
+      const params = { chainId: 42161 };
+      if (amountStr) params.amount = amountStr;
+      await p.rpc('onramp', params);
+      st.textContent = 'Onramp closed. Checking your USDC Arbitrum balance…';
+      await loadWallet(true);
+      const now = Number(walletState.balance) || 0;
+      if (now > baseline + 1e-6) {
+        toast(`Received ${now.toFixed(6)} USDC in your 1Shot wallet.`, 'ok');
+        stopOnrampPoll(); box.remove();
+        sendModal(now, true);
+      } else {
+        startIncomingWatch(baseline, 'Circle onramp');
+      }
+    } catch (e) {
+      const msg = String((e && e.message) || e || '');
+      if (/locked|unlock/i.test(msg)) {
+        st.textContent = 'Unlock your 1Shot wallet with your passkey above, then tap Open onramp.';
+      } else if (/popup|pwa|window|mountIframe|blocked/i.test(msg)) {
+        st.textContent = 'In-app popup is blocked here — opening Circle onramp in your browser…';
+        try { await openCircleOnrampTab(amountStr); stopOnrampPoll(); box.remove(); return; } catch (e2) { st.textContent = (e2 && e2.message) || msg; }
+      } else if (!/reject|cancel/i.test(msg)) {
+        st.textContent = msg || 'Could not open the onramp. Try the browser option below.';
+      }
+    } finally { onrampBusy = false; rpcBtn.disabled = false; }
+  };
+  rpcBtn.onclick = runOnramp;
+  /* Wait for the user to unlock the embedded wallet (passkey), then open onramp once. */
+  const poll = async () => {
+    if (stopped || !document.body.contains(box)) return;
+    try {
+      const accounts = await p.ethereum.request({ method: 'eth_accounts' });
+      const acc = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+      if (/^0x[a-fA-F0-9]{40}$/.test(acc)) {
+        if (!autoOpened) { autoOpened = true; runOnramp(); return; }
+      } else {
+        st.textContent = 'Unlock your 1Shot wallet with your passkey above to open the onramp.';
+      }
+    } catch (_) {}
+    pollTimer = setTimeout(poll, 1500);
+  };
+  poll();
 }
 
 async function openBackupModal() {
