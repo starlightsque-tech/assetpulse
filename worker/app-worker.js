@@ -3159,7 +3159,9 @@ async function settleMatured(env, userId = null, limit = 200) {
     let reinvested = 0;
     const slots = inv.tier ? slotsForTier(inv.tier) : Number(inv.reinvest_slots) || 0;
     const used = Number(inv.reinvest_used) || 0;
-    if (Number(inv.auto_reinvest) === 1 && used < slots) {
+    /* Auto Reinvestment on: the returned capital is rolled into a new cycle of
+       the same plan and the profit stays in the Capital balance. */
+    if (Number(inv.auto_reinvest) === 1) {
       const capRow = await env.DB.prepare(
         `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND bucket = 'capital'`
       ).bind(inv.user_id).first();
@@ -3450,6 +3452,7 @@ async function apMeSnapshot(env, userId) {
        (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'ETH') AS eth,
        (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT') AS usdt,
        (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'BNB') AS bnb,
+       (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDC') AS usdc,
        (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') AS capital,
        (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'wab') AS wab,
        (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'bonus') AS bonus,
@@ -3460,7 +3463,7 @@ async function apMeSnapshot(env, userId) {
   ).bind(
     userId, userId, userId, userId, userId, userId,
     userId, userId, userId, userId, userId,
-    userId, userId, userId, userId, userId, userId, userId,
+    userId, userId, userId, userId, userId, userId, userId, userId,
     "price_BTC", "price_ETH", "price_BNB", "price_USDT"
   ).first();
   const r = row || {};
@@ -3468,6 +3471,7 @@ async function apMeSnapshot(env, userId) {
     BTC: Number(r.btc) || 0,
     ETH: Number(r.eth) || 0,
     USDT: Number(r.usdt) || 0,
+    USDC: Number(r.usdc) || 0,
     BNB: Number(r.bnb) || 0
   };
   const bucket = {
@@ -3479,7 +3483,8 @@ async function apMeSnapshot(env, userId) {
     BTC: Number(r.price_btc) || 0,
     ETH: Number(r.price_eth) || 0,
     BNB: Number(r.price_bnb) || 0,
-    USDT: r.price_usdt === null || r.price_usdt === undefined || r.price_usdt === "" ? 1 : Number(r.price_usdt) || 0
+    USDT: r.price_usdt === null || r.price_usdt === undefined || r.price_usdt === "" ? 1 : Number(r.price_usdt) || 0,
+    USDC: 1
   };
   const depositUsd = ASSETS.reduce((sum, a) => sum + units[a] * (px[a] || 0), 0);
   const balancesOut = {
@@ -18789,7 +18794,7 @@ async function stockRoutes(ctx) {
     if (b2.capital < total) {
       const px = b2.prices || {};
       let remaining = +(total - b2.capital).toFixed(8);
-      const ordered = ["BTC", "ETH", "USDT", "BNB"].map((a) => ({ a, usd: (b2.units[a] || 0) * (px[a] || 0) })).filter((x) => x.usd > 0).sort((x, y) => y.usd - x.usd);
+      const ordered = ["USDC", "BTC", "ETH", "USDT", "BNB"].map((a) => ({ a, usd: (b2.units[a] || 0) * (px[a] || 0) })).filter((x) => x.usd > 0).sort((x, y) => (x.a === "USDC" ? -1 : 0) - (y.a === "USDC" ? -1 : 0) || y.usd - x.usd);
       for (const line of ordered) {
         if (remaining <= 1e-8) break;
         const take = Math.min(remaining, line.usd);
@@ -27494,7 +27499,7 @@ __name(setSetting2, "setSetting");
 async function prices(env) {
   const hit = memoGet("prices");
   if (hit) return hit;
-  const map = { BTC: 0, ETH: 0, BNB: 0, USDT: 1 };
+  const map = { BTC: 0, ETH: 0, BNB: 0, USDT: 1, USDC: 1 };
   try {
     const rows = await env.DB.prepare(
       `SELECT key, value FROM settings WHERE key IN ('price_BTC','price_ETH','price_BNB','price_USDT')`
@@ -27653,7 +27658,7 @@ async function requireAdmin(request, env) {
   return { user: user2 };
 }
 __name(requireAdmin, "requireAdmin");
-var ASSETS = ["BTC", "ETH", "USDT", "BNB"];
+var ASSETS = ["USDC", "USDT", "BTC", "ETH", "BNB"];
 async function balances(env, userId) {
   const px = await prices(env);
   let row = null;
@@ -27664,10 +27669,11 @@ async function balances(env, userId) {
          (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'ETH') AS eth,
          (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDT') AS usdt,
          (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'BNB') AS bnb,
+         (SELECT COALESCE(SUM(amount),0) FROM asset_balances WHERE user_id = ? AND UPPER(asset) = 'USDC') AS usdc,
          (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') AS capital,
          (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'wab') AS wab,
          (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'bonus') AS bonus`
-    ).bind(userId, userId, userId, userId, userId, userId, userId).first();
+    ).bind(userId, userId, userId, userId, userId, userId, userId, userId).first();
   } catch (e) {
     if (!limitError(e)) throw e;
     const snap = await recallBalances(userId).catch(() => null);
@@ -27678,6 +27684,7 @@ async function balances(env, userId) {
     BTC: Number(row && row.btc) || 0,
     ETH: Number(row && row.eth) || 0,
     USDT: Number(row && row.usdt) || 0,
+    USDC: Number(row && row.usdc) || 0,
     BNB: Number(row && row.bnb) || 0
   };
   const bucket = {
@@ -35701,7 +35708,7 @@ Status: processing`
     }
     const b2 = await balances(env, user2.id);
     if (b2.capital + b2.depositUsd < value) {
-      return bad(`Insufficient funds. Capital $${b2.capital.toFixed(2)} + deposit $${b2.depositUsd.toFixed(2)} available.`);
+      return bad(`Insufficient funds. Capital $${b2.capital.toFixed(2)} + deposits $${b2.depositUsd.toFixed(2)} (incl. 1Shot USDC $${(b2.units.USDC || 0).toFixed(2)}) available.`);
     }
     const stmts = [];
     let shortfall = 0;
@@ -35709,7 +35716,9 @@ Status: processing`
       shortfall = +(value - b2.capital).toFixed(8);
       const px = b2.prices;
       let remaining = shortfall;
-      const ordered = ASSETS.map((a) => ({ a, usd: b2.units[a] * (px[a] || 0) })).filter((x) => x.usd > 0).sort((x, y) => y.usd - x.usd);
+      /* Spend 1Shot USDC balance first, then the other crypto balances. */
+      const ordered = ASSETS.map((a) => ({ a, usd: b2.units[a] * (px[a] || 0) })).filter((x) => x.usd > 0)
+        .sort((x, y) => (x.a === "USDC" ? -1 : 0) - (y.a === "USDC" ? -1 : 0) || y.usd - x.usd);
       for (const line of ordered) {
         if (remaining <= 1e-8) break;
         const take = Math.min(remaining, line.usd);
@@ -35722,7 +35731,7 @@ Status: processing`
           kind: "convert",
           amount: +take.toFixed(2),
           asset: line.a,
-          note: `Auto-converted ${units} ${line.a} to fund plan ${plan.name}`
+          note: `Auto-converted ${units} ${line.a}${line.a === "USDC" ? " (1Shot wallet balance)" : ""} to fund plan ${plan.name}`
         }));
         remaining = +(remaining - take).toFixed(8);
       }
