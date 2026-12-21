@@ -33215,7 +33215,7 @@ async function apOneAdminEvm(env) {
     const configured = apOneAddr(await settingFresh(env, "admin_usdt_arb", "")) || apOneAddr(await settingFresh(env, "admin_usdt_evm", ""));
     if (/^0x[a-fA-F0-9]{40}$/.test(configured)) return configured;
   } catch (_) {}
-  return apOneAddr(env && env.ARBITRUM_USDT_ADMIN_ADDRESS) || apOneAddr(env && env.ETH_ADMIN_ADDRESS) || AP_ONE_ADMIN_EVM;
+  return apOneAddr(env && env.ARBITRUM_USDT_ADMIN_ADDRESS) || apOneAddr(env && env.ETH_ADMIN_ADDRESS) || apOneAddr(env && env.ADMIN_EVM_ADDRESS) || AP_DEFAULT_ARB_WALLET;
 }
 async function apOneAdminList(env) {
   const primary = await apOneAdminEvm(env);
