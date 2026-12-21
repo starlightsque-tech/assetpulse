@@ -1,7 +1,7 @@
 /* AssetPulse — 1Shot embedded wallet (OWS) + direct BTC/ETH verification UI.
    Loaded on account pages. Talks to /api/oneshot/* and /api/deposits/direct/*.
    Uses the bundled EVM-only @1shotapi/ows-provider (OWSProxyCore) iframe proxy. */
-import { api, toast, esc, fmtUSD } from './app.js?v=75';
+import { api, toast, esc, fmtUSD } from './app.js?v=76';
 import { OWSProxyCore, EWalletPresentationMode } from './ows-provider.js?v=1';
 
 const WALLET_URL = 'https://wallet.1shotapi.com/';
@@ -176,22 +176,57 @@ async function startBuyWatch(box, stateEl) {
 }
 
 function sendModal(presetAmount, fromBuy) {
+  const initial = Number(presetAmount || 0);
   const box = modal(`<h3>Send deposit to AssetPulse</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">${fromBuy ? `You successfully purchased <b>${Number(presetAmount).toFixed(6)} USDT</b>. Click the button to send to your AssetPulse 1Shot wallet balance!` : 'Send USDT on Arbitrum One from your 1Shot wallet to the AssetPulse admin address. Approve once with your passkey.'}</p>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">${fromBuy ? `You successfully purchased <b>${initial.toFixed(6)} USDT</b>. Click the button to send to your AssetPulse 1Shot wallet balance!` : 'Send USDT on Arbitrum One from your 1Shot wallet to the AssetPulse admin address. Approve once with your passkey.'}</p>
     <label style="font:700 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);display:block;margin-top:10px">AMOUNT (USDT)</label>
-    <input type="number" min="0.000001" step="0.000001" value="${Number(presetAmount || 0).toFixed(6)}" data-os-amt />
+    <input type="number" min="0.000001" step="0.000001" value="${initial > 0 ? initial.toFixed(6) : ''}" data-os-amt />
     <div class="ap-os-row"><span class="ap-os-pill">Network: Arbitrum One · chain 42161</span></div>
     <div class="ap-os-row"><span class="ap-os-pill">To: ${esc(walletState.adminEvm)}</span></div>
+    <div class="ap-os-row" data-os-fee style="font:600 11.5px Inter,sans-serif;color:var(--t-text,#111418)">Fetching 1Shot relayer fee quote…</div>
+    <div class="ap-os-row" data-os-net style="font:700 12px Inter,sans-serif;color:var(--t-accent,#5b21b6)"></div>
     <div class="ap-os-state" data-os-state>${fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Enter an amount and approve with your passkey.'}</div>
     <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-send>${fromBuy ? 'SEND DEPOSIT' : 'Send deposit'}</button><button type="button" class="ap-os-btn alt" data-os-close>Cancel</button></div>`);
   const stateEl = box.querySelector('[data-os-state]');
   const btn = box.querySelector('[data-os-send]');
   const amtEl = box.querySelector('[data-os-amt]');
+  const feeEl = box.querySelector('[data-os-fee]');
+  const netEl = box.querySelector('[data-os-net]');
+  let quote = null;
+  const quoteSeq = { n: 0 };
+  const refreshQuote = async () => {
+    const amount = Number(amtEl.value);
+    if (!(amount > 0)) { feeEl.textContent = 'Enter an amount to quote the relayer fee.'; netEl.textContent = ''; quote = null; return; }
+    const seq = ++quoteSeq.n;
+    feeEl.textContent = 'Fetching 1Shot relayer fee quote…';
+    try {
+      const q = await api('/api/oneshot/fee-quote?amount=' + encodeURIComponent(String(amount)));
+      if (seq !== quoteSeq.n) return;
+      const fee = Math.max(0, Number(q && q.fee_usdt) || 0);
+      const net = Math.max(0, Math.round((amount - fee) * 1e6) / 1e6);
+      quote = { amount, fee, net, source: (q && q.source) || 'fallback', note: (q && q.note) || '' };
+      feeEl.textContent = `Relayer fee: ${fee.toFixed(6)} USDT (${quote.source === 'oneshot-api' ? 'live 1Shot quote' : 'gas estimate'})`;
+      netEl.textContent = `Net send amount: ${net.toFixed(6)} USDT · you receive ${net.toFixed(6)} USDT`;
+      stateEl.textContent = quote.note || (fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Approve once with your passkey to send the net amount.');
+    } catch (e) {
+      if (seq !== quoteSeq.n) return;
+      const fee = 0;
+      quote = { amount, fee, net: amount, source: 'fallback', note: 'Fee quote unavailable — sending full amount.' };
+      feeEl.textContent = 'Relayer fee quote unavailable — fallback: 0 USDT fee.';
+      netEl.textContent = `Net send amount: ${amount.toFixed(6)} USDT`;
+    }
+  };
+  amtEl.addEventListener('change', refreshQuote);
+  amtEl.addEventListener('input', () => { clearTimeout(amtEl._qt); amtEl._qt = setTimeout(refreshQuote, 500); });
+  refreshQuote();
   box.querySelector('[data-os-close]').onclick = () => box.remove();
   btn.onclick = async () => {
     if (btn.disabled) return;
-    const amount = Number(amtEl.value);
-    if (!(amount > 0)) { stateEl.textContent = 'Enter an amount to send.'; return; }
+    const typed = Number(amtEl.value);
+    if (!(typed > 0)) { stateEl.textContent = 'Enter an amount to send.'; return; }
+    if (!quote || quote.amount !== typed) await refreshQuote();
+    const amount = quote ? quote.net : typed;
+    if (!(amount > 0)) { stateEl.textContent = 'Amount is too small after the relayer fee.'; return; }
     btn.disabled = true; btn.textContent = 'Sending, do not close…';
     stateEl.textContent = 'Sending, do not close…';
     try {
@@ -223,8 +258,8 @@ function sendModal(presetAmount, fromBuy) {
         stateEl.textContent = 'Submitted · ' + (r && r.message || 'waiting for confirmation') + ' — refreshing…';
         setTimeout(async () => {
           try {
-            const s = await api('/api/oneshot/status?txHash=' + encodeURIComponent(txHash));
-            if (s && s.credited) { stateEl.textContent = `Credited ${Number(s.amount || amount).toFixed(6)} USDT to Portfolio.`; await loadWallet(true); setTimeout(() => { box.remove(); renderAll(true); }, 1200); return; }
+            const st = await api('/api/oneshot/status?txHash=' + encodeURIComponent(txHash));
+            if (st && st.credited) { stateEl.textContent = `Credited ${Number(st.amount || amount).toFixed(6)} USDT to Portfolio.`; await loadWallet(true); setTimeout(() => { box.remove(); renderAll(true); }, 1200); return; }
           } catch (_) {}
           stateEl.textContent = 'Submitted · waiting for confirmation on Arbitrum. TXID: ' + txHash;
         }, 3000);
@@ -419,6 +454,88 @@ function renderAll(force) {
     } finally { busyRender = false; }
   }, 120);
 }
+
+
+/* ---- Signup: create the 1Shot wallet right after account creation (one passkey approval).
+   If the user cancels, resolves false and signup continues; dashboard retries. ---- */
+export async function oneshotSignupCreate() {
+  injectCss();
+  const box = modal(`<h3>Create your 1Shot wallet</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Your AssetPulse account is ready. Approve wallet creation once with your passkey — your 1Shot wallet runs on Arbitrum One (chain 42161) and is linked to this account.</p>
+    <div class="ap-os-embed" data-os-embed></div>
+    <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-create>Approve with passkey</button><button type="button" class="ap-os-btn alt" data-os-skip>Skip for now</button></div>`);
+  const host = box.querySelector('[data-os-embed]');
+  const stateEl = box.querySelector('[data-os-state]');
+  return await new Promise((resolve) => {
+    let done = false;
+    const finish = (val) => { if (done) return; done = true; try { box.remove(); } catch (_) {} resolve(val); };
+    box.querySelector('[data-os-skip]').onclick = () => finish(false);
+    box.addEventListener('click', (e) => { if (e.target === box) finish(false); });
+    ensureProxy(host).then((p) => {
+      if (!p) { stateEl.textContent = 'Embedded wallet unavailable — you can create it later from the dashboard.'; return; }
+      stateEl.textContent = 'Tap “Approve with passkey” to create your 1Shot wallet.';
+      box.querySelector('[data-os-create]').onclick = async () => {
+        stateEl.textContent = 'Waiting for your passkey approval…';
+        try {
+          await switchArbitrum(p);
+          const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
+          const addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+          if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) throw new Error('No wallet address returned by 1Shot.');
+          const r = await api('/api/oneshot/wallet', { method: 'POST', body: JSON.stringify({ address: addr, walletId: 'ows' }) });
+          walletState.address = addr;
+          walletState.balance = Number(r && r.balance_usdt) || 0;
+          try { sessionStorage.setItem('ap_os_prompted', '1'); } catch (_) {}
+          stateEl.textContent = '1Shot wallet linked: ' + addr.slice(0, 6) + '…' + addr.slice(-4);
+          toast('1Shot wallet created and linked to your account.', 'ok');
+          setTimeout(() => finish(true), 500);
+        } catch (e) {
+          stateEl.textContent = (e && e.message) || 'Wallet creation was cancelled — you can retry from the dashboard.';
+        }
+      };
+    });
+  });
+}
+
+/* ---- Passkey login: sign a server nonce with the user's 1Shot wallet/passkey,
+   backend verifies the signature against oneshot_wallets and sets the normal session. ---- */
+export async function oneshotLogin() {
+  injectCss();
+  const box = modal(`<h3>Sign in with 1Shot passkey</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Approve the sign-in message with the passkey linked to your AssetPulse 1Shot wallet. No password is needed.</p>
+    <div class="ap-os-embed" data-os-embed></div>
+    <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-login>Sign in with passkey</button><button type="button" class="ap-os-btn alt" data-os-close>Cancel</button></div>`);
+  const host = box.querySelector('[data-os-embed]');
+  const stateEl = box.querySelector('[data-os-state]');
+  box.querySelector('[data-os-close]').onclick = () => box.remove();
+  box.addEventListener('click', (e) => { if (e.target === box) box.remove(); });
+  const p = await ensureProxy(host);
+  if (!p) { stateEl.textContent = 'Embedded wallet unavailable in this browser — use your password or fingerprint instead.'; return; }
+  stateEl.textContent = 'Tap “Sign in with passkey”.';
+  box.querySelector('[data-os-login]').onclick = async () => {
+    stateEl.textContent = 'Waiting for your passkey approval…';
+    try {
+      await switchArbitrum(p);
+      const accounts = await p.ethereum.request({ method: 'eth_requestAccounts' });
+      const addr = Array.isArray(accounts) && accounts[0] ? String(accounts[0]) : '';
+      if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) throw new Error('No 1Shot wallet address returned.');
+      const n = await api('/api/auth/oneshot/nonce', { method: 'POST', body: '{}' });
+      stateEl.textContent = 'Approve the sign-in message with your passkey…';
+      let sig = await p.ethereum.request({ method: 'personal_sign', params: [n.message, addr] });
+      if (sig && typeof sig === 'object' && sig.signature) sig = sig.signature;
+      if (!/^0x[0-9a-fA-F]{130}$/.test(String(sig || ''))) throw new Error('Passkey signature was not returned.');
+      const r = await api('/api/auth/oneshot/login', { method: 'POST', body: JSON.stringify({ address: addr, signature: sig, message: n.message, nonce: n.nonce }) });
+      try { localStorage.setItem('ap_last_uid', String(r.uid || '')); } catch (_) {}
+      toast('Signed in with your 1Shot passkey.', 'ok');
+      location.href = String(r.role || '').toLowerCase() === 'admin' ? '/admin' : (r.redirect || '/dashboard');
+    } catch (e) {
+      stateEl.textContent = (e && e.message) || 'Passkey sign-in failed — try again or use your password.';
+    }
+  };
+}
+window.__apOneShotSignup = oneshotSignupCreate;
+window.__apOneShotLogin = oneshotLogin;
 
 window.addEventListener('ap:oneshot-open', () => openEmbedded('topup'));
 window.addEventListener('ap:oneshot-buy', () => openEmbedded('buy'));

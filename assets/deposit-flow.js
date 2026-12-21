@@ -3,7 +3,7 @@
    live local-currency equivalent (/api/fx). Step 2: Secure Payment Request
    with provider dropdown (onramp opens inside AssetPulse internal tab; direct
    crypto shows admin address), payment slip upload + verification. */
-import { api, toast, esc, fmtUSD } from './app.js?v=75';
+import { api, toast, esc, fmtUSD } from './app.js?v=76';
 import {
   PROVIDER_DEFAULTS, normalizeProviders, createProviderDropdown, providerLogoHtml,
   injectDepositStyles, copyToClipboard, buildProviderTargetUrl, tDep

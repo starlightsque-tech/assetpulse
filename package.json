@@ -1,14 +1,16 @@
 {
   "name": "assetpulse-site",
   "private": true,
-  "version": "2026.12.21-0040",
-  "description": "AssetPulse static site — no build step. Plain HTML + committed CSS/JS; the on-ramp pages talk to the API Worker.",
+  "version": "2026.12.20-2230",
+  "description": "AssetPulse static site \u2014 no build step. Plain HTML + committed CSS/JS; the on-ramp pages talk to the API Worker.",
   "scripts": {
     "test:direct-pg": "node tools/test-direct-pg.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@1shotapi/ows-provider": "^0.10.0",
+    "@noble/curves": "^2.5.1",
+    "@noble/hashes": "^2.5.1",
     "esbuild": "^0.28.2",
     "postgres": "^3.4.11"
   }
