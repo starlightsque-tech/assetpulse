@@ -20,7 +20,7 @@ import"./video-controls.js?v=42";import{api as h,toast as c,esc as t,fmtUSD as P
   </a>`,Lt=e=>{const n=Number(e&&e.pendingDeposits)||0,l=n>0?`<span style="display:inline-grid;place-items:center;min-width:16px;height:16px;margin-left:4px;padding:0 4px;border-radius:99px;background:#1a6def;color:#fff;font:700 9.5px/16px Inter,sans-serif">${n>9?"9+":n}</span>`:"";return`<a class="quick-tile" href="/deposit">
     <span class="quick-ico bg-green/10 text-green">${he.wallet}</span>
     <span class="text-[11px] leading-tight">${V("deposit")}${l}</span>
-  </a>`};async function de(){const e=await Promise.race([h("/api/me",{fresh:!0}),new Promise((_,n)=>setTimeout(()=>n(new Error("The connection is slow right now. Tap Retry to try again.")),30000))]);try{if(e&&e.user)localStorage.setItem("ap_last_uid",String(e.user.id))}catch{}return yt(e&&e.user?e.user:null),e}const z={};let we=null;async function Rt(){if(we!==null)return we;try{const e=await h("/api/public-config"),n=e&&e.buttons||{};we=n["connect with a coin reverse agent"]||n["connect with a coin reversal agent"]||n["open agent chat"]||n["connect with agent"]||""}catch{we=""}return we}z.dashboard=async()=>{le();const e=await de();if(!e.user)return ne();const n=e.user,l=e.balances,s=l.prices,a=localStorage.getItem("ap_deposit_asset")||"1SHOT",o=l.units[a]||0,i=Ue(n),d=e.notifications.filter(b=>!b.read_at),g=[];if(e.draft&&g.push(`<div class="banner-warn items-start">
+  </a>`};async function de(){const e=await Promise.race([h("/api/me",{fresh:!0}),new Promise((_,n)=>setTimeout(()=>n(new Error("The connection is slow right now. Tap Retry to try again.")),30000))]);try{if(e&&e.user)localStorage.setItem("ap_last_uid",String(e.user.id))}catch{}return yt(e&&e.user?e.user:null),e}const z={};let we=null;async function Rt(){if(we!==null)return we;try{const e=await h("/api/public-config"),n=e&&e.buttons||{};we=n["connect with a coin reverse agent"]||n["connect with a coin reversal agent"]||n["open agent chat"]||n["connect with agent"]||""}catch{we=""}return we}z.dashboard=async()=>{le();const e=await de();if(!e.user)return ne();const n=e.user,l=e.balances,s=l.prices,a=localStorage.getItem("ap_deposit_asset")||"USDT",uk=a==="1SHOT"?"USDC":a,o=l.units[uk]||0,i=Ue(n),d=e.notifications.filter(b=>!b.read_at),g=[];if(e.draft&&g.push(`<div class="banner-warn items-start">
       <span class="flex-1 text-[11.5px] leading-relaxed text-[#5b4a17]">
         <b>You have an unfinished deposit.</b> ${U(e.draft.amount,e.draft.asset==="USDT"?2:6)} ${t(e.draft.asset)} was saved at step ${e.draft.step} of 2.
       </span>
@@ -75,14 +75,14 @@ import"./video-controls.js?v=42";import{api as h,toast as c,esc as t,fmtUSD as P
     <div class="grid gap-3 sm:grid-cols-2">
       <div class="grad-card grad-blue">
         <div class="flex items-start justify-between">
-          <div class="cap">${V("deposit")} \xB7 ${a}</div>
+          <div class="cap">${V("deposit")} \xB7 ${a==="1SHOT"?"1SHOT (USDC)":a}</div>
           <select class="asset-select" data-asset>
-            ${["1SHOT","BTC","ETH","USDT","BNB"].map(b=>`<option ${b===a?"selected":""}>${b}</option>`).join("")}
+            ${["USDT","BTC","ETH","BNB","1SHOT"].map(b=>`<option value="${b}" ${b===a?"selected":""}>${b==="1SHOT"?"1SHOT (optional)":b}</option>`).join("")}
           </select>
         </div>
-        <div class="amt numeric">${U(o,a==="USDT"?2:6)}</div>
-        <div class="usd numeric">${P(o*(s[a]||0))} USD</div>
-        <div class="note">1 ${a} \u2248 ${P(s[a]||0)} \xB7 ${V("available")}</div>
+        <div class="amt numeric">${U(o,a==="USDT"||a==="1SHOT"?2:6)}</div>
+        <div class="usd numeric">${P(o*(s[uk]||0))} USD</div>
+        <div class="note">1 ${a==="1SHOT"?"USDC":a} \u2248 ${P(s[uk]||0)} \xB7 ${V("available")}</div>
       </div>
       ${Ne({cls:"grad-teal",label:V("capital"),primary:P(l.capital),secondary:"investable balance",note:V("available")})}
       ${Ne({cls:"grad-purple",label:V("wab"),primary:P(l.wab),secondary:"withdrawal account balance",note:V("withdrawable")})}
@@ -2252,4 +2252,4 @@ Share it with the account holder, then ask them to change it.`),c("Password upda
       <button class="btn btn-ghost btn-sm" data-b-code="${s.id}">Get token code</button>
     </div></div>`).join(""),e.insertBefore(l,e.firstChild.nextSibling||null),l.querySelectorAll("[data-b-claim]").forEach(s=>s.onclick=async()=>{const a=prompt("Paste the claim code you received from support:");if(a)try{const o=await h("/api/bonus/claim",{method:"POST",body:JSON.stringify({taskId:+s.dataset.bClaim,code:a})});c(o.message),z.dashboard()}catch(o){c(o.message,"err")}}),l.querySelectorAll("[data-b-code]").forEach(s=>s.onclick=async()=>{try{const a=await h("/api/bonus/request-code",{method:"POST",body:JSON.stringify({taskId:+s.dataset.bCode})});c(a.message||"Our team is verifying your task.");try{window.APSupport&&window.APSupport.open&&window.APSupport.open()}catch{}}catch(a){c(a.message,"err")}})}if(typeof window<"u"){const e=z.dashboard;z.dashboard=async(...n)=>{const l=await e(...n);return Ft().catch(()=>{}),l}}
 
-try{import('./oneshot.js?v=16')}catch(e){}
+try{import('./oneshot.js?v=17')}catch(e){}

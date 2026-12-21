@@ -15978,6 +15978,7 @@ async function apTgApproveGenericDeposit(env, id, reviewer) {
     }
     await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {
     });
+    try { await apGrantWelcomeBonus(env, dep.user_id); } catch (_) {}
     try {
       await post(env, dep.user_id, { bucket: "capital", kind: "deposit_note", amount: 0, asset: dep.asset, note: `${depositNoteText(dep, usd3)} \xB7 #${dep.id}` }).run();
     } catch (_) {
@@ -29119,6 +29120,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {
   });
+  try { await apGrantWelcomeBonus(env, dep.user_id); } catch (_) {}
   try {
     await notify(env, dep.user_id, {
       title: "Deposit verified and credited",
@@ -29403,6 +29405,7 @@ async function apCreditSlipDeposit(env, dep, reviewer) {
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {
   });
+  try { await apGrantWelcomeBonus(env, dep.user_id); } catch (_) {}
   await apSupersedeManualForSlip(env, dep.user_id, amount, dep.id, "crypto_slip_deposits");
   try {
     await notify(env, dep.user_id, {
@@ -29459,6 +29462,7 @@ async function apCreditProviderSlipDeposit(env, dep, reviewer, opts = {}) {
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {
   });
+  try { await apGrantWelcomeBonus(env, dep.user_id); } catch (_) {}
   await apSupersedeManualForSlip(env, dep.user_id, amount, dep.id, "provider_slip_deposits");
   try {
     await notify(env, dep.user_id, {
@@ -32127,6 +32131,67 @@ async function apBalanceCreditQ(q, userId, asset, amount) {
   );
   return { credited: true, rows: 1, inserted: true };
 }
+var AP_WELCOME_BONUS_USD = 10;
+/* Credit the one-time $10 welcome bonus to a user's Bonus balance after their
+   first deposit is credited, whichever deposit path was used (TRC-20 auto,
+   TXID claim, 1Shot USDC, direct BTC/ETH, PIX, manual/slip, admin approval).
+   Idempotent: checks for an existing welcome-bonus ledger row first. */
+async function apGrantWelcomeBonus(env, userId, opts = {}) {
+  const uid = Number(userId);
+  if (!uid) return { granted: false };
+  let out = { granted: false };
+  try {
+    out = await apOneWithTx(env, async (q) => {
+      const ex = await q(
+        "SELECT id FROM ledger WHERE user_id = ? AND (LOWER(COALESCE(kind,'')) = 'welcome_bonus' OR UPPER(COALESCE(entry_type,'')) = 'WELCOME_BONUS') LIMIT 1",
+        [uid]
+      );
+      if (ex && ex.length) {
+        await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?", [uid]);
+        return { granted: false, already: true };
+      }
+      const ins = await q(
+        "INSERT INTO ledger (user_id, bucket, kind, amount, asset, note) VALUES (?, 'bonus', 'welcome_bonus', ?, 'USDT', ?) RETURNING id",
+        [uid, AP_WELCOME_BONUS_USD, opts.note || 'Welcome bonus \u2014 first deposit']
+      );
+      await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?", [uid]);
+      return { granted: !!(ins && ins.length), amount: AP_WELCOME_BONUS_USD };
+    });
+  } catch (_) {
+    return { granted: false };
+  }
+  if (out && out.granted) {
+    try {
+      await notify(env, uid, {
+        title: "Welcome bonus credited",
+        body: `$${AP_WELCOME_BONUS_USD} was added to your Bonus balance for your first deposit.`,
+        kind: "success",
+        action_url: "/dashboard",
+        action_lbl: "Open dashboard"
+      });
+    } catch (_) {}
+  }
+  return out;
+}
+async function apBackfillWelcomeBonuses(env, limit = 100) {
+  const lim = Math.max(1, Math.min(500, Number(limit) || 100));
+  let rows = [];
+  try {
+    const r = await env.DB.prepare(
+      `SELECT u.id FROM users u
+        WHERE u.first_deposit_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.user_id = u.id AND (LOWER(COALESCE(l.kind,'')) = 'welcome_bonus' OR UPPER(COALESCE(l.entry_type,'')) = 'WELCOME_BONUS'))
+        ORDER BY u.id ASC LIMIT ?`
+    ).bind(lim).all();
+    rows = r.results || [];
+  } catch (_) { rows = []; }
+  let granted = 0;
+  for (const r of rows) {
+    const out = await apGrantWelcomeBonus(env, r.id);
+    if (out && out.granted) granted += 1;
+  }
+  return { checked: rows.length, granted };
+}
 async function apCreditUsdtBalance(env, userId, amount) {
   const amt = Number(amount) || 0;
   if (!(amt > 0)) return { credited: false };
@@ -32439,6 +32504,7 @@ async function apTronCreditTransfer(env, tr) {
     return { error: msg, tx_hash: tr.txid };
   }
   if (out && out.credited && out.user_id) {
+    try { await apGrantWelcomeBonus(env, out.user_id); } catch (_) {}
     try {
       await notify(env, out.user_id, {
         title: "Deposit credited",
@@ -32883,6 +32949,7 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
   }
   if (out && out.error) return out;
   if (out && out.credited) {
+    try { await apGrantWelcomeBonus(env, userId); } catch (_) {}
     try {
       await notify(env, userId, {
         title: "Deposit credited",
@@ -33429,6 +33496,7 @@ async function apOneVerifyArbTx(env, row) {
     return { credited: true, already: false, amount };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "USDC", amount, "Arbitrum", row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, balance_usdc: await apOneArbUsdtBalance(env, row.from_address), balance_usdt: await apOneArbUsdtBalance(env, row.from_address), already: !!out.already };
   }
@@ -33482,6 +33550,7 @@ async function apOneVerifyBtc(env, row) {
     return { credited: true, already: false };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "BTC", amount, "Bitcoin", row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, explorer_url: "https://mempool.space/tx/" + row.tx_hash, already: !!out.already };
   }
@@ -33562,6 +33631,7 @@ async function apOneVerifyEth(env, row) {
     return { credited: true, already: false };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "ETH", amount, net, row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, network: net, warning: chosen.warning || null, explorer_url: explorer, already: !!out.already };
   }
@@ -35252,7 +35322,8 @@ async function api(request, env, url, ctx) {
     await Promise.all([
       isAdminUser ? touchSupportPresence(env, user2.id).catch(() => {}) : Promise.resolve(),
       ensureLangColumn(env).catch(() => {}),
-      settleMatured(env, user2.id).catch(() => {})
+      settleMatured(env, user2.id).catch(() => {}),
+      user2.first_deposit_at ? apGrantWelcomeBonus(env, user2.id).catch(() => {}) : Promise.resolve()
     ]);
     const [snap, engine] = await Promise.all([
       apMeSnapshot(env, user2.id),
@@ -41844,6 +41915,7 @@ var worker = {
         } catch (e) {
           await beat(env, "deposit_credit_repair", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
+        try { await apBackfillWelcomeBonuses(env, 25); } catch (_) {}
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
            the UTC minute is :00 or :30. */

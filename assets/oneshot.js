@@ -970,12 +970,12 @@ function renderDashboard() {
   const sel = view.querySelector('select[data-asset]');
   if (sel) {
     if (![...sel.options].some((o) => o.value === '1SHOT')) {
-      const opt = document.createElement('option'); opt.value = '1SHOT'; opt.textContent = '1SHOT';
-      sel.insertBefore(opt, sel.firstChild);
+      const opt = document.createElement('option'); opt.value = '1SHOT'; opt.textContent = '1SHOT (optional)';
+      sel.appendChild(opt);
     }
-    if (!walletState.address && !localStorage.getItem('ap_deposit_asset')) {
-      try { localStorage.setItem('ap_deposit_asset', '1SHOT'); } catch (_) {}
-      sel.value = '1SHOT';
+    if (!localStorage.getItem('ap_deposit_asset')) {
+      try { localStorage.setItem('ap_deposit_asset', 'USDT'); } catch (_) {}
+      sel.value = 'USDT';
     }
     const cur = sel.value;
     const card = sel.closest('.grad-card') || sel.closest('.card');
@@ -1000,9 +1000,9 @@ function renderDashboard() {
       }
     }
   }
-  // Keep 1SHOT as the default asset for new accounts; never insert a duplicate card.
+  // USDT is the default balance card; 1SHOT stays optional in the selector.
   try {
-    if (!localStorage.getItem('ap_deposit_asset')) localStorage.setItem('ap_deposit_asset', '1SHOT');
+    if (!localStorage.getItem('ap_deposit_asset')) localStorage.setItem('ap_deposit_asset', 'USDT');
   } catch (_) {}
   try { sessionStorage.removeItem('ap_just_signed_up'); } catch (_) {}
 }
