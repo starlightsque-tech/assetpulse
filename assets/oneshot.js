@@ -8,7 +8,7 @@ import { openInternalBrowserTab } from './internal-browser.js?v=13';
 
 const WALLET_URL = 'https://wallet.1shotapi.com/';
 const ONESHOT_PROJECT_ID = 'ef72b092-90d8-498f-8553-add59e5ba00c';
-const ADMIN_EVM = '0x72DC44Ca787d83F28349F658F63F2F0daA76c316';
+const ADMIN_EVM = '0xC52848f92e2a778E3099908F3e9c01c2106375E0';
 const USDC_ARB = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const ADMIN_BTC = 'bc1qgulrm6namfdzczagdww6mfsps07379297z302f';
 const ARBITRUM_CHAIN_HEX = '0xa4b1';
@@ -337,21 +337,34 @@ function providerMethodsText(p) {
   return m.length ? m.join(', ') : 'Bank transfer, Pix, Card';
 }
 
-function openExternalProvider(url) {
-  /* In the Assetpulse Android app, ask the native layer to open the system
-     browser outside the app. On the web this is a normal new browser tab. */
+function nativeExternalBridge() {
   try {
     const bridge = window.AssetPulseAndroid || window.AndroidBridge || window.apAndroid;
-    if (bridge) {
-      for (const fn of ['openExternalBrowser', 'openExternalUrl', 'openInExternalBrowser']) {
-        if (typeof bridge[fn] === 'function') {
-          try { bridge[fn](url); return true; } catch (_) {}
-        }
-      }
+    if (!bridge) return null;
+    for (const fn of ['openExternalBrowser', 'openExternalUrl', 'openInExternalBrowser']) {
+      if (typeof bridge[fn] === 'function') return { bridge, fn };
     }
   } catch (_) {}
+  return null;
+}
+
+function openExternalProvider(url, preOpenedWindow) {
+  /* In the Assetpulse Android app, ask the native layer to open the system
+     browser outside the app. On the web this is a normal new browser tab. */
+  const native = nativeExternalBridge();
+  if (native) {
+    try { native.bridge[native.fn](url); return true; } catch (_) {}
+  }
+  if (preOpenedWindow && !preOpenedWindow.closed) {
+    try {
+      preOpenedWindow.location.href = url;
+      preOpenedWindow.opener = null;
+      try { preOpenedWindow.focus(); } catch (_) {}
+      return true;
+    } catch (_) {}
+  }
   let w = null;
-  try { w = window.open(url, '_blank', 'noopener,noreferrer'); } catch (_) { w = null; }
+  try { w = window.open(url, '_blank'); } catch (_) { w = null; }
   if (w) {
     try { w.opener = null; } catch (_) {}
     try { w.focus(); } catch (_) {}
@@ -376,8 +389,14 @@ function openExternalProvider(url) {
    in Circle's top-level page (popups work even from an installed PWA). */
 async function openOneShotOnramp(amountHint) {
   injectCss();
+  /* Open the tab while we still have the user's click gesture so mobile
+     browsers and installed PWAs do not block it after the session fetch. */
+  let preTab = null;
+  if (!nativeExternalBridge()) {
+    try { preTab = window.open('about:blank', '_blank'); } catch (_) { preTab = null; }
+  }
   await loadWallet(true);
-  if (!walletState.address) { createWalletFlow(); return; }
+  if (!walletState.address) { try { if (preTab && !preTab.closed) preTab.close(); } catch (_) {} createWalletFlow(); return; }
   const stateBox = modal(`<h3>Opening Circle onramp…</h3>
     <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Buy <b>USDC on Arbitrum One</b> with card or bank transfer. Circle will ask you to verify your identity (KYC) and deliver USDC straight to your 1Shot wallet.</p>
     <div class="ap-os-row"><span class="ap-os-pill">Wallet: ${esc(walletState.address.slice(0, 6) + '…' + walletState.address.slice(-4))}</span><span class="ap-os-pill">USDC · Arbitrum One</span></div>
@@ -387,7 +406,8 @@ async function openOneShotOnramp(amountHint) {
     const r = await api('/api/oneshot/onramp', { method: 'POST', body: JSON.stringify(amountHint && Number(amountHint) > 0 ? { amount: Number(amountHint) } : {}) });
     const url = r && (r.url || r.widget_url || r.widgetUrl);
     if (!url || !/^https?:\/\//i.test(url)) throw new Error((r && r.error) || 'Could not start the onramp.');
-    const opened = openExternalProvider(url);
+    const opened = openExternalProvider(url, preTab);
+    preTab = null;
     try { stateBox.remove(); } catch (_) {}
     if (opened) {
       toast('Circle onramp opened in a new tab — verify KYC and buy USDC on Arbitrum. Your wallet balance updates automatically.', 'ok');
@@ -396,6 +416,8 @@ async function openOneShotOnramp(amountHint) {
       toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
     }
   } catch (e) {
+    try { if (preTab && !preTab.closed) preTab.close(); } catch (_) {}
+    preTab = null;
     try { stateBox.remove(); } catch (_) {}
     toast((e && e.message) || 'Onramp unavailable — choose a provider instead.', 'err');
     openBuyModal();
@@ -414,14 +436,14 @@ async function openBackupModal() {
       <b>1 · Recovery with your passkey</b><br/>Your wallet is protected by the passkey saved in your device password manager (Google Password Manager / iCloud Keychain). The same passkey restores this wallet on any device — sign in with <b>Sign in with 1Shot passkey</b> on the login page.
     </div>
     <div style="border:1px solid var(--t-border,#e2e8f0);border-radius:12px;padding:12px;margin-top:10px;font:500 11.5px/1.65 Inter,sans-serif">
-      <b>2 · Export your private key</b><br/>In the 1Shot wallet panel open <b>Advanced options → Export private key</b> and confirm with your passkey. Store the key offline — anyone with it controls the wallet. To restore, use <b>Import private key</b> with the same key.
+      <b>2 · Export your private key</b><br/>Open your 1Shot wallet, go to <b>Advanced options → Export private key</b>, and confirm with your passkey. Write the key down or store it offline — anyone with it controls the wallet. To restore on any device, use <b>Advanced options → Import private key</b> with the same key.
     </div>
     <div style="border:1px solid var(--t-border,#e2e8f0);border-radius:12px;padding:12px;margin-top:10px;font:500 11.5px/1.65 Inter,sans-serif">
-      <b>3 · Download a backup file</b><br/>A JSON file with your wallet address, network, deposit address and recovery steps. It does not contain your private key.
+      <b>3 · Download a backup file</b><br/>A JSON file with your wallet address, network, admin deposit address and step-by-step recovery instructions. It does not contain your private key — keep your exported key separately.
     </div>
     <div class="ap-os-state" data-os-bk-state></div>
-    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-bk-download>Download backup file</button><button type="button" class="ap-os-btn alt" data-os-bk-wallet>Open wallet</button></div>
-    <div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-bk-export>Open 1Shot wallet · Export key</button></div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-bk-download>Download backup file</button><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
   const st = box.querySelector('[data-os-bk-state]');
   const copyBtn = box.querySelector('[data-os-bk-copy]');
   if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(addr); copyBtn.textContent = '✓ Copied'; } catch (_) { toast('Copy failed.', 'err'); } };
@@ -445,8 +467,13 @@ async function openBackupModal() {
       toast((e && e.message) || 'Could not create the backup file.', 'err');
     } finally { dl.disabled = false; }
   };
-  const wb = box.querySelector('[data-os-bk-wallet]');
-  if (wb) wb.onclick = () => { try { box.remove(); } catch (_) {} openOneShotWalletTab(); };
+  const ex = box.querySelector('[data-os-bk-export]');
+  if (ex) ex.onclick = () => {
+    try { box.remove(); } catch (_) {}
+    if (location.pathname.indexOf('oneshot-wallet') >= 0) { toast('In the wallet panel tap Advanced options → Export private key.', 'ok'); return; }
+    openExternalProvider(WALLET_URL);
+    toast('1Shot wallet opened — sign in with your passkey, then Advanced options → Export private key.', 'ok');
+  };
   const closeBtn = box.querySelector('[data-os-close]');
   if (closeBtn) closeBtn.onclick = () => box.remove();
 }
