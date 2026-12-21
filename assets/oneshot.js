@@ -205,7 +205,7 @@ function sendModal(presetAmount, fromBuy) {
       const fee = Math.max(0, Number(q && q.fee_usdt) || 0);
       const net = Math.max(0, Math.round((amount - fee) * 1e6) / 1e6);
       quote = { amount, fee, net, source: (q && q.source) || 'fallback', note: (q && q.note) || '' };
-      feeEl.textContent = `Relayer fee: ${fee.toFixed(6)} USDT (${quote.source === 'oneshot-api' ? 'live 1Shot quote' : 'gas estimate'})`;
+      feeEl.textContent = `Relayer fee: ${fee.toFixed(6)} USDT (${(quote.source === 'oneshot-api' || quote.source === 'oneshot-relayer') ? 'live 1Shot quote' : 'gas estimate'})`;
       netEl.textContent = `Net send amount: ${net.toFixed(6)} USDT · you receive ${net.toFixed(6)} USDT`;
       stateEl.textContent = quote.note || (fromBuy ? 'SEND DEPOSIT — approve once with your passkey.' : 'Approve once with your passkey to send the net amount.');
     } catch (e) {

@@ -1,7 +1,7 @@
 {
-  "version": "2026.12.21-0050",
-  "published_at": "2026-12-21T00:50:29.116Z",
-  "git_commit": "9b61edaa772571aa4dd38e1f826edfc16017edd2",
+  "version": "2026.12.21-0130",
+  "published_at": "2026-12-21T01:30:00.000Z",
+  "git_commit": "02a4bc1755158df62872441f95f707e272e19677",
   "repo_url": "https://github.com/starlightsque-tech/assetpulse",
   "cloudflare_account_id": "e9df2ba58c4555fd121c9175630770ad",
   "pages_project": "assetpulse-app"

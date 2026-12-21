@@ -619,3 +619,15 @@ Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source wit
 - Passkey login: `login.html` has `Sign in with 1Shot passkey` (`data-oneshot-login`). Flow: `POST /api/auth/oneshot/nonce` -> `personal_sign` with the 1Shot wallet -> `POST /api/auth/oneshot/login` with address, signature, message, nonce. Backend recovers the signer with bundled `@noble/curves`/`@noble/hashes` (`var __apEthSig` inlined in `worker/app-worker.js`), checks `oneshot_wallets` by address, enforces single-use nonce (`oneshot_login_nonces` table, 10 min TTL), and sets the normal `ap_session` cookie via `createSession`.
 - Relayer fee: `GET /api/oneshot/fee-quote?amount=X` tries `ONESHOT_FEE_QUOTE_URL`/`ISHOT_FEE_QUOTE_URL` or `https://api.1shotapi.com/v1/relayer/fee-quote` + `/v1/fees/quote` (uses `ISHOT` secret as bearer if set), else falls back to live Arbitrum `eth_gasPrice` x 65,000 gas x ETH USD price (`source: "gas-estimate"`). Send modal shows fee + net amount and sends `net = amount - fee`.
 - Tables added: `oneshot_login_nonces`. Existing `oneshot_wallets`, `oneshot_deposits`, `direct_deposits`, `deposits.seen_at` unchanged.
+
+
+---
+
+## 2026.12.21-0130 — Live 1Shot relayer fee quote (relayer_getFeeData)
+
+### Resume instructions for next agents
+- Live base: 2026.12.21-0050 (commit 9b61eda). Code commit 02a4bc1755158df62872441f95f707e272e19677; worker deployment 1fbbbfa8-b44a-4b17-9521-f5818d7a60b2. Worker deploy: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad node tools/deploy-worker.mjs`; Pages: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad bash tools/deploy-pages.sh`.
+- Secrets: Worker `app` secrets `ISHOT` and `ONESHOT_API_KEY` added; Pages env vars `ISHOT` + `ONESHOT_API_KEY` (production + preview). Never print values.
+- 1Shot public relayer: JSON-RPC POST `https://relayer.1shotapi.com/relayers` (override `ONESHOT_RELAYER_URL`). Methods: `relayer_getCapabilities(["0xa4b1"])` and `relayer_getFeeData({chainId:"42161", token:"0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"})`. Returns `gasPrice` (wei), `rate` (USDT per ETH), `minFee` (USDT decimal floor), `expiry`, `context`, `feeCollector`, `targetAddress`. Fee = max(gasPrice * 65000 / 1e18 * rate, minFee).
+- `GET /api/oneshot/fee-quote?amount=X` now returns `source: "oneshot-relayer"` with `quote_context` etc.; falls back to legacy API candidates then live Arbitrum gas estimate.
+- ABI details from the ChatGPT link were not fetched/guessed; only the documented relayer fee API was used.
