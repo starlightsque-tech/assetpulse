@@ -638,7 +638,7 @@ Reproduction: `work/repro_deposit_bug.mjs` runs the unmodified worker source wit
 ## 2026.12.21-0230 — 1Shot wallet creation moved to dashboard (post-signup)
 
 ### Resume instructions for next agents
-- Live base: 2026.12.21-0130 (commit ea1bbd6). Deploy worker: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad node tools/deploy-worker.mjs`; Pages: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad bash tools/deploy-pages.sh`.
+- Live base: 2026.12.21-0130 (commit ea1bbd6). Code commit bb373ac05f08a227e64854b35a3ff0da4b98430b; worker deployment a839f55e-5979-4e1e-8439-6f94cce196aa. Deploy worker: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad node tools/deploy-worker.mjs`; Pages: `CLOUDFLARE_API_TOKEN=$CLOUD CLOUDFLARE_ACCOUNT_ID=e9df2ba58c4555fd121c9175630770ad bash tools/deploy-pages.sh`.
 - Signup no longer opens the 1Shot iframe or passkey: `assets/app.js` sets `sessionStorage.ap_just_signed_up` and redirects directly to the dashboard/verify page.
 - Dashboard (`assets/oneshot.js`): shows the 1SHOT balance card in a create-wallet state (`Create your 1SHOT wallet` + `Approve with passkey · Create 1SHOT wallet`) when no wallet exists; clicking opens the 1Shot iframe modal, switches to Arbitrum 42161, calls `eth_requestAccounts`, and saves via `POST /api/oneshot/wallet`. Retryable anytime (no auto-popup). New accounts default to the 1SHOT card.
 - Asset query bumps: `app.js?v=77`, `oneshot.js?v=4`, `account.js?v=177`.
