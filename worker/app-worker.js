@@ -16625,8 +16625,8 @@ async function featureAdminRoutes(ctx) {
         await env.DB.prepare("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {});
         const ur2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE seen_at IS NULL AND LOWER(COALESCE(status,'')) IN ('approved','completed','credited')").first();
         unseen2 = Number(ur2 && ur2.n) || 0;
-        const or2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED'").first().catch(() => null);
-        const dr2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+        const or2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED' AND seen_at IS NULL").first().catch(() => null);
+        const dr2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED' AND seen_at IS NULL").first().catch(() => null);
         unseen2 += Number(or2 && or2.n) || 0;
         unseen2 += Number(dr2 && dr2.n) || 0;
       } catch (_) {}
@@ -16657,8 +16657,8 @@ async function featureAdminRoutes(ctx) {
       await env.DB.prepare("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {});
       const ur = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE seen_at IS NULL AND LOWER(COALESCE(status,'')) IN ('approved','completed','credited')").first();
       unseen = Number(ur && ur.n) || 0;
-      const or = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED'").first().catch(() => null);
-      const dr = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+      const or = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED' AND seen_at IS NULL").first().catch(() => null);
+      const dr = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED' AND seen_at IS NULL").first().catch(() => null);
       unseen += Number(or && or.n) || 0;
       unseen += Number(dr && dr.n) || 0;
     } catch (_) {}
@@ -41727,6 +41727,7 @@ var worker = {
       if (priceTick) {
         try {
           /* Background backup scanner: re-verify pending direct + 1Shot deposits. */
+          await apOneEnsureSchema(env);
           const { results: pendD } = await env.DB.prepare("SELECT * FROM direct_deposits WHERE status IN ('SUBMITTED','CHECKING','CONFIRMING') ORDER BY id ASC LIMIT 20").all().catch(() => ({ results: [] }));
           let scanned = 0, credited = 0;
           for (const r of pendD || []) {
