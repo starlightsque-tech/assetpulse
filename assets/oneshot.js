@@ -109,7 +109,11 @@ async function configureWallet(p) {
     }), 5000);
   } catch (_) {}
   try { await withTimeout(p.rpc('switchChain', { chainId: ARBITRUM_CHAIN_HEX }), 5000); } catch (_) {}
-  try { await withTimeout(p.rpc('focusWallet', { chainId: ARBITRUM_CHAIN_HEX, assetAddress: USDC_ARB }), 5000); } catch (_) {}
+  /* Do not auto-focus the USDC asset panel in installed PWA / Android: the
+     wallet's built-in Buy there tries a popup Circle rejects in standalone mode. */
+  if (!isStandalonePwa()) {
+    try { await withTimeout(p.rpc('focusWallet', { chainId: ARBITRUM_CHAIN_HEX, assetAddress: USDC_ARB }), 5000); } catch (_) {}
+  }
   try { await withTimeout(p.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ARBITRUM_CHAIN_HEX }] }), 5000); } catch (_) {}
 }
 
@@ -198,8 +202,9 @@ async function createOrConnectWallet(p) {
   return addr;
 }
 
-async function createWalletFlow() {
-  const box = modal(`<h3>Create your 1Shot wallet</h3>
+async function createWalletFlow(opts) {
+  const options = opts || {};
+  const box = modal(`<h3>${options.thenBuy ? 'Create your 1Shot wallet to buy USDC' : 'Create your 1Shot wallet'}</h3>
     <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">AssetPulse uses 1Shot for your embedded wallet. Approve wallet creation once with your passkey. Your wallet is created for <b>USDC on Arbitrum One (chain 42161)</b> only — no other network assets.</p>
     <div class="ap-os-embed" data-os-embed></div>
     <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
@@ -208,6 +213,7 @@ async function createWalletFlow() {
   const stateEl = box.querySelector('[data-os-state]');
   box.querySelector('[data-os-close]').onclick = () => box.remove();
   const p = await ensureProxy(host);
+  if (p) { try { await p.rpc('unfocusWallet', {}); } catch (_) {} }
   stateEl.textContent = p ? 'Tap “Approve with passkey” to create your 1Shot wallet.' : 'Embedded wallet unavailable — open wallet.1shotapi.com.';
   box.querySelector('[data-os-create]').onclick = async () => {
     if (!p) return;
@@ -218,11 +224,11 @@ async function createWalletFlow() {
       walletState.address = addr;
       walletState.balance = Number(r && (r.balance_usdc ?? r.balance_usdt)) || 0;
       walletState.credited = Number(r && (r.credited_usdc ?? r.credited_usdt)) || 0;
-      await configureWallet(p);
       stateEl.textContent = '1Shot wallet ready: ' + addr.slice(0, 6) + '…' + addr.slice(-4);
       toast('1Shot wallet created and linked to your account.', 'ok');
-      setTimeout(() => { box.remove(); renderAll(true); }, 700);
-      setTimeout(() => { renderAll(true); }, 1600);
+      try { box.remove(); } catch (_) {}
+      renderAll(true);
+      if (options.thenBuy) setTimeout(() => { openOneShotOnramp(options.amount).catch(() => {}); }, 350);
     } catch (e) {
       stateEl.textContent = (e && e.message) || 'Wallet creation was cancelled.';
     }
@@ -348,6 +354,16 @@ function nativeExternalBridge() {
   return null;
 }
 
+function isStandalonePwa() {
+  try {
+    if (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: fullscreen)').matches || window.matchMedia('(display-mode: minimal-ui)').matches)) return true;
+    if (navigator.standalone === true) return true;
+    if (nativeExternalBridge()) return true;
+    if (/AssetpulseApp/i.test(navigator.userAgent || '')) return true;
+  } catch (_) {}
+  return false;
+}
+
 function openExternalProvider(url, preOpenedWindow) {
   /* In the Assetpulse Android app, ask the native layer to open the system
      browser outside the app. On the web this is a normal new browser tab. */
@@ -383,13 +399,18 @@ function openExternalProvider(url, preOpenedWindow) {
   return false;
 }
 
-/* Open the built-in 1Shot Circle onramp (USDC on Arbitrum One) from the
-   embedded wallet. Calls the official host RPC `onramp` on the unlocked
-   wallet; if the in-wallet popup is blocked (installed PWA / Android), falls
-   back to the server-minted Circle onramp page in the external browser. */
+/* Open the Circle onramp session minted by the 1Shot relayer for the user's
+   1Shot USDC Arbitrum wallet. Always opened as a top-level page (external
+   browser on Android / installed PWA) so Circle's KYC + card/bank flow never
+   hits the nested-iframe popup restriction. */
 async function openCircleOnrampTab(amountHint) {
+  const standalone = isStandalonePwa();
+  const native = nativeExternalBridge();
   let preTab = null;
-  if (!nativeExternalBridge()) {
+  /* Pre-open a tab on the click gesture only in a normal desktop/mobile tab.
+     In an installed PWA a popup escapes to the system browser and loses its
+     handle, so mint the session first and then open it top-level. */
+  if (!standalone && !native) {
     try { preTab = window.open('about:blank', '_blank'); } catch (_) { preTab = null; }
   }
   try {
@@ -398,13 +419,15 @@ async function openCircleOnrampTab(amountHint) {
     if (!url || !/^https?:\/\//i.test(url)) throw new Error((r && r.error) || 'Could not start the onramp.');
     const opened = openExternalProvider(url, preTab);
     preTab = null;
-    if (opened) {
-      toast('Circle onramp opened in your browser — verify KYC and buy USDC on Arbitrum. Your wallet balance updates automatically.', 'ok');
-      startIncomingWatch(Number(walletState.balance) || 0, 'Circle onramp');
-      return true;
+    if (!opened) {
+      /* Last resort: navigate this top-level page to the Circle onramp. */
+      try { location.href = url; return true; } catch (_) {}
+      toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
+      return false;
     }
-    toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
-    return false;
+    toast('Circle onramp opened — verify KYC and buy USDC on Arbitrum. Your 1Shot wallet balance updates automatically.', 'ok');
+    startIncomingWatch(Number(walletState.balance) || 0, 'Circle onramp');
+    return true;
   } catch (e) {
     try { if (preTab && !preTab.closed) preTab.close(); } catch (_) {}
     throw e;
@@ -414,9 +437,27 @@ async function openCircleOnrampTab(amountHint) {
 async function openOneShotOnramp(amountHint) {
   injectCss();
   await loadWallet(true);
-  if (!walletState.address) { createWalletFlow(); return; }
+  if (!walletState.address) { createWalletFlow({ thenBuy: true, amount: amountHint }); return; }
   const amountStr = amountHint && Number(amountHint) > 0 ? String(Math.round(Number(amountHint) * 100) / 100) : '';
   const baseline = Number(walletState.balance) || 0;
+  /* Installed PWA / Android app: the embedded 1Shot wallet's Circle onramp
+     uses a popup, which Android blocks inside a standalone PWA ("Popups
+     escape to the system browser..."). Use the 1Shot relayer's top-level
+     Circle onramp page for the user's wallet instead. */
+  if (isStandalonePwa()) {
+    try {
+      const stateBox = modal(`<h3>Opening Circle onramp…</h3>
+        <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Buy <b>USDC on Arbitrum One</b> with card or bank transfer. Circle verifies your identity (KYC) and delivers USDC straight to your 1Shot wallet.</p>
+        <div class="ap-os-row"><span class="ap-os-pill">Wallet: ${esc(walletState.address.slice(0, 6) + '…' + walletState.address.slice(-4))}</span><span class="ap-os-pill">USDC · Arbitrum One</span></div>
+        <div class="ap-os-state" data-os-onramp-state>Preparing your onramp session…</div>`);
+      await openCircleOnrampTab(amountStr);
+      try { stateBox.remove(); } catch (_) {}
+    } catch (e) {
+      document.querySelectorAll('.ap-os-modal').forEach((m) => { try { m.remove(); } catch (_) {} });
+      toast((e && e.message) || 'Onramp unavailable right now.', 'err');
+    }
+    return;
+  }
   /* On the full-screen 1Shot wallet page the wallet is already embedded and
      usually unlocked — drive its onramp directly instead of opening a second one. */
   if (location.pathname.indexOf('oneshot-wallet') >= 0 && proxy && proxyReady) {
@@ -810,12 +851,9 @@ function oneShotCardHtml(compact, opts) {
 }
 
 function wireCard(root) {
-  root.querySelectorAll('[data-os-create]').forEach((b) => { b.onclick = createWalletFlow; });
+  root.querySelectorAll('[data-os-create]').forEach((b) => { b.onclick = () => createWalletFlow(); });
   root.querySelectorAll('[data-os-buy]').forEach((b) => {
-    b.onclick = () => {
-      if (!walletState.address) { openOneShotWalletTab(); return; }
-      openOneShotOnramp();
-    };
+    b.onclick = () => { openOneShotOnramp(); };
   });
   root.querySelectorAll('[data-os-backup]').forEach((b) => { b.onclick = () => openBackupModal(); });
   root.querySelectorAll('[data-os-send-open]').forEach((b) => {
@@ -1182,7 +1220,7 @@ window.__apOneShotSignup = oneshotSignupCreate;
 window.__apOneShotLogin = oneshotLogin;
 
 window.addEventListener('ap:oneshot-open', () => openOneShotWalletTab());
-window.addEventListener('ap:oneshot-buy', () => openOneShotWalletTab());
+window.addEventListener('ap:oneshot-buy', () => openOneShotOnramp());
 const mo = new MutationObserver(() => renderAll(false));
 try { mo.observe(document.body, { childList: true, subtree: true }); } catch (_) {}
 let lastPath = location.pathname;
