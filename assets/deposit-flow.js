@@ -20,7 +20,8 @@ const FALLBACK = {
 const COINS = [
   { value: 'USDT', label: 'USDT', sub: 'Tether USD' },
   { value: 'BTC', label: 'BTC', sub: 'Bitcoin' },
-  { value: 'ETH', label: 'ETH', sub: 'Ethereum' }
+  { value: 'ETH', label: 'ETH', sub: 'Ethereum' },
+  { value: '1SHOT', label: '1Shot wallet', sub: 'Embedded wallet · Arbitrum' }
 ];
 const NETWORKS = {
   USDT: [
@@ -38,6 +39,9 @@ const NETWORKS = {
     { value: 'ethereum', label: 'Ethereum', sub: 'ETH · ERC20', icon: 'ET' },
     { value: 'arb', label: 'Arbitrum One', sub: 'ETH · Arbitrum', icon: 'AR' },
     { value: 'base', label: 'Base', sub: 'ETH · Base', icon: 'BA' }
+  ],
+  '1SHOT': [
+    { value: 'arb', label: 'Arbitrum One', sub: 'USDT · 1Shot embedded wallet', icon: '1S' }
   ]
 };
 const NETWORK_LABEL = {
@@ -421,7 +425,7 @@ export async function renderDepositView() {
       const sv = JSON.parse(rawSaved);
       if (sv && Date.now() - Number(sv.ts || 0) < 45 * 60 * 1000) {
         if (sv.currency && CURRENCIES.some((c) => c.code === sv.currency)) state.currency = sv.currency;
-        if (['USDT', 'BTC', 'ETH'].includes(sv.coin)) state.coin = sv.coin;
+        if (['USDT', 'BTC', 'ETH', '1SHOT'].includes(sv.coin)) state.coin = sv.coin;
         if (sv.network) state.network = sv.network;
         if (sv.amountUsd) state.amountUsd = String(sv.amountUsd);
         if (sv.provider) state.provider = sv.provider;
@@ -511,10 +515,7 @@ export async function renderDepositView() {
     const nets = networksForCoin(state.coin);
     if (!nets.some((n) => n.value === state.network)) state.network = nets[0].value;
     host.innerHTML = `<div class="ap-fund-page ap-fund-v2">
-      <section class="ap-fund-hero">
-        <h1 class="display">${esc(L(lang, 'Fund Account', 'Financiar Conta'))}</h1>
-        <p>${esc(L(lang, 'Buy & send crypto instantly via embedded exchange integration. Deposit directly to your secure balance.', 'Compre e envie cripto instantaneamente via integração de exchange incorporada. Deposite diretamente no seu saldo seguro.'))}</p>
-      </section>
+      <section class="ap-fund-hero" data-oneshot-hero></section>
       <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
       <div class="ap-fund-card">
         <div data-cur-host></div>
@@ -558,6 +559,7 @@ export async function renderDepositView() {
         state.coin = v;
         const list = networksForCoin(v);
         state.network = list[0].value;
+        if (v === '1SHOT') { try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {} }
         renderStep1();
       }
     });

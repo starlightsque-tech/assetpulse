@@ -1,4 +1,4 @@
-var AP_BUILD_VERSION = '2026.12.20-1145';
+var AP_BUILD_VERSION = '2026.12.20-2100';
 var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require : typeof Proxy !== "undefined" ? new Proxy(x, {
   get: (a, b2) => (typeof require !== "undefined" ? require : a)[b2]
 }) : x)(function(x) {
@@ -16620,8 +16620,19 @@ async function featureAdminRoutes(ctx) {
     });
     if (ctx.url.searchParams.get("summary") === "1") {
       const counts2 = await apAdminPendingDepositCounts(env);
+      let unseen2 = 0;
+      try {
+        await env.DB.prepare("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {});
+        const ur2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE seen_at IS NULL AND LOWER(COALESCE(status,'')) IN ('approved','completed','credited')").first();
+        unseen2 = Number(ur2 && ur2.n) || 0;
+        const or2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+        const dr2 = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+        unseen2 += Number(or2 && or2.n) || 0;
+        unseen2 += Number(dr2 && dr2.n) || 0;
+      } catch (_) {}
       return json4({
         ok: true,
+        unseen_count: unseen2,
         pending_count: counts2.total,
         awaiting_review: counts2.total,
         crypto_slip_pending: counts2.crypto_slip,
@@ -16641,9 +16652,20 @@ async function featureAdminRoutes(ctx) {
     ).bind(...status ? [status] : []).all();
     const counts = await apAdminPendingDepositCounts(env);
     const rows = (results || []).map((r) => Object.assign({}, r, { status: apCanonicalDepositStatus(r.status, r.credited_at ? 1 : 0) }));
+    let unseen = 0;
+    try {
+      await env.DB.prepare("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {});
+      const ur = await env.DB.prepare("SELECT COUNT(*) AS n FROM deposits WHERE seen_at IS NULL AND LOWER(COALESCE(status,'')) IN ('approved','completed','credited')").first();
+      unseen = Number(ur && ur.n) || 0;
+      const or = await env.DB.prepare("SELECT COUNT(*) AS n FROM oneshot_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+      const dr = await env.DB.prepare("SELECT COUNT(*) AS n FROM direct_deposits WHERE status = 'CREDITED'").first().catch(() => null);
+      unseen += Number(or && or.n) || 0;
+      unseen += Number(dr && dr.n) || 0;
+    } catch (_) {}
     return json4({
       ok: true,
       deposits: rows,
+      unseen_count: unseen,
       pending_count: counts.total,
       awaiting_review: counts.total,
       generic_pending: counts.generic,
@@ -33104,6 +33126,499 @@ async function apTronAutoRoutes(ctx) {
   return null;
 }
 
+
+/* =========================================================================
+   1Shot embedded wallet + direct BTC/ETH deposit verification + admin seen
+   ========================================================================= */
+var AP_ONE_ETH_RPC = ["https://ethereum-rpc.publicnode.com", "https://eth.llamarpc.com", "https://1rpc.io/eth"];
+var AP_ONE_ARB_RPC = ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com", "https://1rpc.io/arb"];
+var AP_ONE_USDT_ARB = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9";
+var AP_ONE_TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+var AP_ONE_ADMIN_EVM = "0x72DC44Ca787d83F28349F658F63F2F0daA76c316";
+var AP_ONE_ADMIN_BTC = "bc1qgulrm6namfdzczagdww6mfsps07379297z302f";
+var apOneSchemaReady = false;
+async function apOneEnsureSchema(env) {
+  if (apOneSchemaReady) return;
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS oneshot_wallets (
+       user_id BIGINT PRIMARY KEY,
+       address TEXT NOT NULL,
+       wallet_id TEXT,
+       chain_id INTEGER NOT NULL DEFAULT 42161,
+       created_at TEXT DEFAULT (datetime('now')),
+       updated_at TEXT DEFAULT (datetime('now'))
+     )`,
+    `CREATE TABLE IF NOT EXISTS oneshot_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id BIGINT NOT NULL,
+       tx_hash TEXT NOT NULL UNIQUE,
+       from_address TEXT,
+       to_address TEXT,
+       amount_usdt DOUBLE PRECISION NOT NULL DEFAULT 0,
+       status TEXT NOT NULL DEFAULT 'PENDING',
+       reason TEXT,
+       created_at TEXT DEFAULT (datetime('now')),
+       confirmed_at TEXT,
+       credited_at TEXT
+     )`,
+    `CREATE TABLE IF NOT EXISTS direct_deposits (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       user_id BIGINT NOT NULL,
+       asset TEXT NOT NULL,
+       network TEXT NOT NULL,
+       tx_hash TEXT NOT NULL,
+       from_address TEXT,
+       to_address TEXT,
+       amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+       confirmations INTEGER NOT NULL DEFAULT 0,
+       status TEXT NOT NULL DEFAULT 'SUBMITTED',
+       reason TEXT,
+       explorer_url TEXT,
+       created_at TEXT DEFAULT (datetime('now')),
+       updated_at TEXT DEFAULT (datetime('now')),
+       credited_at TEXT,
+       expires_at TEXT,
+       UNIQUE(asset, network, tx_hash)
+     )`,
+    `ALTER TABLE deposits ADD COLUMN IF NOT EXISTS seen_at TEXT`,
+    `CREATE INDEX IF NOT EXISTS ix_direct_deposits_user ON direct_deposits (user_id, id DESC)`,
+    `CREATE INDEX IF NOT EXISTS ix_direct_deposits_status ON direct_deposits (status, id DESC)`,
+    `CREATE INDEX IF NOT EXISTS ix_oneshot_deposits_user ON oneshot_deposits (user_id, id DESC)`,
+    `CREATE INDEX IF NOT EXISTS ix_oneshot_deposits_status ON oneshot_deposits (status, id DESC)`
+  ];
+  for (const sql of stmts) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
+  apOneSchemaReady = true;
+}
+function apOneAddr(v) { return String(v || "").trim(); }
+function apOneAdminEvm(env) { return apOneAddr(env && env.ARBITRUM_USDT_ADMIN_ADDRESS) || apOneAddr(env && env.ETH_ADMIN_ADDRESS) || AP_ONE_ADMIN_EVM; }
+function apOneAdminBtc(env) { return apOneAddr(env && env.BTC_ADMIN_ADDRESS) || apOneAddr(env && env.ADMIN_BTC_WALLET) || AP_ONE_ADMIN_BTC; }
+function apOneUsdtContract(env) { return apOneAddr(env && env.USDT_ARBITRUM_CONTRACT) || AP_ONE_USDT_ARB; }
+async function apOneRpc(rpcs, method, params, timeoutMs = 9000) {
+  for (const url of rpcs) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), timeoutMs);
+      const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: ctl.signal });
+      clearTimeout(t);
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (d && d.result !== undefined && d.result !== null) return d.result;
+    } catch (_) {}
+  }
+  return null;
+}
+function apOnePad(addr) { return "0x" + String(addr || "").toLowerCase().replace(/^0x/, "").padStart(64, "0"); }
+function apOneHexToNum(h) { try { return Number(BigInt(h || "0x0")); } catch (_) { return 0; } }
+function apOneHexToBig(h) { try { return BigInt(h || "0x0"); } catch (_) { return 0n; } }
+async function apOneArbUsdtBalance(env, address) {
+  const addr = apOneAddr(address);
+  if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) return 0;
+  const data = "0x70a08231" + apOnePad(addr).slice(2);
+  const res = await apOneRpc(AP_ONE_ARB_RPC, "eth_call", [{ to: apOneUsdtContract(env), data }, "latest"]);
+  if (!res) return 0;
+  const raw = apOneHexToBig(res);
+  return Number(raw) / 1e6;
+}
+async function apOneWithTx(env, fn) {
+  const db = env.DB;
+  if (db && db.__apPg && db.sql && typeof db.sql.begin === "function") {
+    return await db.sql.begin(async (tx) => {
+      const q = async (sql, params = []) => { const out = await tx.unsafe(translateSql(sql), params); return Array.isArray(out) ? out : []; };
+      return await fn(q);
+    });
+  }
+  const q = async (sql, params = []) => {
+    const st = env.DB.prepare(sql).bind(...params);
+    if (/^\s*SELECT/i.test(sql)) return (await st.all()).results || [];
+    const r = await st.run();
+    if (r && Array.isArray(r.results) && r.results.length) return r.results;
+    return r && r.meta && r.meta.last_row_id ? [{ id: r.meta.last_row_id }] : [];
+  };
+  return await fn(q);
+}
+async function apOneNotifyCredit(env, userId, asset, amount, network, txHash) {
+  try {
+    await notify(env, userId, {
+      title: "Deposit credited",
+      body: `${Number(amount).toFixed(asset === "USDT" ? 2 : 6)} ${asset} was credited to your ${asset} balance (${network} · TXID ${String(txHash).slice(0, 10)}…).`,
+      kind: "success", action_url: "/dashboard", action_lbl: "Open dashboard"
+    });
+  } catch (_) {}
+  try {
+    const u = await env.DB.prepare("SELECT username, email, full_name FROM users WHERE id = ?").bind(userId).first().catch(() => null);
+    await notifyAdminsDeposit(env, {
+      title: "Deposit credited automatically",
+      body: `${u ? (u.username || u.email) : "user #" + userId} · ${Number(amount)} ${asset} on ${network} · TX ${String(txHash).slice(0, 14)}… credited`,
+      actionUrl: "/admin?tab=deposits", actionLbl: "View deposits",
+      tgHtml: `<b>Deposit credited automatically</b>\nUser: ${esc(u ? (u.username || u.email) : "#" + userId)}\nAmount: <b>${esc(String(amount))} ${esc(asset)}</b>\nNetwork: ${esc(network)}\nTX: <code>${esc(txHash)}</code>`
+    });
+  } catch (_) {}
+}
+async function apOneVerifyArbTx(env, row) {
+  const receipt = await apOneRpc(AP_ONE_ARB_RPC, "eth_getTransactionReceipt", [row.tx_hash]);
+  if (!receipt) return { ok: false, pending: true, status: "CHECKING", reason: "Arbitrum RPC did not return a receipt yet" };
+  if (String(receipt.status || "") !== "0x1") {
+    await env.DB.prepare("UPDATE oneshot_deposits SET status = 'REJECTED', reason = ? WHERE id = ? AND status <> 'CREDITED'").bind("Transaction failed on Arbitrum", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "Transaction failed on Arbitrum" };
+  }
+  const blockNum = apOneHexToNum(receipt.blockNumber);
+  const headHex = await apOneRpc(AP_ONE_ARB_RPC, "eth_blockNumber", []);
+  const head = apOneHexToNum(headHex);
+  const conf = head && blockNum ? Math.max(0, head - blockNum + 1) : 1;
+  const contract = apOneUsdtContract(env).toLowerCase();
+  const admin = apOneAdminEvm(env).toLowerCase();
+  const from = String(row.from_address || "").toLowerCase();
+  let total = 0n;
+  let matched = 0;
+  for (const log of (receipt.logs || [])) {
+    if (String(log.address || "").toLowerCase() !== contract) continue;
+    const topics = log.topics || [];
+    if (String(topics[0] || "").toLowerCase() !== AP_ONE_TRANSFER_TOPIC) continue;
+    const lf = "0x" + String(topics[1] || "").slice(-40).toLowerCase();
+    const lt = "0x" + String(topics[2] || "").slice(-40).toLowerCase();
+    if (lf !== from) continue;
+    if (lt !== admin) continue;
+    total += apOneHexToBig(log.data);
+    matched += 1;
+  }
+  if (!matched || total <= 0n) {
+    await env.DB.prepare("UPDATE oneshot_deposits SET status = 'REJECTED', reason = ? WHERE id = ? AND status <> 'CREDITED'").bind("No USDT Arbitrum transfer from your 1Shot wallet to the AssetPulse admin address in this transaction", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "No matching USDT transfer to the admin address" };
+  }
+  const amount = Number(total) / 1e6;
+  const amountStr = String(Math.round(amount * 1e6) / 1e6);
+  await env.DB.prepare("UPDATE oneshot_deposits SET amount_usdt = ?, to_address = ?, confirmations = ?, status = CASE WHEN status = 'PENDING' THEN 'CONFIRMED' ELSE status END, confirmed_at = COALESCE(confirmed_at, datetime('now')) WHERE id = ?").bind(amount, admin, conf, row.id).run().catch(() => {});
+  const out = await apOneWithTx(env, async (q) => {
+    const cur = await q("SELECT * FROM oneshot_deposits WHERE id = ? FOR UPDATE", [row.id]);
+    const c = cur[0];
+    if (!c) return { credited: false, error: "not found" };
+    if (String(c.status) === "CREDITED") return { credited: true, already: true, amount: Number(c.amount_usdt) || amount };
+    const upd = await q("UPDATE oneshot_deposits SET status = 'CREDITED', credited_at = datetime('now'), amount_usdt = ?, reason = ? WHERE id = ? AND status IN ('PENDING','CONFIRMED') RETURNING id", [amount, "Verified on Arbitrum · USDT Transfer log exact amount", row.id]);
+    if (!upd.length) return { credited: true, already: true, amount: Number(c.amount_usdt) || amount };
+    const led = await q("SELECT id FROM ledger WHERE entry_type = 'ONESHOT_DEPOSIT' AND tx_hash = ? LIMIT 1", [row.tx_hash]);
+    if (!led.length) {
+      await q("INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at) VALUES (?, 'deposit', 'ONESHOT_DEPOSIT', ?, 'USDT', ?, 'ONESHOT_DEPOSIT', ?, ?, 'oneshot-auto', datetime('now'))", [row.user_id, amount, "1Shot wallet USDT Arbitrum deposit " + String(row.tx_hash).slice(0, 12) + "… (exact on-chain amount)", row.id, row.tx_hash]);
+      await apBalanceCreditQ(q, row.user_id, "USDT", amount);
+    }
+    await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?", [row.user_id]);
+    return { credited: true, already: false, amount };
+  });
+  if (out && out.credited) {
+    if (!out.already) await apOneNotifyCredit(env, row.user_id, "USDT", amount, "Arbitrum", row.tx_hash);
+    return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, balance_usdt: await apOneArbUsdtBalance(env, row.from_address), already: !!out.already };
+  }
+  return { ok: false, status: "CHECKING", reason: out && out.error || "Credit transaction failed" };
+}
+async function apOneVerifyBtc(env, row) {
+  const admin = apOneAdminBtc(env);
+  let tx, st;
+  try {
+    const [r1, r2] = await Promise.all([
+      fetch("https://mempool.space/api/tx/" + encodeURIComponent(row.tx_hash)),
+      fetch("https://mempool.space/api/tx/" + encodeURIComponent(row.tx_hash) + "/status")
+    ]);
+    if (!r1.ok || !r2.ok) {
+      if (r1.status === 404 || r2.status === 404) {
+        await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Transaction not found on Bitcoin mainnet", row.id).run().catch(() => {});
+        return { ok: false, status: "REJECTED", reason: "Transaction not found on Bitcoin mainnet" };
+      }
+      return { ok: false, status: "CHECKING", reason: "mempool.space unavailable — retry" };
+    }
+    tx = await r1.json(); st = await r2.json();
+  } catch (_) { return { ok: false, status: "CHECKING", reason: "mempool.space timeout — retry" }; }
+  const conf = Number(st && st.confirmations) || 0;
+  let sats = 0;
+  for (const v of (tx && tx.vout) || []) {
+    if (String(v && v.scriptpubkey_address || "") === admin) sats += Number(v && v.value) || 0;
+  }
+  if (!(sats > 0)) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("No output pays the AssetPulse BTC admin address", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "No output pays the AssetPulse BTC admin address" };
+  }
+  const amount = Math.round((sats / 1e8) * 1e8) / 1e8;
+  const status = st && st.confirmed && conf >= 2 ? "CONFIRMING" : "CONFIRMING";
+  if (!(st && st.confirmed) || conf < 2) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = ?, confirmations = ?, amount = ?, to_address = ?, explorer_url = ?, reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("CONFIRMING", conf, amount, admin, "https://mempool.space/tx/" + row.tx_hash, `Confirming ${conf}/2`, row.id).run().catch(() => {});
+    return { ok: false, status: "CONFIRMING", confirmations: conf, required: 2, amount, reason: `Confirming ${conf}/2` };
+  }
+  const out = await apOneWithTx(env, async (q) => {
+    const cur = await q("SELECT * FROM direct_deposits WHERE id = ? FOR UPDATE", [row.id]);
+    const c = cur[0];
+    if (!c) return { credited: false };
+    if (String(c.status) === "CREDITED") return { credited: true, already: true };
+    const upd = await q("UPDATE direct_deposits SET status = 'CREDITED', confirmations = ?, amount = ?, to_address = ?, explorer_url = ?, credited_at = datetime('now'), updated_at = datetime('now'), reason = ? WHERE id = ? AND status <> 'CREDITED' RETURNING id", [conf, amount, admin, "https://mempool.space/tx/" + row.tx_hash, "Verified on Bitcoin mainnet · " + conf + " confirmations", row.id]);
+    if (!upd.length) return { credited: true, already: true };
+    const led = await q("SELECT id FROM ledger WHERE entry_type = 'DIRECT_DEPOSIT' AND tx_hash = ? LIMIT 1", [row.tx_hash]);
+    if (!led.length) {
+      await q("INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at) VALUES (?, 'deposit', 'DIRECT_DEPOSIT', ?, 'BTC', ?, 'DIRECT_DEPOSIT', ?, ?, 'btc-auto', datetime('now'))", [row.user_id, amount, "Bitcoin direct deposit " + String(row.tx_hash).slice(0, 12) + "… (exact on-chain amount)", row.id, row.tx_hash]);
+      await apBalanceCreditQ(q, row.user_id, "BTC", amount);
+    }
+    await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?", [row.user_id]);
+    return { credited: true, already: false };
+  });
+  if (out && out.credited) {
+    if (!out.already) await apOneNotifyCredit(env, row.user_id, "BTC", amount, "Bitcoin", row.tx_hash);
+    return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, explorer_url: "https://mempool.space/tx/" + row.tx_hash, already: !!out.already };
+  }
+  return { ok: false, status: "CHECKING", reason: "Credit failed — retry" };
+}
+async function apOneEthChainCheck(env, rpcs, row, chainName, chainId) {
+  const admin = apOneAdminEvm(env);
+  const tx = await apOneRpc(rpcs, "eth_getTransactionByHash", [row.tx_hash]);
+  if (!tx) return { found: false };
+  const receipt = await apOneRpc(rpcs, "eth_getTransactionReceipt", [row.tx_hash]);
+  if (!receipt) return { found: true, pending: true };
+  if (String(receipt.status || "") !== "0x1") return { found: true, failed: true };
+  const to = String(tx.to || "").toLowerCase();
+  if (to !== admin.toLowerCase()) return { found: true, wrongTo: true, to };
+  const value = apOneHexToBig(tx.value);
+  if (!(value > 0n)) return { found: true, zero: true };
+  const blockNum = apOneHexToNum(receipt.blockNumber);
+  const head = apOneHexToNum(await apOneRpc(rpcs, "eth_blockNumber", []));
+  const conf = head && blockNum ? Math.max(0, head - blockNum + 1) : 0;
+  const amount = Number(value) / 1e18;
+  return { found: true, ok: true, chain: chainName, chainId, confirmations: conf, amount: Math.round(amount * 1e8) / 1e8, from: String(tx.from || "").toLowerCase(), to: admin };
+}
+async function apOneVerifyEth(env, row) {
+  const eth = await apOneEthChainCheck(env, AP_ONE_ETH_RPC, row, "Ethereum", 1);
+  if (eth.failed) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Transaction failed on Ethereum", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "Transaction failed on Ethereum" };
+  }
+  if (eth.wrongTo) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("ETH was not sent to the AssetPulse ETH admin address", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "ETH was not sent to the AssetPulse ETH admin address" };
+  }
+  if (eth.zero) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Zero-value ETH transaction", row.id).run().catch(() => {});
+    return { ok: false, status: "REJECTED", reason: "Zero-value ETH transaction" };
+  }
+  let chosen = null;
+  if (eth.found && eth.ok) chosen = eth;
+  if (!chosen) {
+    /* Safety: same admin address on Arbitrum — if ETH arrived there, credit ETH and mark wrong-network warning. */
+    const arb = await apOneEthChainCheck(env, AP_ONE_ARB_RPC, row, "Arbitrum", 42161);
+    if (arb.found && arb.ok) chosen = { ...arb, warning: "ETH was sent on Arbitrum (wrong network) — credited as ETH with warning" };
+  }
+  if (!chosen) {
+    if (eth.found && eth.pending) {
+      await env.DB.prepare("UPDATE direct_deposits SET status = 'CHECKING', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Waiting for Ethereum receipt", row.id).run().catch(() => {});
+      return { ok: false, status: "CHECKING", reason: "Waiting for Ethereum receipt" };
+    }
+    const expired = row.expires_at && Date.parse(String(row.expires_at).replace(" ", "T") + "Z") < Date.now();
+    if (expired) {
+      await env.DB.prepare("UPDATE direct_deposits SET status = 'REJECTED', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Expired after 24h — transaction not found", row.id).run().catch(() => {});
+      return { ok: false, status: "REJECTED", reason: "Expired after 24h — transaction not found" };
+    }
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'CHECKING', reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind("Transaction not found yet — checking", row.id).run().catch(() => {});
+    return { ok: false, status: "CHECKING", reason: "Transaction not found yet — checking" };
+  }
+  const conf = chosen.confirmations || 0;
+  const amount = chosen.amount;
+  const net = chosen.chain === "Arbitrum" ? "Arbitrum" : "Ethereum";
+  if (conf < 12) {
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'CONFIRMING', network = ?, confirmations = ?, amount = ?, from_address = ?, to_address = ?, explorer_url = ?, reason = ?, updated_at = datetime('now') WHERE id = ? AND status <> 'CREDITED'").bind(net, conf, amount, chosen.from || null, chosen.to || null, chosen.chain === "Arbitrum" ? "https://arbiscan.io/tx/" + row.tx_hash : "https://etherscan.io/tx/" + row.tx_hash, chosen.warning || `Confirming ${conf}/12`, row.id).run().catch(() => {});
+    return { ok: false, status: "CONFIRMING", confirmations: conf, required: 12, amount, network: net, reason: chosen.warning || `Confirming ${conf}/12` };
+  }
+  const explorer = chosen.chain === "Arbitrum" ? "https://arbiscan.io/tx/" + row.tx_hash : "https://etherscan.io/tx/" + row.tx_hash;
+  const out = await apOneWithTx(env, async (q) => {
+    const cur = await q("SELECT * FROM direct_deposits WHERE id = ? FOR UPDATE", [row.id]);
+    const c = cur[0];
+    if (!c) return { credited: false };
+    if (String(c.status) === "CREDITED") return { credited: true, already: true };
+    const upd = await q("UPDATE direct_deposits SET status = 'CREDITED', network = ?, confirmations = ?, amount = ?, from_address = ?, to_address = ?, explorer_url = ?, credited_at = datetime('now'), updated_at = datetime('now'), reason = ? WHERE id = ? AND status <> 'CREDITED' RETURNING id", [net, conf, amount, chosen.from || null, chosen.to || null, explorer, chosen.warning || "Verified on Ethereum mainnet · " + conf + " confirmations", row.id]);
+    if (!upd.length) return { credited: true, already: true };
+    const led = await q("SELECT id FROM ledger WHERE entry_type = 'DIRECT_DEPOSIT' AND tx_hash = ? LIMIT 1", [row.tx_hash]);
+    if (!led.length) {
+      await q("INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, entry_type, reference_id, tx_hash, reviewer_id, created_at) VALUES (?, 'deposit', 'DIRECT_DEPOSIT', ?, 'ETH', ?, 'DIRECT_DEPOSIT', ?, ?, 'eth-auto', datetime('now'))", [row.user_id, amount, "ETH direct deposit " + String(row.tx_hash).slice(0, 12) + "… (exact on-chain amount" + (chosen.warning ? " · wrong network Arbitrum" : "") + ")", row.id, row.tx_hash]);
+      await apBalanceCreditQ(q, row.user_id, "ETH", amount);
+    }
+    await q("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?", [row.user_id]);
+    return { credited: true, already: false };
+  });
+  if (out && out.credited) {
+    if (!out.already) await apOneNotifyCredit(env, row.user_id, "ETH", amount, net, row.tx_hash);
+    return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, network: net, warning: chosen.warning || null, explorer_url: explorer, already: !!out.already };
+  }
+  return { ok: false, status: "CHECKING", reason: "Credit failed — retry" };
+}
+async function apOneVerifyDirectRow(env, row) {
+  if (!row) return { ok: false, status: "REJECTED", reason: "Deposit not found" };
+  if (String(row.status) === "CREDITED") return { ok: true, status: "CREDITED", credited: true, amount: Number(row.amount) || 0, confirmations: Number(row.confirmations) || 0, network: row.network, explorer_url: row.explorer_url, warning: /wrong network/i.test(String(row.reason || "")) ? row.reason : null };
+  if (String(row.asset).toUpperCase() === "BTC") return apOneVerifyBtc(env, row);
+  return apOneVerifyEth(env, row);
+}
+async function apOneShotRoutes({ request, env, url, path, method, body, json, bad, ctx }) {
+  if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && path !== "/api/admin/deposits/seen-count") return null;
+  await apOneEnsureSchema(env);
+  if (path === "/api/oneshot/wallet" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const row = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    const balance = row && row.address ? await apOneArbUsdtBalance(env, row.address).catch(() => 0) : 0;
+    return json({ ok: true, wallet: row ? { user_id: row.user_id, address: row.address, wallet_id: row.wallet_id, chain_id: Number(row.chain_id) || 42161, created_at: row.created_at } : null, address: row ? row.address : null, balance_usdt: Math.round(balance * 1e6) / 1e6, admin_evm: apOneAdminEvm(env), usdt_contract: apOneUsdtContract(env), chain_id: 42161, chain: "Arbitrum" });
+  }
+  if (path === "/api/oneshot/wallet" && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body();
+    const addr = apOneAddr(b.address);
+    if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) return bad("Enter a valid EVM wallet address.", 400);
+    const walletId = b.walletId || b.wallet_id || null;
+    const ex = await env.DB.prepare("SELECT user_id FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    if (ex) await env.DB.prepare("UPDATE oneshot_wallets SET address = ?, wallet_id = COALESCE(?, wallet_id), chain_id = 42161, updated_at = datetime('now') WHERE user_id = ?").bind(addr, walletId, user.id).run();
+    else await env.DB.prepare("INSERT INTO oneshot_wallets (user_id, address, wallet_id, chain_id) VALUES (?, ?, ?, 42161)").bind(user.id, addr, walletId).run();
+    const balance = await apOneArbUsdtBalance(env, addr).catch(() => 0);
+    return json({ ok: true, address: addr, wallet_id: walletId, balance_usdt: Math.round(balance * 1e6) / 1e6, chain_id: 42161 });
+  }
+  if (path === "/api/oneshot/balance" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const row = await env.DB.prepare("SELECT address FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    if (!row) return json({ ok: true, address: null, balance_usdt: 0 });
+    const balance = await apOneArbUsdtBalance(env, row.address).catch(() => 0);
+    return json({ ok: true, address: row.address, balance_usdt: Math.round(balance * 1e6) / 1e6 });
+  }
+  if ((path === "/api/oneshot/verify-tx" || path === "/api/oneshot/send") && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body();
+    const txHash = String(b.txHash || b.tx_hash || "").trim();
+    if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) return bad("Enter a valid transaction hash (0x + 64 hex).", 400);
+    const wallet = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    if (!wallet || !wallet.address) return bad("Set up your 1Shot wallet first.", 400);
+    let row = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
+    if (row && Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+    if (!row) {
+      const ins = await env.DB.prepare("INSERT INTO oneshot_deposits (user_id, tx_hash, from_address, to_address, status) VALUES (?, ?, ?, ?, 'PENDING')").bind(user.id, txHash, wallet.address, apOneAdminEvm(env)).run().catch((e) => ({ error: e }));
+      if (ins && ins.error) {
+        row = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
+        if (!row) return bad("Could not record that transaction.", 500);
+        if (Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+      } else {
+        row = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE tx_hash = ?").bind(txHash).first();
+      }
+    }
+    if (String(row.status) === "CREDITED") {
+      return json({ ok: true, status: "CREDITED", credited: true, amount: Number(row.amount_usdt) || 0, already: true, balance_usdt: await apOneArbUsdtBalance(env, wallet.address).catch(() => 0), message: "Deposit already credited." });
+    }
+    const out = await apOneVerifyArbTx(env, row);
+    const fresh = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE id = ?").bind(row.id).first().catch(() => row);
+    return json({ ok: !!out.ok, ...out, tx_hash: txHash, deposit: fresh, message: out.ok ? `${Number(out.amount).toFixed(6)} USDT credited to your 1Shot wallet balance.` : (out.reason || "Checking transaction…") });
+  }
+  if (path === "/api/oneshot/status" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const txHash = String(url.searchParams.get("txHash") || url.searchParams.get("tx_hash") || "").trim();
+    const row = txHash ? await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE tx_hash = ? AND user_id = ?").bind(txHash, user.id).first().catch(() => null) : null;
+    if (!row) return json({ ok: true, status: "NOT_FOUND" });
+    if (String(row.status) === "PENDING" || String(row.status) === "CONFIRMED") {
+      const out = await apOneVerifyArbTx(env, row).catch(() => null);
+      if (out && out.ok) return json({ ok: true, status: "CREDITED", credited: true, amount: out.amount, deposit: await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE id = ?").bind(row.id).first().catch(() => row) });
+    }
+    return json({ ok: true, status: row.status, credited: String(row.status) === "CREDITED", amount: Number(row.amount_usdt) || 0, deposit: row });
+  }
+  if ((path === "/api/deposits/direct/submit" || path === "/api/deposits/verify-direct" || path === "/api/deposits/direct/verify") && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body();
+    const asset = String(b.network || b.asset || "").trim().toUpperCase() === "BTC" || String(b.asset || "").trim().toUpperCase() === "BTC" ? "BTC" : "ETH";
+    const txHash = String(b.txHash || b.tx_hash || b.txid || "").trim();
+    const okHash = asset === "BTC" ? /^[0-9a-fA-F]{64}$/.test(txHash) : /^0x[a-fA-F0-9]{64}$/.test(txHash);
+    if (!okHash) return bad(asset === "BTC" ? "Enter a valid Bitcoin transaction ID (64 hex characters)." : "Enter a valid Ethereum transaction hash (0x + 64 hex).", 400);
+    let row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
+    if (row && Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+    if (!row) {
+      const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+      const ins = await env.DB.prepare("INSERT INTO direct_deposits (user_id, asset, network, tx_hash, status, expires_at) VALUES (?, ?, ?, ?, 'SUBMITTED', ?)").bind(user.id, asset, asset === "BTC" ? "Bitcoin" : "Ethereum", txHash, exp).run().catch((e) => ({ error: e }));
+      if (ins && ins.error) {
+        row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
+        if (!row) return bad("Could not record that transaction.", 500);
+        if (Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+      } else {
+        row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ?").bind(txHash).first();
+      }
+    }
+    if (String(row.status) === "CREDITED") return json({ ok: true, status: "CREDITED", credited: true, amount: Number(row.amount) || 0, network: row.network, explorer_url: row.explorer_url, already: true, message: "Deposit already credited." });
+    await env.DB.prepare("UPDATE direct_deposits SET status = 'CHECKING', updated_at = datetime('now') WHERE id = ? AND status = 'SUBMITTED'").bind(row.id).run().catch(() => {});
+    const out = await apOneVerifyDirectRow(env, row);
+    const fresh = await env.DB.prepare("SELECT * FROM direct_deposits WHERE id = ?").bind(row.id).first().catch(() => row);
+    const msg = out.ok ? `${Number(out.amount).toFixed(asset === "BTC" ? 8 : 6)} ${asset} credited to your ${asset} balance.` : (out.reason || "Checking transaction…");
+    if (out.ok) { try { await notify(env, user.id, { title: "Deposit credited", body: msg, kind: "success", action_url: "/dashboard", action_lbl: "Open dashboard" }); } catch (_) {} }
+    return json({ ok: !!out.ok, ...out, deposit: fresh, required_confirmations: asset === "BTC" ? 2 : 12, message: msg });
+  }
+  if (path === "/api/deposits/direct/status" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const txHash = String(url.searchParams.get("txHash") || url.searchParams.get("tx_hash") || "").trim();
+    const row = txHash ? await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ? AND user_id = ?").bind(txHash, user.id).first().catch(() => null) : null;
+    if (!row) return json({ ok: true, status: "NOT_FOUND" });
+    if (!["CREDITED", "REJECTED"].includes(String(row.status))) {
+      const out = await apOneVerifyDirectRow(env, row).catch(() => null);
+      const fresh = await env.DB.prepare("SELECT * FROM direct_deposits WHERE id = ?").bind(row.id).first().catch(() => row);
+      return json({ ok: true, status: fresh.status, credited: String(fresh.status) === "CREDITED", confirmations: Number(fresh.confirmations) || 0, required: fresh.asset === "BTC" ? 2 : 12, amount: Number(fresh.amount) || 0, network: fresh.network, reason: fresh.reason, explorer_url: fresh.explorer_url, warning: /wrong network/i.test(String(fresh.reason || "")) ? fresh.reason : null, deposit: fresh, verified: out || null });
+    }
+    return json({ ok: true, status: row.status, credited: String(row.status) === "CREDITED", confirmations: Number(row.confirmations) || 0, required: row.asset === "BTC" ? 2 : 12, amount: Number(row.amount) || 0, network: row.network, reason: row.reason, explorer_url: row.explorer_url, warning: /wrong network/i.test(String(row.reason || "")) ? row.reason : null, deposit: row });
+  }
+  if (path === "/api/deposits/direct/list" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const { results } = await env.DB.prepare("SELECT * FROM direct_deposits WHERE user_id = ? ORDER BY id DESC LIMIT 50").bind(user.id).all().catch(() => ({ results: [] }));
+    return json({ ok: true, deposits: results || [] });
+  }
+  if (path === "/api/admin/deposits/mark-seen" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const id = Number(b.id);
+    const table = b.table === "oneshot" ? "oneshot_deposits" : b.table === "direct" ? "direct_deposits" : "deposits";
+    if (table !== "deposits") {
+      await env.DB.prepare(`UPDATE ${table} SET seen_at = datetime('now') WHERE id = ?`).bind(id).run().catch(async () => {
+        await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS seen_at TEXT`).run().catch(() => {});
+        await env.DB.prepare(`UPDATE ${table} SET seen_at = datetime('now') WHERE id = ?`).bind(id).run().catch(() => {});
+      });
+    } else {
+      await env.DB.prepare("UPDATE deposits SET seen_at = datetime('now') WHERE id = ?").bind(id).run();
+    }
+    return json({ ok: true, id, table, message: "Deposit marked as seen." });
+  }
+  if (path === "/api/admin/deposits/mark-all-seen" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const r = await env.DB.prepare("UPDATE deposits SET seen_at = datetime('now') WHERE seen_at IS NULL AND LOWER(COALESCE(status,'')) IN ('approved','completed','credited')").run().catch(() => ({ meta: {} }));
+    for (const t of ["oneshot_deposits", "direct_deposits"]) {
+      await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS seen_at TEXT`).run().catch(() => {});
+      await env.DB.prepare(`UPDATE ${t} SET seen_at = datetime('now') WHERE seen_at IS NULL`).run().catch(() => {});
+    }
+    return json({ ok: true, updated: Number(r && r.meta && r.meta.changes) || 0, message: "All settled deposits marked as seen." });
+  }
+  if (path === "/api/admin/deposits/direct" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const { results: direct } = await env.DB.prepare("SELECT d.*, u.username, u.email, u.full_name FROM direct_deposits d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.id DESC LIMIT 200").all().catch(() => ({ results: [] }));
+    const { results: oneshot } = await env.DB.prepare("SELECT d.*, u.username, u.email, u.full_name FROM oneshot_deposits d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.id DESC LIMIT 200").all().catch(() => ({ results: [] }));
+    return json({ ok: true, direct_deposits: direct || [], oneshot_deposits: oneshot || [] });
+  }
+  if (path === "/api/admin/deposits/direct/recheck" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const id = Number(b.id);
+    const kind = b.kind === "oneshot" ? "oneshot" : "direct";
+    if (kind === "oneshot") {
+      const row = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE id = ?").bind(id).first().catch(() => null);
+      if (!row) return bad("1Shot deposit not found.", 404);
+      const out = await apOneVerifyArbTx(env, row);
+      return json({ ok: !!out.ok, ...out, message: out.ok ? "Transaction verified and credited." : (out.reason || "Still checking.") });
+    }
+    const row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE id = ?").bind(id).first().catch(() => null);
+    if (!row) return bad("Direct deposit not found.", 404);
+    const out = await apOneVerifyDirectRow(env, row);
+    return json({ ok: !!out.ok, ...out, message: out.ok ? "Transaction verified and credited." : (out.reason || "Still checking.") });
+  }
+  return null;
+}
+
 async function api(request, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -33118,6 +33633,10 @@ async function api(request, env, url, ctx) {
       return {};
     }
   }, "body");
+  {
+    const oneRes = await apOneShotRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
+    if (oneRes) return oneRes;
+  }
   {
     const crewRes = await crewInternalRoutes({ request, env, path, method, body, json: json3, bad });
     if (crewRes) return crewRes;
@@ -41206,6 +41725,23 @@ var worker = {
         }
       }
       if (priceTick) {
+        try {
+          /* Background backup scanner: re-verify pending direct + 1Shot deposits. */
+          const { results: pendD } = await env.DB.prepare("SELECT * FROM direct_deposits WHERE status IN ('SUBMITTED','CHECKING','CONFIRMING') ORDER BY id ASC LIMIT 20").all().catch(() => ({ results: [] }));
+          let scanned = 0, credited = 0;
+          for (const r of pendD || []) {
+            scanned += 1;
+            try { const o = await apOneVerifyDirectRow(env, r); if (o && o.ok) credited += 1; } catch (_) {}
+          }
+          const { results: pendO } = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE status IN ('PENDING','CONFIRMED') ORDER BY id ASC LIMIT 20").all().catch(() => ({ results: [] }));
+          for (const r of pendO || []) {
+            scanned += 1;
+            try { const o = await apOneVerifyArbTx(env, r); if (o && o.ok) credited += 1; } catch (_) {}
+          }
+          await beat(env, "direct_deposit_scanner", { ok: true, detail: { scanned, credited } });
+        } catch (e) {
+          await beat(env, "direct_deposit_scanner", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
         try {
           await ensureStocks(env);
           const px = await refreshStockPrices(env, { force: cron === "*/5 * * * *" });
