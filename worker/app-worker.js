@@ -31788,6 +31788,7 @@ async function apEnsureTronAutoSchema(env) {
        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
      )`,
     "ALTER TABLE deposit_intents ADD COLUMN wallet_address TEXT",
+    "ALTER TABLE crypto_deposits ADD COLUMN IF NOT EXISTS seen_at TEXT",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_user ON deposit_intents (user_id, status, id DESC)",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_status ON deposit_intents (status, expires_at)",
     "CREATE INDEX IF NOT EXISTS ix_deposit_intents_micro ON deposit_intents (expected_micro, status)",
@@ -33566,7 +33567,7 @@ async function apOneVerifyDirectRow(env, row) {
   return apOneVerifyEth(env, row);
 }
 async function apOneShotRoutes({ request, env, url, path, method, body, json, bad, ctx }) {
-  if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/auth/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && path !== "/api/admin/deposits/seen-count") return null;
+  if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/auth/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && !path.startsWith("/api/admin/crypto-deposits/mark") && path !== "/api/admin/deposits/seen-count") return null;
   await apOneEnsureSchema(env);
   if (path === "/api/oneshot/wallet" && method === "GET") {
     const { user, error } = await requireUser(request, env);
@@ -33576,6 +33577,81 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     const balance = row && row.address ? await apOneArbUsdtBalance(env, row.address).catch(() => 0) : 0;
     const credited = await apOneCreditedUsdc(env, user.id);
     return json({ ok: true, wallet: row ? { user_id: row.user_id, address: row.address, wallet_id: row.wallet_id, chain_id: Number(row.chain_id) || 42161, created_at: row.created_at } : null, address: row ? row.address : null, balance_usdc: Math.round(balance * 1e6) / 1e6, balance_usdt: Math.round(balance * 1e6) / 1e6, credited_usdc: credited, credited_usdt: credited, admin_evm: await apOneAdminEvm(env), usdc_contract: apOneUsdcContract(env), usdt_contract: apOneUsdcContract(env), chain_id: 42161, chain: "Arbitrum" });
+  }
+  if (path === "/api/oneshot/onramp" && method === "POST") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const b = await body().catch(() => ({}));
+    const row = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    if (!row || !row.address) return bad("Create your 1Shot wallet first.", 400);
+    const addr = String(row.address).toLowerCase();
+    const payload = { appUserId: addr, destinationAddress: addr, assets: { chains: ["arbitrum"], tokens: ["USDC"] } };
+    const amt = Number(b && b.amount);
+    if (amt > 0) payload.amount = String(Math.round(amt * 100) / 100);
+    let relayerRes = null, relayerText = "";
+    for (const endpoint of ["https://relayer.1shotapi.com/wallet/onramp", "https://relayer.1shotapi.dev/wallet/onramp"]) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 12000);
+        const r = await fetch(endpoint, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(payload), signal: ctrl.signal });
+        clearTimeout(timer);
+        relayerText = await r.text().catch(() => "");
+        if (r.ok) { try { relayerRes = JSON.parse(relayerText); } catch (_) { relayerRes = null; } }
+        if (relayerRes) break;
+      } catch (_) {}
+    }
+    if (!relayerRes) return json({ ok: false, error: "Could not start the Circle onramp session right now. Please try again." }, 502);
+    let widgetUrl = String(relayerRes.widgetUrl || "");
+    if (!widgetUrl && relayerRes.sessionToken) {
+      widgetUrl = "https://onramp.arc.io/launch/onramp/v1?sessionToken=" + encodeURIComponent(relayerRes.sessionToken) + "&destinationWallet=" + encodeURIComponent(addr) + "&tokens=USDC&chains=arbitrum";
+    }
+    if (!/^https:\/\//i.test(widgetUrl)) return json({ ok: false, error: "The onramp session did not return a checkout URL." }, 502);
+    return json({ ok: true, url: widgetUrl, destination_wallet: relayerRes.destinationWallet || addr, expires_at: relayerRes.expiresAt || null, session_token: relayerRes.sessionToken || null, chain: "Arbitrum One", chain_id: 42161, token: "USDC", wallet: row.address });
+  }
+  if (path === "/api/oneshot/backup" && method === "GET") {
+    const { user, error } = await requireUser(request, env);
+    if (error) return error;
+    const row = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
+    if (!row || !row.address) return bad("Create your 1Shot wallet first.", 400);
+    const backup = {
+      kind: "assetpulse-oneshot-wallet-backup",
+      version: 1,
+      created_at: new Date().toISOString(),
+      network: "Arbitrum One",
+      chain_id: 42161,
+      token: "USDC",
+      token_contract: apOneUsdcContract(env),
+      wallet_address: row.address,
+      admin_deposit_address: await apOneAdminEvm(env),
+      account: { user_id: user.id, email: user.email || null, username: user.username || null },
+      recovery: {
+        method: "1Shot passkey wallet",
+        passkey_hint: "Your wallet is protected by the passkey saved in your device password manager (Google Password Manager / iCloud Keychain). The same passkey restores this wallet on any device.",
+        steps: [
+          "Sign in at https://assetpulse-app.pages.dev/login with 'Sign in with 1Shot passkey' and approve with the same passkey.",
+          "In the 1Shot wallet panel open Advanced options to export your private key (requires your passkey) and keep it offline.",
+          "To restore on a new device, open Advanced options -> Import private key, or sign in with the same passkey."
+        ]
+      }
+    };
+    return json({ ok: true, backup });
+  }
+  if (path === "/api/admin/crypto-deposits/mark-seen" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    await apEnsureTronAutoSchema(env);
+    const b = await body().catch(() => ({}));
+    const markAll = b && (b.all === true || b.all === 1 || b.all === "1" || b.all === "true");
+    try { await env.DB.prepare("ALTER TABLE crypto_deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {}); } catch (_) {}
+    if (markAll) {
+      const r = await env.DB.prepare("UPDATE crypto_deposits SET seen_at = datetime('now') WHERE seen_at IS NULL AND LOWER(TRIM(COALESCE(status,''))) = 'unmatched'").run().catch(() => null);
+      const n2 = Number(r && r.meta && r.meta.changes) || 0;
+      return json({ ok: true, updated: n2, message: n2 ? `${n2} unmatched deposit${n2 === 1 ? "" : "s"} marked as seen.` : "No unseen unmatched deposits." });
+    }
+    const id = Number(b && b.id);
+    if (!id) return bad("Deposit id is required.", 400);
+    await env.DB.prepare("UPDATE crypto_deposits SET seen_at = datetime('now') WHERE id = ? AND seen_at IS NULL").bind(id).run().catch(() => {});
+    return json({ ok: true, id, message: "Unmatched deposit marked as seen." });
   }
   if (path === "/api/oneshot/wallet" && method === "POST") {
     const { user, error } = await requireUser(request, env);
@@ -33712,6 +33788,8 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
       await env.DB.prepare(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS seen_at TEXT`).run().catch(() => {});
       await env.DB.prepare(`UPDATE ${t} SET seen_at = datetime('now') WHERE seen_at IS NULL`).run().catch(() => {});
     }
+    await env.DB.prepare("ALTER TABLE crypto_deposits ADD COLUMN IF NOT EXISTS seen_at TEXT").run().catch(() => {});
+    await env.DB.prepare("UPDATE crypto_deposits SET seen_at = datetime('now') WHERE seen_at IS NULL AND LOWER(TRIM(COALESCE(status,''))) = 'unmatched'").run().catch(() => {});
     return json({ ok: true, updated: Number(r && r.meta && r.meta.changes) || 0, message: "All settled deposits marked as seen." });
   }
   if (path === "/api/admin/deposits/direct" && method === "GET") {

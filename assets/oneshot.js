@@ -370,6 +370,87 @@ function openExternalProvider(url) {
   return false;
 }
 
+/* Open the 1Shot Circle onramp (USDC on Arbitrum One) in a browser tab.
+   The onramp session is minted by the 1Shot relayer for the user's wallet
+   address, so the checkout is prefilled and KYC + card/bank purchase happen
+   in Circle's top-level page (popups work even from an installed PWA). */
+async function openOneShotOnramp(amountHint) {
+  injectCss();
+  await loadWallet(true);
+  if (!walletState.address) { createWalletFlow(); return; }
+  const stateBox = modal(`<h3>Opening Circle onramp…</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Buy <b>USDC on Arbitrum One</b> with card or bank transfer. Circle will ask you to verify your identity (KYC) and deliver USDC straight to your 1Shot wallet.</p>
+    <div class="ap-os-row"><span class="ap-os-pill">Wallet: ${esc(walletState.address.slice(0, 6) + '…' + walletState.address.slice(-4))}</span><span class="ap-os-pill">USDC · Arbitrum One</span></div>
+    <div class="ap-os-state" data-os-onramp-state>Preparing your onramp session…</div>`);
+  const st = stateBox.querySelector('[data-os-onramp-state]');
+  try {
+    const r = await api('/api/oneshot/onramp', { method: 'POST', body: JSON.stringify(amountHint && Number(amountHint) > 0 ? { amount: Number(amountHint) } : {}) });
+    const url = r && (r.url || r.widget_url || r.widgetUrl);
+    if (!url || !/^https?:\/\//i.test(url)) throw new Error((r && r.error) || 'Could not start the onramp.');
+    const opened = openExternalProvider(url);
+    try { stateBox.remove(); } catch (_) {}
+    if (opened) {
+      toast('Circle onramp opened in a new tab — verify KYC and buy USDC on Arbitrum. Your wallet balance updates automatically.', 'ok');
+      startIncomingWatch(Number(walletState.balance) || 0, 'Circle onramp');
+    } else {
+      toast('Allow pop-ups to open the Circle onramp, then tap Buy again.', 'err');
+    }
+  } catch (e) {
+    try { stateBox.remove(); } catch (_) {}
+    toast((e && e.message) || 'Onramp unavailable — choose a provider instead.', 'err');
+    openBuyModal();
+  }
+}
+
+async function openBackupModal() {
+  injectCss();
+  await loadWallet(true);
+  if (!walletState.address) { toast('Create your 1Shot wallet first.', 'err'); return; }
+  const addr = walletState.address;
+  const box = modal(`<h3>Backup &amp; recovery</h3>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Save a recovery copy of your USDC Arbitrum wallet so you can get back in if you lose access to this device.</p>
+    <div class="ap-os-row" style="align-items:stretch"><div style="flex:1;min-width:0"><div class="ap-os-pill">1Shot wallet · USDC Arbitrum One</div><div style="font:600 10.5px/1.5 ui-monospace,monospace;word-break:break-all;margin-top:4px">${esc(addr)}</div></div><button type="button" class="ap-os-btn alt" data-os-bk-copy style="flex:0 0 auto;min-width:70px">Copy</button></div>
+    <div style="border:1px solid var(--t-border,#e2e8f0);border-radius:12px;padding:12px;margin-top:12px;font:500 11.5px/1.65 Inter,sans-serif">
+      <b>1 · Recovery with your passkey</b><br/>Your wallet is protected by the passkey saved in your device password manager (Google Password Manager / iCloud Keychain). The same passkey restores this wallet on any device — sign in with <b>Sign in with 1Shot passkey</b> on the login page.
+    </div>
+    <div style="border:1px solid var(--t-border,#e2e8f0);border-radius:12px;padding:12px;margin-top:10px;font:500 11.5px/1.65 Inter,sans-serif">
+      <b>2 · Export your private key</b><br/>In the 1Shot wallet panel open <b>Advanced options → Export private key</b> and confirm with your passkey. Store the key offline — anyone with it controls the wallet. To restore, use <b>Import private key</b> with the same key.
+    </div>
+    <div style="border:1px solid var(--t-border,#e2e8f0);border-radius:12px;padding:12px;margin-top:10px;font:500 11.5px/1.65 Inter,sans-serif">
+      <b>3 · Download a backup file</b><br/>A JSON file with your wallet address, network, deposit address and recovery steps. It does not contain your private key.
+    </div>
+    <div class="ap-os-state" data-os-bk-state></div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-bk-download>Download backup file</button><button type="button" class="ap-os-btn alt" data-os-bk-wallet>Open wallet</button></div>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn alt" data-os-close>Close</button></div>`);
+  const st = box.querySelector('[data-os-bk-state]');
+  const copyBtn = box.querySelector('[data-os-bk-copy]');
+  if (copyBtn) copyBtn.onclick = async () => { try { await navigator.clipboard.writeText(addr); copyBtn.textContent = '✓ Copied'; } catch (_) { toast('Copy failed.', 'err'); } };
+  const dl = box.querySelector('[data-os-bk-download]');
+  if (dl) dl.onclick = async () => {
+    dl.disabled = true;
+    try {
+      const r = await api('/api/oneshot/backup');
+      const data = r && r.backup ? r.backup : { wallet_address: addr, network: 'Arbitrum One', token: 'USDC', created_at: new Date().toISOString() };
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'assetpulse-oneshot-wallet-backup-' + addr.slice(0, 8) + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 4000);
+      if (st) st.textContent = 'Backup file downloaded. Keep it somewhere safe.';
+      toast('Wallet backup file downloaded.', 'ok');
+    } catch (e) {
+      if (st) st.textContent = (e && e.message) || 'Could not create the backup file.';
+      toast((e && e.message) || 'Could not create the backup file.', 'err');
+    } finally { dl.disabled = false; }
+  };
+  const wb = box.querySelector('[data-os-bk-wallet]');
+  if (wb) wb.onclick = () => { try { box.remove(); } catch (_) {} openOneShotWalletTab(); };
+  const closeBtn = box.querySelector('[data-os-close]');
+  if (closeBtn) closeBtn.onclick = () => box.remove();
+}
+
 async function openBuyModal() {
   injectCss();
   await loadWallet(true);
@@ -382,7 +463,9 @@ async function openBuyModal() {
     return;
   }
   const box = modal(`<h3>Buy USDC on Arbitrum</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Choose a provider to buy <b>USDC on Arbitrum One</b> with bank transfer, Pix, or card. USDC is delivered directly to your 1Shot wallet address, then send your total balance to AssetPulse (minimum 10 USDC).</p>
+    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Buy <b>USDC on Arbitrum One</b> with card or bank transfer. Circle onramp verifies your identity (KYC) and delivers USDC directly to your 1Shot wallet address, then send your total balance to AssetPulse (minimum 10 USDC).</p>
+    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-onramp>Buy USDC with Circle onramp · Card / Bank</button></div>
+    <div style="text-align:center;font:600 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);margin:10px 0 2px">OR USE ANOTHER PROVIDER</div>
     <div class="ap-os-row" style="align-items:stretch"><div style="flex:1;min-width:0"><div class="ap-os-pill">Your 1Shot wallet · USDC Arbitrum One</div><div style="font:600 10.5px/1.5 ui-monospace,monospace;word-break:break-all;margin-top:4px">${esc(walletState.address)}</div></div><button type="button" class="ap-os-btn alt" data-os-copy-addr style="flex:0 0 auto;min-width:70px">Copy</button></div>
     <label style="font:700 10.5px Inter,sans-serif;color:var(--t-muted,#64748b);display:block;margin-top:12px">CHOOSE A PROVIDER</label>
     <select data-os-buy-provider></select>
@@ -395,6 +478,8 @@ async function openBuyModal() {
   const stateEl = box.querySelector('[data-os-state]');
   const onWalletPage = () => location.pathname.indexOf('oneshot-wallet') >= 0;
   box.querySelector('[data-os-close]').onclick = () => box.remove();
+  const onrampBtn = box.querySelector('[data-os-onramp]');
+  if (onrampBtn) onrampBtn.onclick = () => { try { box.remove(); } catch (_) {} openOneShotOnramp(); };
   const copyBtn = box.querySelector('[data-os-copy-addr]');
   if (copyBtn) copyBtn.onclick = async () => {
     try { await navigator.clipboard.writeText(walletState.address); copyBtn.textContent = '✓ Copied'; } catch (_) { toast('Copy failed — select the address manually.', 'err'); }
@@ -603,6 +688,7 @@ function oneShotCardHtml(compact, opts) {
     <div class="ap-os-actions">
       <button type="button" class="ap-os-btn" data-os-buy>Buy</button>
       <button type="button" class="ap-os-btn alt" data-os-send-open>Send</button>
+      <button type="button" class="ap-os-btn alt" data-os-backup>Backup</button>
     </div>
   </div>`;
 }
@@ -612,9 +698,10 @@ function wireCard(root) {
   root.querySelectorAll('[data-os-buy]').forEach((b) => {
     b.onclick = () => {
       if (!walletState.address) { openOneShotWalletTab(); return; }
-      openBuyModal();
+      openOneShotOnramp();
     };
   });
+  root.querySelectorAll('[data-os-backup]').forEach((b) => { b.onclick = () => openBackupModal(); });
   root.querySelectorAll('[data-os-send-open]').forEach((b) => {
     b.onclick = () => {
       if (!walletState.address) { createWalletFlow(); return; }
@@ -891,6 +978,7 @@ export async function oneshotWalletPage() {
       <div class="state" data-os-page-state>Opening 1Shot wallet…</div>
       <button type="button" class="alt" data-os-page-create style="display:none">Create wallet</button>
       <button type="button" data-os-page-buy>Buy USDC · Card / Bank / Pix</button>
+      <button type="button" class="alt" data-os-page-backup>Backup</button>
       <button type="button" data-os-page-send disabled>Send total balance to AssetPulse</button>
     </div>
   </div>`;
@@ -921,14 +1009,16 @@ export async function oneshotWalletPage() {
         stateEl.textContent = `${bal.toFixed(6)} USDC in wallet — minimum send is ${MIN_SEND_USDC} USDC.`;
         sendBtn.disabled = true;
       } else {
-        stateEl.textContent = 'Tap Buy USDC to buy with card, bank transfer or Pix. Your balance is detected automatically.';
+        stateEl.textContent = 'Tap Buy USDC to open the Circle onramp (card / bank transfer). Your balance is detected automatically.';
         sendBtn.disabled = true;
       }
     }
   };
   createBtn.onclick = () => createWalletFlow();
-  buyBtn.onclick = () => openBuyModal();
-  nativeBuy.onclick = () => openBuyModal();
+  buyBtn.onclick = () => openOneShotOnramp();
+  nativeBuy.onclick = () => openOneShotOnramp();
+  const backupBtn = root.querySelector('[data-os-page-backup]');
+  if (backupBtn) backupBtn.onclick = () => openBackupModal();
   sendBtn.onclick = async () => {
     await loadWallet(true);
     if (!walletState.address) return;
