@@ -3003,6 +3003,7 @@ async function distributeDay(env, day, opts = {}) {
   await env.DB.prepare(
     "UPDATE investor_pool_daily SET distributed = 1, pool_rate = ?, paid_amount = ?, remainder = ? WHERE day = ?"
   ).bind(effRate, paid, remainder, day).run();
+  try { await apDeployQueuedPlans(env, { trigger: "distribute" }); } catch (_) {}
   return {
     ok: true,
     day,
@@ -3540,6 +3541,178 @@ async function apPoolSnapshot(env) {
   }
   return __apPoolMemo;
 }
+/* =========================================================================
+   Deployment wait-list: a plan activated while the day's trade cycle is
+   open is queued here and deployed automatically when the cycle closes
+   (23:00 UTC), so its ROI starts with the new cycle — never mid-cycle.
+   ========================================================================= */
+var apDeployQueueReady = false;
+async function apEnsureDeployQueueSchema(env) {
+  if (apDeployQueueReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS plan_deployment_queue (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id BIGINT NOT NULL,
+         plan_id BIGINT,
+         plan_name TEXT,
+         principal DOUBLE PRECISION NOT NULL DEFAULT 0,
+         daily_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+         duration_days INTEGER NOT NULL DEFAULT 1,
+         cycle_day TEXT NOT NULL,
+         status TEXT NOT NULL DEFAULT 'queued',
+         investment_id BIGINT,
+         created_at TEXT DEFAULT (datetime('now')),
+         deployed_at TEXT,
+         cancelled_at TEXT
+       )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_plan_deploy_queue_user ON plan_deployment_queue (user_id, status)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_plan_deploy_queue_status ON plan_deployment_queue (status, cycle_day)").run();
+    apDeployQueueReady = true;
+  } catch (_) {}
+}
+function apUtcDayKey(d) { return new Date(d).toISOString().slice(0, 10); }
+function apSqlUtc(ms) { return new Date(ms).toISOString().replace("T", " ").slice(0, 19); }
+async function apCycleDayInfo(env, dayKeyIn) {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const day = String(dayKeyIn || apUtcDayKey(now)).slice(0, 10);
+  const closesMs = Date.parse(`${day}T23:00:00.000Z`);
+  const nextDate = new Date(`${day}T00:00:00.000Z`);
+  nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+  const nextMs = nextDate.getTime();
+  let deskClosed = false;
+  let closedAt = null;
+  let pnl = null;
+  if (env.BOOK_DB) {
+    try {
+      const run = await env.BOOK_DB.prepare(
+        "SELECT cycle_date, status, net_pnl, created_at FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1"
+      ).bind(day).first();
+      if (run && String(run.status || "") !== "open") {
+        deskClosed = true;
+        closedAt = run.created_at || null;
+        pnl = Number(run.net_pnl) || 0;
+      }
+    } catch (_) {}
+  }
+  let pool = null;
+  try {
+    pool = await env.DB.prepare(
+      "SELECT day, distributed, net_pnl, investor_pool, pool_rate, paid_amount FROM investor_pool_daily WHERE day = ?"
+    ).bind(day).first();
+  } catch (_) { pool = null; }
+  const distributed = !!(pool && Number(pool.distributed) === 1);
+  /* After 23:00 UTC the day's cycle is over for new activations even if the
+     desk has not recorded its close yet. */
+  const timeClosed = nowMs >= closesMs;
+  const closed = deskClosed || distributed || timeClosed;
+  return {
+    day,
+    started_at: `${day}T00:00:00.000Z`,
+    closes_at: `${day}T23:00:00.000Z`,
+    next_start_at: nextDate.toISOString(),
+    closes_utc: "23:00",
+    now_ms: nowMs,
+    closes_ms: closesMs,
+    next_start_ms: nextMs,
+    open: !closed,
+    closed,
+    desk_closed: deskClosed,
+    closed_at: closedAt,
+    distributed,
+    pool_posted: !!pool,
+    pnl: pnl != null ? pnl : (pool ? Number(pool.net_pnl) || 0 : null),
+    investor_pool: pool ? Number(pool.investor_pool) || 0 : 0,
+    pool_rate: pool ? Number(pool.pool_rate) || 0 : 0,
+    seconds_to_close: Math.max(0, Math.floor((closesMs - nowMs) / 1000)),
+    seconds_to_next: Math.max(0, Math.floor((nextMs - nowMs) / 1000))
+  };
+}
+async function apDeployQueuedPlans(env, opts = {}) {
+  await apEnsureDeployQueueSchema(env);
+  let pending = [];
+  try {
+    const cnt = await env.DB.prepare("SELECT COUNT(*) AS n FROM plan_deployment_queue WHERE status = 'queued'").first();
+    if (!Number(cnt && cnt.n)) return { ok: true, deployed: 0, pending: 0 };
+    const rows = await env.DB.prepare(
+      "SELECT * FROM plan_deployment_queue WHERE status = 'queued' ORDER BY id ASC LIMIT 200"
+    ).all();
+    pending = rows.results || [];
+  } catch (_) { return { ok: true, deployed: 0, pending: 0 }; }
+  if (!pending.length) return { ok: true, deployed: 0, pending: 0 };
+  const now = new Date();
+  const nowMs = now.getTime();
+  const todayKey = apUtcDayKey(now);
+  let deployed = 0;
+  const list = [];
+  for (const q of pending) {
+    const cday = String(q.cycle_day || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cday)) continue;
+    const info = await apCycleDayInfo(env, cday);
+    let ready = false;
+    if (cday < todayKey) ready = true;
+    else if (info.desk_closed || info.distributed) ready = true;
+    if (!ready) continue;
+    /* Start of the new cycle: the day after the queued cycle. If deployment
+       happens after that boundary (late cron), start from the next UTC midnight. */
+    let startMs = Date.parse(`${cday}T00:00:00.000Z`) + 864e5;
+    if (nowMs >= startMs + 864e5) {
+      const midnight = new Date(now); midnight.setUTCHours(0, 0, 0, 0);
+      startMs = midnight.getTime();
+    }
+    const startIso = apSqlUtc(startMs);
+    const duration = Math.max(1, Number(q.duration_days) || 1);
+    const endIso = apSqlUtc(startMs + duration * 864e5);
+    let out = null;
+    try {
+      out = await apOneWithTx(env, async (q2) => {
+        const cur = await q2("SELECT * FROM plan_deployment_queue WHERE id = ? FOR UPDATE", [q.id]);
+        const row = cur[0];
+        if (!row || String(row.status) !== "queued") return null;
+        const ins = await q2(
+          `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, started_at, ends_at, plan_name)
+           VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?) RETURNING id`,
+          [row.user_id, row.plan_id, row.principal, row.daily_rate, duration, startIso, endIso, row.plan_name]
+        );
+        const invId = ins && ins[0] ? ins[0].id : null;
+        await q2(
+          "UPDATE plan_deployment_queue SET status = 'deployed', deployed_at = datetime('now'), investment_id = ? WHERE id = ?",
+          [invId, row.id]
+        );
+        return { id: row.id, investmentId: invId, userId: row.user_id, planId: row.plan_id, planName: row.plan_name, principal: Number(row.principal) || 0, startedAt: startIso, endsAt: endIso };
+      });
+    } catch (_) { out = null; }
+    if (!out) continue;
+    deployed += 1;
+    list.push(out);
+    try { await env.DB.prepare("UPDATE users SET wheel_spins_available = 1, wheel_last_grant_at = datetime('now') WHERE id = ?").bind(out.userId).run(); } catch (_) {}
+    try {
+      const { fundDeskFromPlan } = await Promise.resolve().then(() => (init_payout(), payout_exports));
+      if (out.investmentId) await fundDeskFromPlan(env, out.investmentId, out.principal, out.planName);
+      if (env.BOOK_DB) await autoEngage(env.BOOK_DB, { bootstrap: false, maxTickets: 3 });
+    } catch (_) {}
+    try {
+      const st = await slotsState(env, out.userId);
+      await logSlotEvent(env, out.userId, "plan_activated", {
+        slotsTotal: st.total,
+        usedAfter: st.used,
+        note: `${out.planName} deployed from the deployment wait-list with $${out.principal.toFixed(2)} — starts ${out.startedAt} UTC`
+      });
+    } catch (_) {}
+    try {
+      await notify(env, out.userId, {
+        title: "Plan deployed and activated",
+        body: `${out.planName} — $${out.principal.toFixed(2)} was deployed to the AssetPulse trade portal. Your plan is active and starts counting from the new trade cycle (${out.startedAt} UTC).`,
+        kind: "success",
+        action_url: "/active-plans",
+        action_lbl: "View active plans"
+      });
+    } catch (_) {}
+  }
+  return { ok: true, deployed, pending: Math.max(0, pending.length - deployed), plans: list };
+}
 async function engineState(env, userId, opts = {}) {
   await ensureEngine(env);
   const preUser = opts && opts.user || null;
@@ -3637,7 +3810,7 @@ async function engineState(env, userId, opts = {}) {
   });
   const todayEstimate = money((Number(totals?.weighted) || 0) * todayRate);
   let cycle = null;
-  if (opts && opts.cycle) {
+  {
     const dayKey = nowIso.slice(0, 10);
     const nextKey = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
     let settled = false;
@@ -3668,12 +3841,24 @@ async function engineState(env, userId, opts = {}) {
       }
     }
     const todayPool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(dayKey).first().catch(() => null);
+    const cinfo = await apCycleDayInfo(env, dayKey).catch(() => null);
+    const open = cinfo ? cinfo.open : !settled;
+    const closedFinal = settled || (cinfo ? cinfo.desk_closed || cinfo.distributed : false);
     cycle = {
       day: dayKey,
       next_day: nextKey,
+      started_at: cinfo ? cinfo.started_at : `${dayKey}T00:00:00.000Z`,
+      closes_at: cinfo ? cinfo.closes_at : `${dayKey}T23:00:00.000Z`,
+      next_start_at: cinfo ? cinfo.next_start_at : `${nextKey}T00:00:00.000Z`,
+      now_ms: cinfo ? cinfo.now_ms : Date.now(),
+      closes_ms: cinfo ? cinfo.closes_ms : Date.parse(`${dayKey}T23:00:00.000Z`),
+      next_start_ms: cinfo ? cinfo.next_start_ms : Date.parse(`${nextKey}T00:00:00.000Z`),
+      seconds_to_close: cinfo ? cinfo.seconds_to_close : 0,
+      seconds_to_next: cinfo ? cinfo.seconds_to_next : 0,
       closes_utc: "23:00",
-      settled,
-      status: settled ? "closed" : "open",
+      settled: closedFinal,
+      status: open ? "open" : "closed",
+      open,
       closed_at: closedAt,
       pnl: settled ? money2(runPnl) : money2(livePnl),
       pnl_final: settled,
@@ -3683,6 +3868,28 @@ async function engineState(env, userId, opts = {}) {
       distributed: Number(todayPool?.distributed) === 1
     };
   }
+  let queue = [];
+  let deployedRecent = [];
+  try {
+    await apEnsureDeployQueueSchema(env);
+    const qr = await env.DB.prepare(
+      `SELECT id, plan_id, plan_name, principal, daily_rate, duration_days, cycle_day, status, investment_id, created_at, deployed_at
+         FROM plan_deployment_queue
+        WHERE user_id = ? AND (status = 'queued' OR (status = 'deployed' AND deployed_at >= datetime('now','-1 day')))
+        ORDER BY id DESC LIMIT 20`
+    ).bind(userId).all();
+    const rows = qr.results || [];
+    queue = rows.filter((r) => String(r.status) === "queued").map((r) => ({
+      id: r.id, plan_id: r.plan_id, plan: r.plan_name || "Plan", principal: Number(r.principal) || 0,
+      daily_rate: Number(r.daily_rate) || 0, duration_days: Number(r.duration_days) || 1,
+      cycle_day: String(r.cycle_day || "").slice(0, 10), status: "queued", created_at: r.created_at
+    }));
+    deployedRecent = rows.filter((r) => String(r.status) === "deployed").map((r) => ({
+      id: r.id, plan_id: r.plan_id, plan: r.plan_name || "Plan", principal: Number(r.principal) || 0,
+      duration_days: Number(r.duration_days) || 1, cycle_day: String(r.cycle_day || "").slice(0, 10),
+      status: "deployed", investment_id: r.investment_id, created_at: r.created_at, deployed_at: r.deployed_at
+    }));
+  } catch (_) {}
   return {
     pool: {
       day: pool ? String(pool.day || "").slice(0, 10) || null : null,
@@ -3716,6 +3923,9 @@ async function engineState(env, userId, opts = {}) {
     })),
     today: nowIso.slice(0, 10),
     cycle,
+    queue,
+    deployed: deployedRecent,
+    queue_open: cycle ? !!cycle.open : true,
     live: {
       active_plans: Number(totals?.plans) || 0,
       active_capital: Number(totals?.capital) || 0,
@@ -27905,6 +28115,7 @@ async function apMirrorClosedCycles(env, limit = 1) {
         continue;
       }
       await env.BOOK_DB.prepare("UPDATE settlement_runs SET mirrored = 1 WHERE id = ?").bind(run.id).run();
+      try { await apDeployQueuedPlans(env, { trigger: "mirror" }); } catch (_) {}
       out.mirrored.push({
         day: ing.day,
         net_pnl: ing.net_pnl ?? (Number(run.net_pnl) || 0),
@@ -35963,13 +36174,71 @@ Status: processing`
         remaining = +(remaining - take).toFixed(8);
       }
     }
-    const durationDays = plan.duration_days;
+    const durationDays = Math.max(1, Number(plan.duration_days) || 1);
+    const cinfo = await apCycleDayInfo(env).catch(() => null);
+    /* While today's trade cycle is open and counting, a new plan must NOT earn
+       today's pool — queue it on the deployment wait-list; it deploys
+       automatically when the cycle closes at 23:00 UTC and starts with the
+       new cycle. */
+    if (cinfo && cinfo.open) {
+      await apEnsureDeployQueueSchema(env);
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO plan_deployment_queue (user_id, plan_id, plan_name, principal, daily_rate, duration_days, cycle_day, status)
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'queued'
+            WHERE (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') >= ?`
+        ).bind(user2.id, plan.id, plan.name, value, plan.daily_rate, durationDays, cinfo.day, user2.id, value)
+      );
+      stmts.push(post(env, user2.id, {
+        bucket: "capital",
+        kind: "allocation",
+        amount: -value,
+        note: `Queued on the deployment wait-list for ${plan.name} — deploys when the ${cinfo.day} trade cycle closes at 23:00 UTC`
+      }));
+      await env.DB.batch(stmts);
+      const qrow = await env.DB.prepare(
+        "SELECT id FROM plan_deployment_queue WHERE user_id = ? ORDER BY id DESC LIMIT 1"
+      ).bind(user2.id).first().catch(() => null);
+      try {
+        const stq = await slotsState(env, user2.id);
+        await logSlotEvent(env, user2.id, "plan_activated", {
+          slotsTotal: stq.total,
+          usedAfter: stq.used,
+          note: `${plan.name} queued on the deployment wait-list with $${value.toFixed(2)} — deploys at ${cinfo.closes_utc} UTC`
+        });
+      } catch (_) {}
+      try {
+        await notify(env, user2.id, {
+          title: "Plan queued for deployment",
+          body: `${plan.name} — $${value.toFixed(2)} is on the deployment wait-list. It will be activated automatically when today's trade cycle closes at 23:00 UTC and will start counting from the new cycle.`,
+          kind: "info",
+          action_url: "/invest",
+          action_lbl: "View deployment wait-list"
+        });
+      } catch (_) {}
+      return json3({
+        ok: true,
+        queued: true,
+        queueId: qrow?.id ?? null,
+        cycle_day: cinfo.day,
+        closes_at: cinfo.closes_at,
+        closes_utc: cinfo.closes_utc,
+        next_start_at: cinfo.next_start_at,
+        message: `${plan.name} added to the deployment wait-list. It activates automatically when today's trade cycle closes at 23:00 UTC and starts counting on the new cycle.`
+      });
+    }
+    /* Cycle closed: the plan is activated immediately for the next cycle
+       (start = next cycle start so it never receives the closed day's pool). */
+    let startMs = Date.now();
+    if (cinfo && cinfo.next_start_ms) startMs = Math.max(startMs, cinfo.next_start_ms);
+    const startIso = apSqlUtc(startMs);
+    const endIso = apSqlUtc(startMs + durationDays * 864e5);
     stmts.push(
       env.DB.prepare(
         `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, started_at, ends_at, plan_name)
-         SELECT ?, ?, ?, ?, ?, 0, 0, datetime('now'), datetime('now', '+' || ? || ' days'), ?
+         SELECT ?, ?, ?, ?, ?, 0, 0, ?, ?, ?
           WHERE (SELECT COALESCE(SUM(amount),0) FROM ledger WHERE user_id = ? AND bucket = 'capital') >= ?`
-      ).bind(user2.id, plan.id, value, plan.daily_rate, durationDays, durationDays, plan.name, user2.id, value)
+      ).bind(user2.id, plan.id, value, plan.daily_rate, durationDays, startIso, endIso, plan.name, user2.id, value)
     );
     stmts.push(post(env, user2.id, { bucket: "capital", kind: "allocation", amount: -value, note: `Allocated to ${plan.name}` }));
     await env.DB.batch(stmts);
@@ -42073,6 +42342,10 @@ var worker = {
         }
         try { await apBackfillWelcomeBonuses(env, 25); } catch (_) {}
         try { await apSeasonalGreetingTick(env); } catch (_) {}
+        try {
+          const dep = await apDeployQueuedPlans(env, { trigger: "cron" });
+          if (dep && dep.deployed) await beat(env, "deployment_waitlist", { ok: true, detail: { deployed: dep.deployed, pending: dep.pending } });
+        } catch (_) {}
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
            the UTC minute is :00 or :30. */
