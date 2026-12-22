@@ -1,4 +1,186 @@
-import"./video-controls.js?v=42";import{api as h,toast as c,esc as t,fmtUSD as P,fmtNum as U,pct as Ce,dateShort as I,t as V,ICONS as he,applyLang as ct,applyContent as pt,registerPasskey as ut}from"./app.js?v=78";import{renderInvestCard as mt,renderPoolResultsCard as De,injectStyles as Ae}from"./invest-card.js?v=42";import{renderPortal as bt,renderCapitalSourcesCard as vt,renderIndexFeeCard as ht,renderTradeResultsCard as ft}from"./portal-admin.js?v=34";import{EXTRA_VIEWS as gt,EXTRA_ADMIN_TABS as Ie,openWheelModal as xt,readImage as ye}from"./extras.js?v=82";import{verifiedMark as Se}from"./verified.js?v=2";import{applyTierTheme as yt,tierPill as Be,tierNameOf as Ue,TIER_LABELS as wt}from"./tier.js?v=2";import{renderBook as $t}from"./book.js?v=31";import{renderLedgerCard as Me,injectLedgerStyles as He,renderMilestonePanel as Je}from"./ledger-card.js?v=39";import{renderTrainEmran as kt}from"./train-emran.js?v=9";import{PROVIDER_DEFAULTS as Fe,tDep as St,paymentMethodsForCountry as ze,normalizeProviders as _t,filterProviders as Tt,createProviderDropdown as Ve,providerLogoHtml as Ct,injectDepositStyles as At,copyToClipboard as Ot,openProviderInTab as Nt,closeProviderInTab as Ye,buildProviderTargetUrl as VpU}from"./deposit-ui.js?v=30";import{CURRENCIES as Pt,findCurrencyForCountry as qt,currencyRegion as Ge,createCurrencyDropdown as Et}from"./currencies.js?v=4";const Oe=(e,n=28)=>{const l=Number(n)||28,s=String(e&&(e.full_name||e.username||e.email)||"A").trim().slice(0,2).toUpperCase(),a=`width:${l}px;height:${l}px;min-width:${l}px`;return e&&e.avatar?`<img src="${t(e.avatar)}" alt="" loading="lazy" class="rounded-full object-cover bg-page" style="${a}" />`:`<span class="grid place-items-center rounded-full bg-[#eef2f8] text-[${Math.max(9,Math.round(l/2.6))}px] font-bold text-[#41556f]" style="${a}">${t(s)}</span>`},v=(e,n=document)=>n.querySelector(e),Q=(e,n=document)=>[...n.querySelectorAll(e)];document.addEventListener("click",async e=>{const n=e.target.closest&&e.target.closest("[data-ledger-edit]");if(!n)return;const l=n.dataset.ledgerEdit,s=prompt("New amount for this ledger entry (negative to debit). Leave empty to keep it.",""),a=prompt("Bucket (capital, wab, bonus, deposit). Leave empty to keep it.",""),o=prompt("Type / kind shown to the investor (e.g. deposit, payout, adjustment). Leave empty to keep it.",""),i=prompt("Note shown to the investor. Leave empty to keep it.","");try{await h("/api/admin/ledger",{method:"POST",body:JSON.stringify({id:+l,amount:s===""?void 0:s,bucket:a||void 0,kind:o||void 0,note:i||void 0})}),c("Ledger entry updated."),location.reload()}catch(d){c(d.message,"err")}});async function jt(){if(typeof document>"u")return;const e=()=>{const o=document.querySelector("[data-return-admin]");o&&o.remove()};let n="";try{n=sessionStorage.getItem("ap_admin_token")||""}catch{}if(!n||location.pathname.startsWith("/admin")){e();return}let l=!1,s=!1;try{const o=await fetch("/api/session/admin-check",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"content-type":"application/json"},body:JSON.stringify({token:n})}).then(i=>i.json());s=!0,l=!!(o&&o.admin)}catch{l=!0}if(s&&!l){try{sessionStorage.removeItem("ap_admin_token")}catch{}e();return}if(document.querySelector("[data-return-admin]"))return;const a=document.createElement("button");a.type="button",a.setAttribute("data-return-admin","1"),a.textContent="\u2190 Return to admin panel",a.style.cssText="position:fixed;left:12px;bottom:12px;z-index:2147483000;padding:10px 14px;border-radius:999px;background:#1b2330;color:#fff;font:700 12px Inter,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.18);cursor:pointer",a.onclick=async()=>{a.disabled=!0,a.textContent="Returning\u2026";try{const o=await h("/api/admin/return",{method:"POST",body:JSON.stringify({token:n})});let i=null;for(let d=0;d<3&&!(i&&i.user);d++)i=await fetch("/api/me",{credentials:"same-origin",cache:"no-store"}).then(g=>g.json()).catch(()=>null);if(!i||!i.user||i.user.role!=="admin")throw new Error("That admin session has expired \u2014 sign in as admin again.");try{sessionStorage.removeItem("ap_admin_token")}catch{}location.href=o.redirect||"/admin"}catch(o){try{sessionStorage.removeItem("ap_admin_token")}catch{}a.remove(),c(o.message||"Could not return to the admin panel.","err")}},document.body.appendChild(a)}if(typeof document<"u"){const e=()=>{jt().catch(()=>{})};document.readyState==="loading"?document.addEventListener("DOMContentLoaded",e):e()}const Ke=Object.fromEntries(Object.entries(wt).map(([e,n])=>[e,{label:n,cls:`tier-${e}`,star:e!=="free"}]));const Sv=()=>{try{const k="ap_view:v1:"+location.pathname,n=v("#view");if(!n)return;if(location.pathname.indexOf("/admin")!==0&&!/Sign in required|Could not load/.test(n.innerHTML)){sessionStorage.setItem(k,n.innerHTML)}else{sessionStorage.removeItem(k)}}catch{}};window.__apSaveView=Sv;const B=(e,load)=>{const n=v("#view");n.innerHTML=e,ct(),pt(),window.__apViewCached=!1;Sv();if(!load){window.__apContentReady=!0;try{window.__apSplash&&window.__apSplash()}catch{}}return n};function ne(e="Please sign in to open your account."){return B(`
+import"./video-controls.js?v=42";import{api as h,toast as c,esc as t,fmtUSD as P,fmtNum as U,pct as Ce,dateShort as I,t as V,ICONS as he,applyLang as ct,applyContent as pt,registerPasskey as ut}from"./app.js?v=78";import{renderInvestCard as mt,renderPoolResultsCard as De,injectStyles as Ae}from"./invest-card.js?v=42";import{renderPortal as bt,renderCapitalSourcesCard as vt,renderIndexFeeCard as ht,renderTradeResultsCard as ft}from"./portal-admin.js?v=34";import{EXTRA_VIEWS as gt,EXTRA_ADMIN_TABS as Ie,openWheelModal as xt,readImage as ye}from"./extras.js?v=82";import{verifiedMark as Se}from"./verified.js?v=2";import{applyTierTheme as yt,tierPill as Be,tierNameOf as Ue,TIER_LABELS as wt}from"./tier.js?v=2";import{renderBook as $t}from"./book.js?v=31";import{renderLedgerCard as Me,injectLedgerStyles as He,renderMilestonePanel as Je}from"./ledger-card.js?v=39";import{renderTrainEmran as kt}from"./train-emran.js?v=9";import{PROVIDER_DEFAULTS as Fe,tDep as St,paymentMethodsForCountry as ze,normalizeProviders as _t,filterProviders as Tt,createProviderDropdown as Ve,providerLogoHtml as Ct,injectDepositStyles as At,copyToClipboard as Ot,openProviderInTab as Nt,closeProviderInTab as Ye,buildProviderTargetUrl as VpU}from"./deposit-ui.js?v=30";import{CURRENCIES as Pt,findCurrencyForCountry as qt,currencyRegion as Ge,createCurrencyDropdown as Et}from"./currencies.js?v=4";const Oe=(e,n=28)=>{const l=Number(n)||28,s=String(e&&(e.full_name||e.username||e.email)||"A").trim().slice(0,2).toUpperCase(),a=`width:${l}px;height:${l}px;min-width:${l}px`;return e&&e.avatar?`<img src="${t(e.avatar)}" alt="" loading="lazy" class="rounded-full object-cover bg-page" style="${a}" />`:`<span class="grid place-items-center rounded-full bg-[#eef2f8] text-[${Math.max(9,Math.round(l/2.6))}px] font-bold text-[#41556f]" style="${a}">${t(s)}</span>`},v=(e,n=document)=>n.querySelector(e),Q=(e,n=document)=>[...n.querySelectorAll(e)];document.addEventListener("click",async e=>{const dn=e.target.closest&&e.target.closest("[data-ledger-del]");if(!dn)return;if(!confirm("Delete this transaction from your history? This cannot be undone."))return;try{await h("/api/admin/ledger/delete",{method:"POST",body:JSON.stringify({id:+dn.dataset.ledgerDel})}),c("Transaction deleted."),location.reload()}catch(d){c(d.message,"err")}});document.addEventListener("click",async e=>{const n=e.target.closest&&e.target.closest("[data-ledger-edit]");if(!n)return;const l=n.dataset.ledgerEdit,s=prompt("New amount for this ledger entry (negative to debit). Leave empty to keep it.",""),a=prompt("Bucket (capital, wab, bonus, deposit). Leave empty to keep it.",""),o=prompt("Type / kind shown to the investor (e.g. deposit, payout, adjustment). Leave empty to keep it.",""),i=prompt("Note shown to the investor. Leave empty to keep it.","");try{await h("/api/admin/ledger",{method:"POST",body:JSON.stringify({id:+l,amount:s===""?void 0:s,bucket:a||void 0,kind:o||void 0,note:i||void 0})}),c("Ledger entry updated."),location.reload()}catch(d){c(d.message,"err")}});
+/* ---- Admin account editor: edit / delete a user's deposits, withdrawals,
+   credits, debits, bonus, transactions, investments and history. ---- */
+const AE_BUCKETS = ["capital", "wab", "bonus", "deposit"];
+function aeField(label, val) { return prompt(label, val == null ? "" : String(val)); }
+async function aeOpen(userId, userName) {
+  if (!userId) return;
+  let data = null;
+  try { data = await h("/api/admin/account-editor?userId=" + encodeURIComponent(userId)); } catch (e) { c(e.message || "Could not load the account.", "err"); return; }
+  if (!data || !data.ok) { c((data && data.error) || "Could not load the account.", "err"); return; }
+  let box = document.getElementById("ap-ae-box");
+  if (box) box.remove();
+  box = document.createElement("div");
+  box.id = "ap-ae-box";
+  box.style.cssText = "position:fixed;inset:0;z-index:2147483400;background:rgba(15,23,42,.72);display:grid;place-items:center;padding:12px";
+  box.innerHTML = '<div style="background:#fff;border-radius:14px;padding:14px;width:100%;max-width:1100px;max-height:92vh;overflow:auto;font:500 12px Inter,system-ui,sans-serif;color:#111418" data-ae-inner></div>';
+  document.body.appendChild(box);
+  const inner = box.querySelector("[data-ae-inner]");
+  const refresh = async () => { try { const d2 = await h("/api/admin/account-editor?userId=" + encodeURIComponent(userId)); if (d2 && d2.ok) { data = d2; paint(); } } catch (_) {} };
+  const act = async (url, payload, okMsg) => { try { const r = await h(url, { method: "POST", body: JSON.stringify(payload) }); c((r && r.message) || okMsg || "Saved."); await refresh(); } catch (e) { c(e.message || "Action failed.", "err"); } };
+  const paint = () => {
+    const u = data.user || {}, b = data.balances || {}, units = b.units || {};
+    const led = data.ledger || [], deps = data.deposits || [], wds = data.withdrawals || [], invs = data.investments || [];
+    const assetMap = {};
+    for (const a of (data.assets || [])) assetMap[String(a.asset || "").toUpperCase()] = (assetMap[String(a.asset || "").toUpperCase()] || 0) + (Number(a.amount) || 0);
+    const rowBtn = (attr, id, label, cls) => `<button class="btn ${cls || "btn-ghost"} btn-sm" ${attr}="${id}">${label}</button>`;
+    inner.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <div><b style="font-size:14px">Account editor · ${t(u.full_name || u.email || ("user #" + userId))}</b>
+          <div style="color:#64748b;font-size:11px">@${t(u.username || "—")} · ${t(u.email || "")} · user #${t(String(userId))} · tier ${t(u.tier || "free")} · ${t(u.status || "")}</div></div>
+        <button class="btn btn-ghost btn-sm" data-ae-close>Close</button>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:12px">
+        ${[["Capital", b.capital, "capital"], ["WAB", b.wab, "wab"], ["Bonus", b.bonus, "bonus"]].map(([lbl, v, key]) => `
+          <div style="border:1px solid #e6e8ee;border-radius:10px;padding:8px 10px">
+            <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700">${lbl}</div>
+            <div style="font-size:17px;font-weight:800">${P(v || 0)}</div>
+            ${rowBtn("data-ae-bucket", key, "Set balance")}
+          </div>`).join("")}
+        ${["USDC", "USDT", "BTC", "ETH", "BNB"].map(a => `
+          <div style="border:1px solid #e6e8ee;border-radius:10px;padding:8px 10px">
+            <div style="font-size:10px;text-transform:uppercase;color:#64748b;font-weight:700">${a} balance</div>
+            <div style="font-size:17px;font-weight:800">${Number(assetMap[a] || 0).toFixed(a === "USDT" || a === "USDC" ? 2 : 6)}</div>
+            ${rowBtn("data-ae-asset", a, "Set balance")}
+          </div>`).join("")}
+      </div>
+      <div style="border:1px solid #e6e8ee;border-radius:10px;padding:10px;margin-bottom:12px;background:#f8fafc">
+        <b>Add credit / debit / bonus entry</b>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;margin-top:6px">
+          <select class="field" data-ae-new-bucket>${AE_BUCKETS.map(x => `<option value="${x}">${x}</option>`).join("")}</select>
+          <input class="field" data-ae-new-kind placeholder="kind (admin_credit, bonus…)" value="admin_credit" />
+          <input class="field" data-ae-new-amount type="number" step="0.01" placeholder="amount (negative = debit)" />
+          <input class="field" data-ae-new-asset placeholder="asset (USDT/USDC…)" />
+          <input class="field" data-ae-new-note placeholder="note" />
+          <input class="field" data-ae-new-when placeholder="date (YYYY-MM-DD HH:MM:SS)" />
+        </div>
+        <button class="btn btn-dark btn-sm" style="margin-top:6px" data-ae-new-add>Add entry</button>
+      </div>
+      <h3 style="font-size:13px;margin:12px 0 4px">Transaction history / ledger (${led.length})</h3>
+      <div style="overflow:auto"><table class="data"><thead><tr><th>#</th><th>When</th><th>Bucket</th><th>Kind</th><th>Asset</th><th>Amount</th><th>Note</th><th>Actions</th></tr></thead><tbody>
+        ${led.map(r => `<tr><td>${t(String(r.id))}</td><td>${t(String(r.created_at || "").slice(0, 16))}</td><td>${t(r.bucket || "—")}</td><td>${t(r.kind || "—")}</td><td>${t(r.asset || "—")}</td><td class="numeric">${Number(r.amount) < 0 ? "−" : "+"}${P(Math.abs(Number(r.amount) || 0))}</td><td style="max-width:260px">${t(r.note || "")}</td><td style="white-space:nowrap">${rowBtn("data-ae-led-edit", r.id, "Edit")} ${rowBtn("data-ae-led-del", r.id, "Delete", "btn-ghost")}</td></tr>`).join("") || '<tr><td colspan="8" style="text-align:center;padding:12px;color:#64748b">No transactions.</td></tr>'}
+      </tbody></table></div>
+      <h3 style="font-size:13px;margin:14px 0 4px">Deposits (${deps.length})</h3>
+      <div style="overflow:auto"><table class="data"><thead><tr><th>#</th><th>When</th><th>Asset</th><th>Amount</th><th>USD</th><th>Status</th><th>Note</th><th>Actions</th></tr></thead><tbody>
+        ${deps.map(r => `<tr><td>${t(String(r.id))}</td><td>${t(String(r.created_at || "").slice(0, 16))}</td><td>${t(r.asset || "USDT")}</td><td class="numeric">${Number(r.amount || 0)}</td><td class="numeric">${P(r.usd_value || 0)}</td><td>${t(r.status || "")}</td><td style="max-width:220px">${t(r.review_note || "")}</td><td style="white-space:nowrap">${rowBtn("data-ae-dep-edit", r.id, "Edit")} ${rowBtn("data-ae-dep-del", r.id, "Delete", "btn-ghost")}</td></tr>`).join("") || '<tr><td colspan="8" style="text-align:center;padding:12px;color:#64748b">No deposits.</td></tr>'}
+      </tbody></table></div>
+      <h3 style="font-size:13px;margin:14px 0 4px">Withdrawals (${wds.length})</h3>
+      <div style="overflow:auto"><table class="data"><thead><tr><th>#</th><th>When</th><th>Amount</th><th>Network</th><th>Address</th><th>Status</th><th>Note</th><th>Actions</th></tr></thead><tbody>
+        ${wds.map(r => `<tr><td>${t(String(r.id))}</td><td>${t(String(r.created_at || "").slice(0, 16))}</td><td class="numeric">${P(r.amount || 0)}</td><td>${t(r.network || "")}</td><td style="max-width:180px;word-break:break-all">${t(r.address || "")}</td><td>${t(r.status || "")}</td><td style="max-width:180px">${t(r.review_note || r.note || "")}</td><td style="white-space:nowrap">${rowBtn("data-ae-wd-edit", r.id, "Edit")} ${rowBtn("data-ae-wd-del", r.id, "Delete", "btn-ghost")}</td></tr>`).join("") || '<tr><td colspan="8" style="text-align:center;padding:12px;color:#64748b">No withdrawals.</td></tr>'}
+      </tbody></table></div>
+      <h3 style="font-size:13px;margin:14px 0 4px">Investments / plans (${invs.length})</h3>
+      <div style="overflow:auto"><table class="data"><thead><tr><th>#</th><th>Plan</th><th>Principal</th><th>Rate %</th><th>Days</th><th>Accrued</th><th>Status</th><th>Started</th><th>Ends</th><th>Actions</th></tr></thead><tbody>
+        ${invs.map(r => `<tr><td>${t(String(r.id))}</td><td>${t(r.plan_name || "")}</td><td class="numeric">${P(r.principal || 0)}</td><td>${Number(r.daily_rate || 0)}</td><td>${Number(r.duration_days || 0)}</td><td class="numeric">${P(r.accrued_amount || 0)}</td><td>${t(r.status || "")}</td><td>${t(String(r.started_at || "").slice(0, 16))}</td><td>${t(String(r.ends_at || "").slice(0, 16))}</td><td style="white-space:nowrap">${rowBtn("data-ae-inv-edit", r.id, "Edit")} ${rowBtn("data-ae-inv-del", r.id, "Delete", "btn-ghost")}</td></tr>`).join("") || '<tr><td colspan="10" style="text-align:center;padding:12px;color:#64748b">No investments.</td></tr>'}
+      </tbody></table></div>`;
+    box.querySelector("[data-ae-close]").onclick = () => box.remove();
+    const q = (sel) => inner.querySelector(sel);
+    const find = (arr, id) => arr.find(x => String(x.id) === String(id)) || {};
+    box.querySelectorAll("[data-ae-bucket]").forEach(b2 => b2.onclick = async () => {
+      const key = b2.dataset.aeBucket; const cur = Number((data.balances || {})[key] || 0);
+      const v = aeField(`Set ${key.toUpperCase()} balance (USD):`, cur.toFixed(2)); if (v === null || v === "") return;
+      await act("/api/admin/balance", { userId, bucket: key, mode: "set", amount: Number(v), note: `Balance set to $${Number(v).toFixed(2)} by admin` });
+    });
+    box.querySelectorAll("[data-ae-asset]").forEach(b2 => b2.onclick = async () => {
+      const a = b2.dataset.aeAsset; const cur = Number(assetMap[a] || 0);
+      const v = aeField(`Set ${a} balance:`, cur.toFixed(a === "USDT" || a === "USDC" ? 2 : 6)); if (v === null || v === "") return;
+      await act("/api/admin/balance", { userId, asset: a, mode: "set", amount: Number(v), note: `Set ${a} balance by admin` });
+    });
+    q("[data-ae-new-add]").onclick = async () => {
+      const payload = { userId, bucket: q("[data-ae-new-bucket]").value, kind: q("[data-ae-new-kind]").value.trim() || "admin_credit", amount: Number(q("[data-ae-new-amount]").value), asset: q("[data-ae-new-asset]").value.trim(), note: q("[data-ae-new-note]").value.trim(), created_at: q("[data-ae-new-when]").value.trim() };
+      if (!payload.amount) { c("Enter a non-zero amount.", "err"); return; }
+      await act("/api/admin/ledger", payload, "Entry added.");
+    };
+    box.querySelectorAll("[data-ae-led-edit]").forEach(b2 => b2.onclick = async () => {
+      const r = find(led, b2.dataset.aeLedEdit);
+      const amount = aeField("Amount (negative = debit):", r.amount); if (amount === null) return;
+      const bucket = aeField("Bucket (capital, wab, bonus, deposit):", r.bucket || ""); if (bucket === null) return;
+      const kind = aeField("Kind (type):", r.kind || ""); if (kind === null) return;
+      const asset = aeField("Asset (USDT, USDC… leave empty for none):", r.asset || ""); if (asset === null) return;
+      const note = aeField("Note shown to the user:", r.note || ""); if (note === null) return;
+      const when = aeField("Date (YYYY-MM-DD HH:MM:SS, leave empty to keep):", String(r.created_at || "").slice(0, 19)); if (when === null) return;
+      await act("/api/admin/ledger", { id: r.id, amount: amount === "" ? undefined : Number(amount), bucket: bucket || undefined, kind: kind || undefined, asset: asset, note, created_at: when || undefined });
+    });
+    box.querySelectorAll("[data-ae-led-del]").forEach(b2 => b2.onclick = async () => {
+      if (!confirm("Delete this transaction from the user's history? This cannot be undone.")) return;
+      await act("/api/admin/ledger/delete", { id: Number(b2.dataset.aeLedDel) }, "Transaction deleted.");
+    });
+    box.querySelectorAll("[data-ae-dep-edit]").forEach(b2 => b2.onclick = async () => {
+      const r = find(deps, b2.dataset.aeDepEdit);
+      const asset = aeField("Asset:", r.asset || "USDT"); if (asset === null) return;
+      const amount = aeField("Amount:", r.amount); if (amount === null) return;
+      const usd = aeField("USD value:", r.usd_value); if (usd === null) return;
+      const status = aeField("Status (pending, processing, approved, declined, rejected):", r.status || ""); if (status === null) return;
+      const note = aeField("Note:", r.review_note || ""); if (note === null) return;
+      const when = aeField("Date (YYYY-MM-DD HH:MM:SS):", String(r.created_at || "").slice(0, 19)); if (when === null) return;
+      await act("/api/admin/deposits/update", { id: r.id, asset: asset || undefined, amount: amount === "" ? undefined : Number(amount), usd_value: usd === "" ? undefined : Number(usd), status: status || undefined, note, created_at: when || undefined });
+    });
+    box.querySelectorAll("[data-ae-dep-del]").forEach(b2 => b2.onclick = async () => {
+      if (!confirm("Delete this deposit record? This cannot be undone.")) return;
+      await act("/api/admin/deposits/delete", { id: Number(b2.dataset.aeDepDel) }, "Deposit deleted.");
+    });
+    box.querySelectorAll("[data-ae-wd-edit]").forEach(b2 => b2.onclick = async () => {
+      const r = find(wds, b2.dataset.aeWdEdit);
+      const amount = aeField("Amount:", r.amount); if (amount === null) return;
+      const network = aeField("Network (TRON, TON, TRC20, ERC20, BEP20):", r.network || ""); if (network === null) return;
+      const address = aeField("Address:", r.address || ""); if (address === null) return;
+      const status = aeField("Status (pending, processing, approved, declined):", r.status || ""); if (status === null) return;
+      const note = aeField("Note:", r.review_note || r.note || ""); if (note === null) return;
+      const when = aeField("Date (YYYY-MM-DD HH:MM:SS):", String(r.created_at || "").slice(0, 19)); if (when === null) return;
+      await act("/api/admin/withdrawals/update", { id: r.id, amount: amount === "" ? undefined : Number(amount), network: network || undefined, address: address || undefined, status: status || undefined, note, created_at: when || undefined });
+    });
+    box.querySelectorAll("[data-ae-wd-del]").forEach(b2 => b2.onclick = async () => {
+      if (!confirm("Delete this withdrawal and its WAB hold entry? This cannot be undone.")) return;
+      await act("/api/admin/withdrawals/delete", { id: Number(b2.dataset.aeWdDel) }, "Withdrawal deleted.");
+    });
+    box.querySelectorAll("[data-ae-inv-edit]").forEach(b2 => b2.onclick = async () => {
+      const r = find(invs, b2.dataset.aeInvEdit);
+      const plan_name = aeField("Plan name:", r.plan_name || ""); if (plan_name === null) return;
+      const principal = aeField("Principal (USD):", r.principal); if (principal === null) return;
+      const daily_rate = aeField("Daily rate %:", r.daily_rate); if (daily_rate === null) return;
+      const duration_days = aeField("Duration (days):", r.duration_days); if (duration_days === null) return;
+      const accrued_amount = aeField("Accrued profit (USD):", r.accrued_amount); if (accrued_amount === null) return;
+      const status = aeField("Status (active, completed, cancelled):", r.status || ""); if (status === null) return;
+      const started_at = aeField("Started at (YYYY-MM-DD HH:MM:SS):", String(r.started_at || "").slice(0, 19)); if (started_at === null) return;
+      const ends_at = aeField("Ends at (YYYY-MM-DD HH:MM:SS):", String(r.ends_at || "").slice(0, 19)); if (ends_at === null) return;
+      await act("/api/admin/investment/update", { id: r.id, plan_name: plan_name || undefined, principal: principal === "" ? undefined : Number(principal), daily_rate: daily_rate === "" ? undefined : Number(daily_rate), duration_days: duration_days === "" ? undefined : Number(duration_days), accrued_amount: accrued_amount === "" ? undefined : Number(accrued_amount), status: status || undefined, started_at: started_at || undefined, ends_at: ends_at || undefined });
+    });
+    box.querySelectorAll("[data-ae-inv-del]").forEach(b2 => b2.onclick = async () => {
+      const r = find(invs, b2.dataset.aeInvDel);
+      const refund = String(r.status) === "active" ? confirm("Refund the principal back to the user's Capital balance? (OK = refund, Cancel = no refund)") : false;
+      if (!confirm("Delete this investment/plan record? This cannot be undone.")) return;
+      await act("/api/admin/investment/delete", { id: Number(b2.dataset.aeInvDel), refund }, "Investment deleted.");
+    });
+  };
+  paint();
+}
+document.addEventListener("click", (e) => {
+  const btn = e.target && e.target.closest && e.target.closest("[data-manage]");
+  if (btn) { e.preventDefault(); aeOpen(btn.dataset.manage, btn.dataset.manageName || ""); return; }
+  const txEdit = e.target && e.target.closest && e.target.closest("[data-adm-tx-edit]");
+  if (txEdit) {
+    (async () => {
+      const row = JSON.parse(txEdit.dataset.admTxEdit || "{}");
+      const amount = aeField("Amount (negative = debit):", row.amount); if (amount === null) return;
+      const bucket = aeField("Bucket:", row.bucket || ""); if (bucket === null) return;
+      const kind = aeField("Kind:", row.kind || ""); if (kind === null) return;
+      const note = aeField("Note:", row.note || ""); if (note === null) return;
+      const when = aeField("Date (YYYY-MM-DD HH:MM:SS):", String(row.created_at || "").slice(0, 19)); if (when === null) return;
+      try { const r = await h("/api/admin/ledger", { method: "POST", body: JSON.stringify({ id: row.id, amount: amount === "" ? undefined : Number(amount), bucket: bucket || undefined, kind: kind || undefined, note, created_at: when || undefined }) }); c(r.message || "Updated."); const tab = document.querySelector('[data-tab="transactions"]'); tab && tab.click(); } catch (er) { c(er.message || "Could not update.", "err"); }
+    })();
+    return;
+  }
+  const txDel = e.target && e.target.closest && e.target.closest("[data-adm-tx-del]");
+  if (txDel) {
+    (async () => {
+      if (!confirm("Delete this transaction from the user's history? This cannot be undone.")) return;
+      try { const r = await h("/api/admin/ledger/delete", { method: "POST", body: JSON.stringify({ id: Number(txDel.dataset.admTxDel) }) }); c(r.message || "Deleted."); const tab = document.querySelector('[data-tab="transactions"]'); tab && tab.click(); } catch (er) { c(er.message || "Could not delete.", "err"); }
+    })();
+    return;
+  }
+  const txOpen = e.target && e.target.closest && e.target.closest("[data-adm-tx-user]");
+  if (txOpen) { aeOpen(Number(txOpen.dataset.admTxUser), ""); return; }
+});
+async function jt(){if(typeof document>"u")return;const e=()=>{const o=document.querySelector("[data-return-admin]");o&&o.remove()};let n="";try{n=sessionStorage.getItem("ap_admin_token")||""}catch{}if(!n||location.pathname.startsWith("/admin")){e();return}let l=!1,s=!1;try{const o=await fetch("/api/session/admin-check",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"content-type":"application/json"},body:JSON.stringify({token:n})}).then(i=>i.json());s=!0,l=!!(o&&o.admin)}catch{l=!0}if(s&&!l){try{sessionStorage.removeItem("ap_admin_token")}catch{}e();return}if(document.querySelector("[data-return-admin]"))return;const a=document.createElement("button");a.type="button",a.setAttribute("data-return-admin","1"),a.textContent="\u2190 Return to admin panel",a.style.cssText="position:fixed;left:12px;bottom:12px;z-index:2147483000;padding:10px 14px;border-radius:999px;background:#1b2330;color:#fff;font:700 12px Inter,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.18);cursor:pointer",a.onclick=async()=>{a.disabled=!0,a.textContent="Returning\u2026";try{const o=await h("/api/admin/return",{method:"POST",body:JSON.stringify({token:n})});let i=null;for(let d=0;d<3&&!(i&&i.user);d++)i=await fetch("/api/me",{credentials:"same-origin",cache:"no-store"}).then(g=>g.json()).catch(()=>null);if(!i||!i.user||i.user.role!=="admin")throw new Error("That admin session has expired \u2014 sign in as admin again.");try{sessionStorage.removeItem("ap_admin_token")}catch{}location.href=o.redirect||"/admin"}catch(o){try{sessionStorage.removeItem("ap_admin_token")}catch{}a.remove(),c(o.message||"Could not return to the admin panel.","err")}},document.body.appendChild(a)}if(typeof document<"u"){const e=()=>{jt().catch(()=>{})};document.readyState==="loading"?document.addEventListener("DOMContentLoaded",e):e()}const Ke=Object.fromEntries(Object.entries(wt).map(([e,n])=>[e,{label:n,cls:`tier-${e}`,star:e!=="free"}]));const Sv=()=>{try{const k="ap_view:v1:"+location.pathname,n=v("#view");if(!n)return;if(location.pathname.indexOf("/admin")!==0&&!/Sign in required|Could not load/.test(n.innerHTML)){sessionStorage.setItem(k,n.innerHTML)}else{sessionStorage.removeItem(k)}}catch{}};window.__apSaveView=Sv;const B=(e,load)=>{const n=v("#view");n.innerHTML=e,ct(),pt(),window.__apViewCached=!1;Sv();if(!load){window.__apContentReady=!0;try{window.__apSplash&&window.__apSplash()}catch{}}return n};function ne(e="Please sign in to open your account."){return B(`
     <div class="mx-auto max-w-md">
       <div class="card card-pad text-center">
         <h1 class="display text-[18px] font-bold">Sign in required</h1>
@@ -606,7 +788,7 @@ import"./video-controls.js?v=42";import{api as h,toast as c,esc as t,fmtUSD as P
             <td>${t(s.note||l[s.kind]||s.kind)}</td>
             <td class="text-muted">${t((s.bucket||"").toUpperCase())}</td>
             <td class="numeric font-medium ${s.amount<0?"text-red-500":"text-green"}">${s.amount<0?"\u2212":"+"}${P(Math.abs(s.amount))}${s.asset?` <span class="text-[10px] text-muted">${t(s.asset)}</span>`:""}</td>
-            ${window.__me&&window.__me.role==="admin"?`<td><button class="btn btn-ghost btn-sm" data-ledger-edit="${s.id}">Edit</button></td>`:""}
+            ${window.__me&&window.__me.role==="admin"?`<td><div class="flex gap-1"><button class="btn btn-ghost btn-sm" data-ledger-edit="${s.id}">Edit</button><button class="btn btn-ghost btn-sm" data-ledger-del="${s.id}" style="color:#b42318">Delete</button></div></td>`:""}
           </tr>`).join(""):`<tr><td colspan="${window.__me&&window.__me.role==="admin"?5:4}" class="py-4 text-center text-[12px] text-muted">No activity yet.</td></tr>`}</tbody>
         </table>
       </div>
@@ -1422,6 +1604,7 @@ A.providers=async e=>{const[n,l]=await Promise.all([h("/api/admin/providers"),h(
           <button class="btn btn-ghost btn-sm" data-toggle-admin="${u.id}" data-role="${u.role}">${u.role==="admin"?"Revoke admin":"Make admin"}</button>
           <button class="btn btn-blue btn-sm" data-login-as="${u.id}" data-email="${t(u.email)}">Login as user</button>
           <button class="btn btn-ghost btn-sm" data-balance="${u.id}">Balance</button>
+          <button class="btn btn-dark btn-sm" data-manage="${u.id}" data-manage-name="${t(u.full_name||u.email||"")}" title="Edit or delete this user's deposits, withdrawals, credits, debits, bonus, transactions and account history">Manage account</button>
           <button class="btn btn-ghost btn-sm" data-slots="${u.id}" data-slots-now="${u.reinvest_slots??2}" data-slots-used="${u.reinvest_used??0}" title="Reinvestment slots: used/total">Slots ${u.reinvest_used??0}/${u.reinvest_slots??2}</button>
           <button class="btn btn-ghost btn-sm" data-slot-log="${u.id}" data-slot-name="${t(u.full_name||u.email||"")}" title="Last 10 reinvestment slot events for this investor">Slot log</button>
           <button class="${u.email_verified?"btn btn-ghost btn-sm":"btn btn-green btn-sm"}" data-verify="${u.id}" data-verified="${u.email_verified?1:0}" title="Mark this account verified / unverified">${u.email_verified?"Unverify":"Verify account"}</button>
@@ -1668,7 +1851,11 @@ Share it with the account holder, then ask them to change it.`),c("Password upda
         <button class="btn btn-ghost" data-reset-stats>Use live values</button>
       </div>
     </div>
-  </div>`,v("[data-save-stats]").onclick=async a=>{const o=a.currentTarget;o.disabled=!0;try{const i={};for(const g of Q("[data-stat-field]"))i[g.dataset.statField]=g.value.trim();const d=await h("/api/admin/home-stats",{method:"POST",body:JSON.stringify(i)});c(d.message||"Saved."),A.homestats(e)}catch(i){c(i.message,"err")}finally{o.disabled=!1}},v("[data-reset-stats]").onclick=async a=>{const o=a.currentTarget;o.disabled=!0;try{await h("/api/admin/home-stats",{method:"POST",body:JSON.stringify({capital:"",investors:"",live:"",deposits:""})}),c("Home page stats now follow the live database."),A.homestats(e)}catch(i){c(i.message,"err")}finally{o.disabled=!1}}},A.book=async e=>$t(e,"desk"),A.portal=async e=>bt(e),A.capitalsources=async e=>vt(e),A.indexfee=async e=>ht(e),A.traderesults=async e=>ft(e),Object.assign(z,gt),Object.assign(A,Ie),A.worker=async e=>kt(e),A.rules=Ie.worker,document.addEventListener("DOMContentLoaded",async()=>{const e=document.body.dataset.view||"dashboard",n=z[e];if(!n)return ne("Unknown page.");try{const c=sessionStorage.getItem("ap_view:v1:"+location.pathname);if(c){const view=v("#view");if(view){view.innerHTML=c;ct();pt();window.__apViewCached=!0;window.__apContentReady=!0;window.__apSplash&&window.__apSplash()}}}catch{}for(let l=0;l<3;l++)try{await n();return}catch(s){console.error(s);if(window.__apViewCached)return;const a=String(s&&s.message||s||"");if(/\b50[234]\b|fetch|network|load failed|request failed|timeout/i.test(a)&&l<2){v("#view").innerHTML='<div class="mx-auto max-w-md space-y-3"><div class="h-24 skeleton"></div><div class="h-40 skeleton"></div></div>',await new Promise(i=>setTimeout(i,700*(l+1)));continue}if(e==="dashboard"){B(`<div class="mx-auto max-w-[900px] space-y-3">
+  </div>`,v("[data-save-stats]").onclick=async a=>{const o=a.currentTarget;o.disabled=!0;try{const i={};for(const g of Q("[data-stat-field]"))i[g.dataset.statField]=g.value.trim();const d=await h("/api/admin/home-stats",{method:"POST",body:JSON.stringify(i)});c(d.message||"Saved."),A.homestats(e)}catch(i){c(i.message,"err")}finally{o.disabled=!1}},v("[data-reset-stats]").onclick=async a=>{const o=a.currentTarget;o.disabled=!0;try{await h("/api/admin/home-stats",{method:"POST",body:JSON.stringify({capital:"",investors:"",live:"",deposits:""})}),c("Home page stats now follow the live database."),A.homestats(e)}catch(i){c(i.message,"err")}finally{o.disabled=!1}}},A.book=async e=>$t(e,"desk"),A.portal=async e=>bt(e),A.capitalsources=async e=>vt(e),A.indexfee=async e=>ht(e),A.traderesults=async e=>ft(e),Object.assign(z,gt),Object.assign(A,Ie),A.transactions=async e=>{const render=async(q2="")=>{let d;try{d=await h("/api/admin/transactions"+(q2?"?q="+encodeURIComponent(q2):""))}catch(err){e.innerHTML=`<div class="card p-4 text-[12px] text-red-600">${t(err.message||"Could not load transactions.")}</div>`;return}const u=(d&&d.transactions)||[];e.innerHTML=`<div class="card p-4"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="display text-[13.5px] font-bold">Transactions \u2014 edit / delete any entry</h2><input class="field max-w-[260px]" data-tx-q placeholder="Search email, name, note or kind" value="${t(q2)}" /></div>
+      <p class="mt-1 text-[11px] text-muted">Changes apply immediately to the user's dashboard, history and transactions pages. Open the account editor to also manage deposits, withdrawals, bonus, investments and balances.</p>
+      <div class="table-wrap mt-3"><table class="data"><thead><tr><th>User</th><th>Kind</th><th>Bucket</th><th>Amount</th><th>Asset</th><th>Note</th><th>When</th><th>Actions</th></tr></thead><tbody>
+      ${u.map(s=>`<tr><td><b>${t(s.full_name||s.email||("user #"+s.user_id))}</b><div class="text-[10px] text-muted">${t(s.email||"")} \xB7 #${t(String(s.id))}</div></td><td>${t(s.kind)}</td><td>${t(s.bucket||"\u2014")}</td><td class="numeric">${s.amount<0?"-":"+"}${P(Math.abs(s.amount||0))}</td><td>${t(s.asset||"\u2014")}</td><td class="max-w-[220px] truncate">${t(s.note||"")}</td><td>${I(s.created_at)}</td><td><div class="flex flex-wrap gap-1"><button class="btn btn-ghost btn-sm" data-adm-tx-edit="${t(JSON.stringify({id:s.id,amount:s.amount,bucket:s.bucket||"",kind:s.kind||"",note:s.note||"",created_at:s.created_at||""}))}">Edit</button><button class="btn btn-ghost btn-sm" data-adm-tx-del="${s.id}" style="color:#b42318">Delete</button><button class="btn btn-dark btn-sm" data-adm-tx-user="${s.user_id}">Manage user</button></div></td></tr>`).join("")||'<tr><td colspan="8" class="py-4 text-center text-[12px] text-muted">No transactions.</td></tr>'}
+      </tbody></table></div></div>`;const qi=e.querySelector("[data-tx-q]");if(qi){qi.oninput=()=>{clearTimeout(window.__txq);window.__txq=setTimeout(()=>render(qi.value.trim()),350)}}};await render()},A.worker=async e=>kt(e),A.rules=Ie.worker,document.addEventListener("DOMContentLoaded",async()=>{const e=document.body.dataset.view||"dashboard",n=z[e];if(!n)return ne("Unknown page.");try{const c=sessionStorage.getItem("ap_view:v1:"+location.pathname);if(c){const view=v("#view");if(view){view.innerHTML=c;ct();pt();window.__apViewCached=!0;window.__apContentReady=!0;window.__apSplash&&window.__apSplash()}}}catch{}for(let l=0;l<3;l++)try{await n();return}catch(s){console.error(s);if(window.__apViewCached)return;const a=String(s&&s.message||s||"");if(/\b50[234]\b|fetch|network|load failed|request failed|timeout/i.test(a)&&l<2){v("#view").innerHTML='<div class="mx-auto max-w-md space-y-3"><div class="h-24 skeleton"></div><div class="h-40 skeleton"></div></div>',await new Promise(i=>setTimeout(i,700*(l+1)));continue}if(e==="dashboard"){B(`<div class="mx-auto max-w-[900px] space-y-3">
           <div class="card p-4" id="ap-fund-card">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div class="min-w-0 flex-1">

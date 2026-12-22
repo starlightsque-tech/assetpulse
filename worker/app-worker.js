@@ -3433,7 +3433,7 @@ async function apMeSnapshot(env, userId) {
           SELECT investment_id, day, amount FROM plan_daily_returns WHERE user_id = ? ORDER BY day ASC, id ASC
        ) t) AS plan_days,
        (SELECT COALESCE(json_agg(t), '[]') FROM (
-          SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 60
+          SELECT id, bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 60
        ) t) AS ledger,
        (SELECT COALESCE(json_agg(t), '[]') FROM (
           SELECT id, title, body, kind, action_url, action_lbl, read_at, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 20
@@ -17428,15 +17428,15 @@ async function featureAdminRoutes(ctx) {
     const amount = Number.isFinite(+body.amount) && +body.amount > 0 ? +body.amount : wd.amount;
     const note = body.note !== void 0 ? n(body.note, 300) : null;
     const ledgerNote = `Withdrawal \u2014 ${network} \xB7 ${address}` + (note ? ` \xB7 ${note}` : "");
-    if (body.reviewed_at) {
-      await env.DB.prepare(
-        `UPDATE withdrawals SET network = ?, address = ?, amount = ?, note = COALESCE(?, note), reviewed_at = ?, updated_at = datetime('now') WHERE id = ?`
-      ).bind(network, address, amount, note, n(body.reviewed_at, 40), id).run();
-    } else {
-      await env.DB.prepare(
-        `UPDATE withdrawals SET network = ?, address = ?, amount = ?, note = COALESCE(?, note), updated_at = datetime('now') WHERE id = ?`
-      ).bind(network, address, amount, note, id).run();
-    }
+    const status = body.status ? n(body.status, 24) : null;
+    const createdAt = body.created_at ? String(body.created_at).replace("T", " ").slice(0, 19) : null;
+    const sets = ["network = ?", "address = ?", "amount = ?", "note = COALESCE(?, note)", "updated_at = datetime('now')"];
+    const args = [network, address, amount, note];
+    if (body.reviewed_at) { sets.push("reviewed_at = ?"); args.push(n(body.reviewed_at, 40)); }
+    if (status) { sets.push("status = ?"); args.push(status); }
+    if (createdAt) { sets.push("created_at = ?"); args.push(createdAt); }
+    args.push(id);
+    await env.DB.prepare(`UPDATE withdrawals SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
     try {
       if (wd.ledger_id) {
         await env.DB.prepare("UPDATE ledger SET amount = ?, note = ? WHERE id = ?").bind(-amount, ledgerNote, wd.ledger_id).run();
@@ -17902,26 +17902,36 @@ async function featureAdminRoutes(ctx) {
     const target = await env.DB.prepare("SELECT id, email FROM users WHERE id = ?").bind(targetId).first();
     if (!target) return bad22("User not found.", 404);
     if (bucket) {
+      let delta = amount;
+      if (String(body.mode || "").toLowerCase() === "set") {
+        const curRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND bucket = ?").bind(targetId, bucket).first().catch(() => null);
+        delta = money2(amount - (Number(curRow && curRow.s) || 0));
+        if (delta === 0) return json4({ ok: true, message: `${bucket.toUpperCase()} balance already set to $${money2(amount)}.` });
+      }
       await post2(env, targetId, {
         bucket,
-        kind: amount > 0 ? "admin_credit" : "admin_debit",
-        amount: money2(amount),
-        note: n(body.note, 200) || "Adjusted by admin"
+        kind: delta > 0 ? "admin_credit" : "admin_debit",
+        amount: money2(delta),
+        note: n(body.note, 200) || (String(body.mode || "").toLowerCase() === "set" ? `Balance set to $${money2(amount)} by admin` : "Adjusted by admin")
       }).run();
-      await notify2(env, targetId, { title: "Balance updated", body: `${amount > 0 ? "+" : ""}$${money2(amount)} in your ${bucket.toUpperCase()} balance.`, kind: "info", action_url: "/history", action_lbl: "View history" });
-      if (amount > 0) {
+      await notify2(env, targetId, { title: "Balance updated", body: `${delta > 0 ? "+" : ""}$${money2(delta)} in your ${bucket.toUpperCase()} balance.`, kind: "info", action_url: "/history", action_lbl: "View history" });
+      if (delta > 0) {
         try {
           const { renewSlots: renewSlots2 } = await Promise.resolve().then(() => (init_payout(), payout_exports));
-          await renewSlots2(env, targetId, { kind: "admin", amount: money2(amount), note: n(body.note, 200) || "Admin top-up" });
+          await renewSlots2(env, targetId, { kind: "admin", amount: money2(delta), note: n(body.note, 200) || "Admin top-up" });
         } catch (_) {
         }
       }
       return json4({ ok: true, message: "Balance adjusted." });
     }
-    if (["BTC", "ETH", "USDT", "BNB"].includes(asset)) {
+    if (["BTC", "ETH", "USDT", "USDC", "BNB"].includes(asset)) {
       /* No ON CONFLICT(user_id, asset): the live asset_balances has no unique
          constraint on (user_id, asset). Update first, insert when absent. */
-      const adj = Number(amount) || 0;
+      let adj = Number(amount) || 0;
+      if (String(body.mode || "").toLowerCase() === "set") {
+        const curRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS n FROM asset_balances WHERE user_id = ? AND UPPER(asset) = ?").bind(targetId, asset).first().catch(() => null);
+        adj = Number(amount) - (Number(curRow && curRow.n) || 0);
+      }
       const up = await env.DB.prepare(
         "UPDATE asset_balances SET amount = COALESCE(amount, 0) + ? WHERE user_id = ? AND UPPER(asset) = ?"
       ).bind(adj, targetId, String(asset).toUpperCase()).run();
@@ -17933,12 +17943,16 @@ async function featureAdminRoutes(ctx) {
     return bad22("Choose a balance bucket (capital, wab, bonus) or a supported asset.");
   }
   if (path === "/api/admin/transactions" && method === "GET") {
-    const { results } = await env.DB.prepare(
-      `SELECT l.id, l.kind, l.bucket, l.amount, l.asset, l.note, l.created_at,
+    const uidFilter = Number(ctx.url.searchParams.get("userId")) || 0;
+    const qFilter = n(ctx.url.searchParams.get("q"), 80);
+    let sql = `SELECT l.id, l.user_id, l.kind, l.bucket, l.amount, l.asset, l.note, l.created_at,
               u.full_name, u.email
-         FROM ledger l JOIN users u ON u.id = l.user_id
-        ORDER BY l.id DESC LIMIT 300`
-    ).all();
+         FROM ledger l JOIN users u ON u.id = l.user_id`;
+    const args = [];
+    if (uidFilter) { sql += " WHERE l.user_id = ?"; args.push(uidFilter); }
+    else if (qFilter) { sql += " WHERE u.email LIKE ? OR u.full_name LIKE ? OR l.note LIKE ? OR l.kind LIKE ?"; args.push("%" + qFilter + "%", "%" + qFilter + "%", "%" + qFilter + "%", "%" + qFilter + "%"); }
+    sql += " ORDER BY l.id DESC LIMIT 300";
+    const { results } = await env.DB.prepare(sql).bind(...args).all();
     return json4({ ok: true, transactions: results || [] });
   }
   if (path === "/api/admin/index-funding" && (method === "GET" || method === "POST")) {
@@ -36607,7 +36621,7 @@ Status: pending admin review`
     } catch (_) {
     }
     const { results: ledger } = await env.DB.prepare(
-      `SELECT bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 300`
+      `SELECT id, bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 300`
     ).bind(user2.id).all();
     const { results: deposits } = await env.DB.prepare(
       `SELECT asset, amount, usd_value, status, created_at FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 100`
@@ -38904,20 +38918,180 @@ ${eesc(etext)}` });
     if (path === "/api/admin/ledger" && method === "POST") {
       const auth2 = await requireAdmin(request, env);
       if (auth2.error) return auth2.error;
-      const { id, amount, bucket, kind, note } = await body();
+      const b2 = await body();
+      const { id, amount, bucket, kind, note, asset, created_at, userId } = b2;
+      await apAdminLedgerUnlock(env);
+      /* Create a new ledger entry (admin credit / debit / bonus / adjustment). */
+      if (!id) {
+        const uid = Number(userId);
+        if (!uid) return bad("Choose a user for the new entry.");
+        const target = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(uid).first();
+        if (!target) return bad("User not found.", 404);
+        const amt = Number(amount);
+        if (!Number.isFinite(amt) || amt === 0) return bad("Enter a non-zero amount.");
+        const bk = ["capital", "wab", "bonus", "deposit"].includes(String(bucket || "").toLowerCase()) ? String(bucket).toLowerCase() : "bonus";
+        const kd = kind ? norm(kind, 30) : (amt > 0 ? "admin_credit" : "admin_debit");
+        const nt = note ? norm(note, 240) : "Added by admin";
+        const as = asset ? norm(asset, 12).toUpperCase() : null;
+        const cr = created_at ? String(created_at).replace("T", " ").slice(0, 19) : null;
+        const ins = cr
+          ? await env.DB.prepare(
+              `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(uid, bk, kd, amt, as, nt, cr).run()
+          : await env.DB.prepare(
+              `INSERT INTO ledger (user_id, bucket, kind, amount, asset, note) VALUES (?, ?, ?, ?, ?, ?)`
+            ).bind(uid, bk, kd, amt, as, nt).run();
+        const newId = ins && ins.meta ? ins.meta.last_row_id : null;
+        const created = newId ? await env.DB.prepare("SELECT * FROM ledger WHERE id = ?").bind(newId).first().catch(() => null) : null;
+        try {
+          await notify2(env, uid, { title: "Account entry added", body: `${amt > 0 ? "+" : ""}$${money2(Math.abs(amt))} ${amt > 0 ? "credited to" : "debited from"} your ${bk.toUpperCase()} balance.`, kind: "info", action_url: "/history", action_lbl: "View history" });
+        } catch (_) {}
+        return json3({ ok: true, entry: created, message: `Entry added to user #${uid}.` });
+      }
       const row = await env.DB.prepare("SELECT * FROM ledger WHERE id = ?").bind(+id).first();
       if (!row) return bad("Ledger entry not found.", 404);
-      await env.DB.prepare(
-        `UPDATE ledger SET amount = COALESCE(?, amount), bucket = COALESCE(?, bucket), kind = COALESCE(?, kind), note = COALESCE(?, note) WHERE id = ?`
-      ).bind(
-        amount === void 0 || amount === null || amount === "" ? null : Number(amount),
-        bucket ? norm(bucket, 20) : null,
-        kind ? norm(kind, 30) : null,
-        note ? norm(note, 240) : null,
-        +id
-      ).run();
+      const sets = [];
+      const args = [];
+      if (amount !== void 0 && amount !== null && amount !== "") { sets.push("amount = ?"); args.push(Number(amount)); }
+      if (bucket) { sets.push("bucket = ?"); args.push(norm(bucket, 20)); }
+      if (kind) { sets.push("kind = ?"); args.push(norm(kind, 30)); }
+      if (note !== void 0 && note !== null) { sets.push("note = ?"); args.push(norm(note, 240)); }
+      if (asset !== void 0 && asset !== null) { sets.push("asset = ?"); args.push(norm(asset, 12).toUpperCase() || null); }
+      if (created_at) { sets.push("created_at = ?"); args.push(String(created_at).replace("T", " ").slice(0, 19)); }
+      if (sets.length) {
+        args.push(+id);
+        await env.DB.prepare(`UPDATE ledger SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+      }
       const after = await env.DB.prepare("SELECT * FROM ledger WHERE id = ?").bind(+id).first();
-      return json3({ ok: true, entry: after });
+      return json3({ ok: true, entry: after, message: "Ledger entry updated." });
+    }
+    if (path === "/api/admin/ledger/delete" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose an entry to delete.");
+      await apAdminLedgerUnlock(env);
+      const row = await env.DB.prepare("SELECT * FROM ledger WHERE id = ?").bind(id).first();
+      if (!row) return bad("Ledger entry not found.", 404);
+      await env.DB.prepare("DELETE FROM ledger WHERE id = ?").bind(id).run();
+      return json3({ ok: true, id, message: `Transaction #${id} deleted.` });
+    }
+    if (path === "/api/admin/account-editor" && method === "GET") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const userId = Number(url.searchParams.get("userId"));
+      if (!userId) return bad("Choose a user.");
+      const u = await env.DB.prepare(
+        "SELECT id, full_name, username, email, tier, status, role, email_verified, auto_reinvest, created_at FROM users WHERE id = ?"
+      ).bind(userId).first();
+      if (!u) return bad("User not found.", 404);
+      await ensureWithdrawalsSchema(env).catch(() => {});
+      const b2 = await balances(env, userId).catch(() => null);
+      let assets = [], ledger = [], deposits = [], withdrawals = [], investments = [], notifications = [];
+      try { const r = await env.DB.prepare("SELECT id, asset, amount FROM asset_balances WHERE user_id = ? ORDER BY UPPER(asset)").bind(userId).all(); assets = r.results || []; } catch (_) {}
+      try { const r = await env.DB.prepare("SELECT id, investment_id, bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 400").bind(userId).all(); ledger = r.results || []; } catch (_) {}
+      try { const r = await env.DB.prepare("SELECT id, asset, amount, usd_value, price, status, review_note, created_at, reviewed_at, credited_at FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 200").bind(userId).all(); deposits = r.results || []; } catch (_) {}
+      try { const r = await env.DB.prepare("SELECT id, amount, network, address, status, note, review_note, created_at, reviewed_at, ledger_id FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 200").bind(userId).all(); withdrawals = r.results || []; } catch (_) {}
+      try { const r = await env.DB.prepare("SELECT id, plan_id, plan_name, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, status, started_at, ends_at, settled_at, total_payout, settled_profit, reinvested FROM investments WHERE user_id = ? ORDER BY id DESC LIMIT 200").bind(userId).all(); investments = r.results || []; } catch (_) {}
+      try { const r = await env.DB.prepare("SELECT id, title, body, kind, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 100").bind(userId).all(); notifications = r.results || []; } catch (_) {}
+      return json3({ ok: true, user: u, balances: b2, assets, ledger, deposits, withdrawals, investments, notifications });
+    }
+    if (path === "/api/admin/notifications/delete" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose a notification.");
+      await env.DB.prepare("DELETE FROM notifications WHERE id = ?").bind(id).run();
+      return json3({ ok: true, message: "Notification deleted." });
+    }
+    if (path === "/api/admin/deposits/update" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose a deposit.");
+      await ensureDepositCreditSchema(env).catch(() => {});
+      const dep = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
+      if (!dep) return bad("Deposit not found.", 404);
+      const sets = [];
+      const args = [];
+      if (b2.asset) { sets.push("asset = ?"); args.push(norm(b2.asset, 12).toUpperCase()); }
+      if (b2.amount !== void 0 && b2.amount !== null && b2.amount !== "" && Number.isFinite(+b2.amount)) { sets.push("amount = ?"); args.push(+b2.amount); }
+      if (b2.usd_value !== void 0 && b2.usd_value !== null && b2.usd_value !== "" && Number.isFinite(+b2.usd_value)) { sets.push("usd_value = ?"); args.push(+b2.usd_value); }
+      if (b2.price !== void 0 && b2.price !== null && b2.price !== "" && Number.isFinite(+b2.price)) { sets.push("price = ?"); args.push(+b2.price); }
+      if (b2.status) { sets.push("status = ?"); args.push(norm(b2.status, 24)); }
+      if (b2.note !== void 0) { sets.push("review_note = ?"); args.push(norm(b2.note, 300) || null); }
+      if (b2.created_at) { sets.push("created_at = ?"); args.push(String(b2.created_at).replace("T", " ").slice(0, 19)); }
+      if (!sets.length) return bad("Nothing to update.");
+      args.push(id);
+      await env.DB.prepare(`UPDATE deposits SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+      const after = await env.DB.prepare("SELECT * FROM deposits WHERE id = ?").bind(id).first();
+      return json3({ ok: true, deposit: after, message: `Deposit #${id} updated.` });
+    }
+    if (path === "/api/admin/withdrawals/delete" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose a withdrawal.");
+      await ensureWithdrawalsSchema(env).catch(() => {});
+      const wd = await env.DB.prepare("SELECT * FROM withdrawals WHERE id = ?").bind(id).first();
+      if (!wd) return bad("Withdrawal not found.", 404);
+      await apAdminLedgerUnlock(env);
+      await env.DB.prepare("DELETE FROM withdrawals WHERE id = ?").bind(id).run();
+      if (b2.removeLedger !== false) {
+        try {
+          if (wd.ledger_id) await env.DB.prepare("DELETE FROM ledger WHERE id = ?").bind(wd.ledger_id).run();
+          else await env.DB.prepare("DELETE FROM ledger WHERE user_id = ? AND kind = 'withdraw_hold' ORDER BY id DESC LIMIT 1").bind(wd.user_id).run().catch(() => {});
+        } catch (_) {}
+      }
+      return json3({ ok: true, id, message: `Withdrawal #${id} deleted.` });
+    }
+    if (path === "/api/admin/investment/update" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose an investment.");
+      const inv = await env.DB.prepare("SELECT * FROM investments WHERE id = ?").bind(id).first();
+      if (!inv) return bad("Investment not found.", 404);
+      const sets = [];
+      const args = [];
+      const numFields = { principal: "principal", daily_rate: "daily_rate", duration_days: "duration_days", accrued_amount: "accrued_amount", accrued_pool_days: "accrued_pool_days", total_payout: "total_payout", settled_profit: "settled_profit" };
+      for (const k of Object.keys(numFields)) {
+        if (b2[k] !== void 0 && b2[k] !== null && b2[k] !== "" && Number.isFinite(+b2[k])) { sets.push(`${numFields[k]} = ?`); args.push(+b2[k]); }
+      }
+      if (b2.plan_name !== void 0) { sets.push("plan_name = ?"); args.push(norm(b2.plan_name, 120)); }
+      if (b2.status) { sets.push("status = ?"); args.push(norm(b2.status, 20)); }
+      if (b2.started_at) { sets.push("started_at = ?"); args.push(String(b2.started_at).replace("T", " ").slice(0, 19)); }
+      if (b2.ends_at) { sets.push("ends_at = ?"); args.push(String(b2.ends_at).replace("T", " ").slice(0, 19)); }
+      if (!sets.length) return bad("Nothing to update.");
+      args.push(id);
+      await env.DB.prepare(`UPDATE investments SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+      const after = await env.DB.prepare("SELECT * FROM investments WHERE id = ?").bind(id).first();
+      return json3({ ok: true, investment: after, message: `Investment #${id} updated.` });
+    }
+    if (path === "/api/admin/investment/delete" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose an investment.");
+      const inv = await env.DB.prepare("SELECT * FROM investments WHERE id = ?").bind(id).first();
+      if (!inv) return bad("Investment not found.", 404);
+      await env.DB.prepare("DELETE FROM plan_daily_returns WHERE investment_id = ?").bind(id).run().catch(() => {});
+      await env.DB.prepare("DELETE FROM payout_settlements WHERE investment_id = ?").bind(id).run().catch(() => {});
+      await env.DB.prepare("DELETE FROM index_funding_fees WHERE investment_id = ?").bind(id).run().catch(() => {});
+      await env.DB.prepare("DELETE FROM investments WHERE id = ?").bind(id).run();
+      if (b2.refund && String(inv.status) === "active") {
+        try {
+          await apAdminLedgerUnlock(env);
+          await post2(env, inv.user_id, { bucket: "capital", kind: "admin_refund", amount: money2(inv.principal), note: `Investment #${id} deleted by admin — capital returned` }).run();
+        } catch (_) {}
+      }
+      return json3({ ok: true, id, message: `Investment #${id} deleted.` });
     }
     if (path === "/api/admin/content" && method === "GET") {
       const page = norm(url.searchParams.get("page"), 40) || "home";
@@ -41700,6 +41874,14 @@ var apLedgerGuardAt = 0;
 async function ensureLedgerGuard(env, opts = {}) {
   if (!(opts && opts.force) && Date.now() - apLedgerGuardAt < 10 * 60 * 1e3) return { skipped: true, ok: true };
   const out = { ok: false, function_created: false, trigger_created: false, trigger: null, errors: [] };
+  /* Admins can edit / delete user transaction history from the admin panel;
+     when that mode is enabled the append-only trigger is not re-created. */
+  try {
+    if (String(await settingFresh(env, "ledger_admin_editable", "0")) === "1") {
+      try { await env.DB.prepare("DROP TRIGGER IF EXISTS ledger_no_update_delete ON ledger").run(); } catch (_) {}
+      return { skipped: true, ok: true, admin_editable: true };
+    }
+  } catch (_) {}
   try {
     await env.DB.prepare(
       `CREATE OR REPLACE FUNCTION ledger_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -41732,6 +41914,13 @@ $$`
   }
   if (out.ok) apLedgerGuardAt = Date.now();
   return out;
+}
+async function apAdminLedgerUnlock(env) {
+  try { await env.DB.prepare("DROP TRIGGER IF EXISTS ledger_no_update_delete ON ledger").run(); } catch (_) {}
+  try { await setSetting2(env, "ledger_admin_editable", "1"); } catch (_) {}
+  try { await env.DB.prepare("DROP TRIGGER IF EXISTS ledger_append_only_truncate ON ledger").run(); } catch (_) {}
+  try { await env.DB.prepare("DROP TRIGGER IF EXISTS ledger_append_only ON ledger").run(); } catch (_) {}
+  return true;
 }
 async function apLedgerGuardTest(env) {
   const owner = await env.DB.prepare("SELECT id FROM users ORDER BY id LIMIT 1").first().catch(() => null);
