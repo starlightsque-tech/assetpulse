@@ -491,7 +491,11 @@ export async function renderDepositView() {
     return walletArb;
   };
   const coinsList = () => slipHidden ? COINS.filter((c) => ['USDT', 'BTC', 'ETH'].includes(c.value)) : COINS;
-  const networksForCoin = (coin) => {
+  /* A function declaration on purpose: it is hoisted, so the initial state
+     setup above can call it. As a `const` arrow it threw
+     "Cannot access 'networksForCoin' before initialization" and the whole
+     Deposit page stayed on its loading skeleton. */
+  function networksForCoin(coin) {
     let list = (NETWORKS[coin] || NETWORKS.USDT).filter((n) => !n.requiresSolana || walletSolana);
     if (slipHidden) {
       if (coin === 'USDT') list = list.filter((n) => ['trc20', 'arb'].includes(n.value));
@@ -499,7 +503,7 @@ export async function renderDepositView() {
       else if (coin === 'ETH') list = list.filter((n) => n.value === 'ethereum');
     }
     return list;
-  };
+  }
   const slipNetwork = (net) => (net === 'btc' ? 'btc' : net === 'trc20' || net === 'solana' ? 'trc20' : 'arb');
 
   /* ---- live FX via worker /api/fx ---- */
