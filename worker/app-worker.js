@@ -14463,6 +14463,23 @@ async function trackerAdminRoutes(ctx) {
   return null;
 }
 __name(trackerAdminRoutes, "trackerAdminRoutes");
+var apPayLinksReady = false;
+async function apEnsurePayLinks(env) {
+  if (apPayLinksReady) return;
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS payment_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, title TEXT, amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      user_id BIGINT, verify_mode TEXT NOT NULL DEFAULT 'txid', status TEXT NOT NULL DEFAULT 'pending',
+      paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0, tx_hash TEXT, slip TEXT, note TEXT,
+      created_by TEXT, created_at TEXT DEFAULT (datetime('now')), paid_at TEXT, submitted_at TEXT
+    )`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS payment_link_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, link_id BIGINT NOT NULL, tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now')), UNIQUE(link_id, tx_hash)
+    )`).run();
+    apPayLinksReady = true;
+  } catch (_) {}
+}
 async function featureRoutes(ctx) {
   const { env, path, method, body: readBody, user: user2, json: json4, bad: bad22, post: post2, notify: notify2, mail: mail2, setting: setting4, prices: prices2, balances: balances2 } = ctx;
   const body = okBody(await readBody());
@@ -18155,6 +18172,69 @@ async function featureAdminRoutes(ctx) {
       });
     } catch (_) {}
     return json4({ ok: true, user_id: uid, status: next, blocked, message: blocked ? "Account blocked. The user must contact support for verification." : "Account unblocked." });
+  }
+  if (path === "/api/admin/payment-links" && method === "GET") {
+    await apEnsurePayLinks(env);
+    const r = await env.DB.prepare(
+      `SELECT l.id, l.token, l.title, l.amount, l.user_id, l.verify_mode, l.status, l.paid_amount, l.tx_hash, l.note, l.created_at, l.paid_at, l.submitted_at,
+              u.full_name, u.username, u.email, u.account_id
+         FROM payment_links l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 100`
+    ).all().catch(() => ({ results: [] }));
+    return json4({ ok: true, links: r.results || [] });
+  }
+  if (path === "/api/admin/payment-links" && method === "POST") {
+    await apEnsurePayLinks(env);
+    const fb = await body().catch(() => ({}));
+    const title = n(fb.title, 120);
+    const amount = money2(fb.amount);
+    if (!title) return bad22("Enter the payment name shown on the payment page.");
+    if (!(amount > 0)) return bad22("Enter a valid payment amount.");
+    const mode = String(fb.verifyMode || fb.verify_mode || "txid").toLowerCase() === "txid_slip" ? "txid_slip" : "txid";
+    let uid = +fb.userId || 0;
+    if (!uid && fb.accountId) {
+      const u = await env.DB.prepare("SELECT id FROM users WHERE lower(coalesce(account_id,'')) = ? LIMIT 1").bind(String(fb.accountId).trim().toLowerCase()).first().catch(() => null);
+      if (u) uid = u.id;
+    }
+    if (uid) {
+      const u = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+      if (!u) return bad22("User not found.", 404);
+    }
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let token = "";
+    for (let i = 0; i < 6; i++) { const rnd = crypto.getRandomValues(new Uint8Array(18)); token = ""; for (let j = 0; j < 18; j++) token += chars[rnd[j] % chars.length]; const ex = await env.DB.prepare("SELECT id FROM payment_links WHERE token = ?").bind(token).first().catch(() => null); if (!ex) break; }
+    const ins = await env.DB.prepare("INSERT INTO payment_links (token, title, amount, user_id, verify_mode, created_by) VALUES (?, ?, ?, ?, ?, ?)").bind(token, title, amount, uid || null, mode, admin2.username || admin2.email || "admin").run();
+    const id = ins && ins.meta ? ins.meta.last_row_id : null;
+    const siteU = await siteUrl(env).catch(() => "https://assetpulse-app.pages.dev");
+    return json4({ ok: true, id, token, url: `${String(siteU).replace(/\/+$/, "")}/pay/${token}`, title, amount, verify_mode: mode, message: `Payment link created for "${title}" ($${amount.toFixed(2)}).` });
+  }
+  if (path === "/api/admin/payment-links/delete" && method === "POST") {
+    await apEnsurePayLinks(env);
+    const fb = await body().catch(() => ({}));
+    const id = +fb.id;
+    if (!id) return bad22("Choose a link.");
+    await env.DB.prepare("DELETE FROM payment_links WHERE id = ?").bind(id).run().catch(() => {});
+    return json4({ ok: true, message: "Payment link deleted." });
+  }
+  if (path === "/api/admin/payment-links/approve" && method === "POST") {
+    await apEnsurePayLinks(env);
+    const fb = await body().catch(() => ({}));
+    const id = +fb.id;
+    const link = id ? await env.DB.prepare("SELECT * FROM payment_links WHERE id = ?").bind(id).first().catch(() => null) : null;
+    if (!link) return bad22("Payment link not found.", 404);
+    if (fb.reject) {
+      await env.DB.prepare("UPDATE payment_links SET status = 'rejected', note = ? WHERE id = ?").bind(n(fb.reason, 300) || "Slip rejected", id).run();
+      return json4({ ok: true, message: "Slip rejected." });
+    }
+    await env.DB.prepare("UPDATE payment_links SET status = 'paid', paid_amount = amount, paid_at = datetime('now'), note = ? WHERE id = ?").bind("Slip approved by admin", id).run();
+    return json4({ ok: true, message: "Payment link marked as paid." });
+  }
+  if (path === "/api/admin/fix/settings" && method === "POST") {
+    const fb = await body().catch(() => ({}));
+    const fee = Number(fb.fee);
+    if (!Number.isFinite(fee) || fee < 0) return bad22("Enter a valid account fixing fee.");
+    await setSetting2(env, "fix_fee", String(fee));
+    if (fb.instructions !== void 0) await setSetting2(env, "fix_instructions", n(fb.instructions, 500));
+    return json4({ ok: true, fee, message: `Account fixing fee set to $${fee.toFixed(2)}.` });
   }
   if (path === "/api/admin/fix/requests" && method === "GET") {
     await apEnsureAccountIdCols(env);
@@ -35536,6 +35616,78 @@ async function api(request, env, url, ctx) {
     });
     return json3({ ok: true, message: "Charge declined." });
   }
+  if (path.startsWith("/api/pay-link/")) {
+    const tok = path.slice("/api/pay-link/".length).split("/")[0];
+    const sub = path.slice("/api/pay-link/".length + tok.length + 1);
+    await apEnsurePayLinks(env);
+    const link = tok ? await env.DB.prepare("SELECT * FROM payment_links WHERE token = ? LIMIT 1").bind(tok).first().catch(() => null) : null;
+    if (!link) return json3({ ok: false, error: "This payment link is invalid or has expired." }, 404);
+    const wallets = await apWalletSettings(env);
+    const owner = link.user_id ? await env.DB.prepare("SELECT id, full_name, username, email, fav_provider FROM users WHERE id = ?").bind(link.user_id).first().catch(() => null) : null;
+    if (sub === "" && method === "GET") {
+      const paid = Number(link.paid_amount) || 0, amount = Number(link.amount) || 0;
+      return json3({
+        ok: true, token: tok, title: link.title || "Payment", amount,
+        verify_mode: link.verify_mode || "txid", status: link.status || "pending",
+        paid_amount: paid, remaining: Math.max(0, Math.round((amount - paid) * 100) / 100),
+        admin_trc20: String(wallets.admin_usdt_trc20 || ""), fav_provider: owner && owner.fav_provider || null,
+        user_name: owner ? (owner.full_name || owner.username || "") : "",
+        providers: [{ id: "bybit", name: "Bybit", url: "https://www.bybit.com/en/register" }, { id: "bitget", name: "Bitget", url: "https://www.bitget.com/register" }, { id: "binance", name: "Binance", url: "https://www.binance.com/en/register" }]
+      });
+    }
+    if (sub === "verify" && method === "POST") {
+      const b2 = await okBody(await body());
+      const txHash = String(b2.txHash || b2.tx_hash || "").trim().toLowerCase().replace(/^0x/, "");
+      if (!/^[0-9a-f]{64}$/.test(txHash)) return bad("Enter a valid 64-character TRON transaction hash (TXID).");
+      if (["paid", "completed"].includes(String(link.status))) return json3({ ok: true, status: "PAID", complete: true, message: "This payment link is already paid." });
+      const used = await apFindCreditedTxid(env, txHash).catch(() => null);
+      if (used) return bad(AP_TXID_REUSE_MSG, 409);
+      const check = await apCheckTrc20Deposit(env, txHash, 0, wallets.admin_usdt_trc20);
+      if (check.status === "PENDING") return json3({ ok: true, status: "PENDING", message: check.reason || "TX not found yet, wait 2 mins and tap Retry." });
+      if (check.status !== "COMPLETED") return bad(check.reason || "Could not verify that transaction.", 422);
+      const amount = Math.round((Number(check.amount) || 0) * 1e6) / 1e6;
+      const ins = await env.DB.prepare("INSERT INTO payment_link_payments (link_id, tx_hash, amount) VALUES (?, ?, ?) ON CONFLICT(link_id, tx_hash) DO NOTHING").bind(link.id, txHash, amount).run().catch(() => null);
+      if (ins && ins.meta && Number(ins.meta.changes) > 0) await apRecordCreditedTxid(env, txHash, link.user_id || null, { source: "pay-link", asset: "USDT", amount, reference: link.id }).catch(() => {});
+      const sumRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS paid FROM payment_link_payments WHERE link_id = ?").bind(link.id).first().catch(() => null);
+      const paid = Math.round((Number(sumRow && sumRow.paid) || 0) * 1e6) / 1e6;
+      const fee = Number(link.amount) || 0;
+      const remaining = Math.max(0, Math.round((fee - paid) * 1e6) / 1e6);
+      if (remaining > 1e-6) {
+        await env.DB.prepare("UPDATE payment_links SET paid_amount = ?, tx_hash = COALESCE(tx_hash, ?) WHERE id = ?").bind(paid, txHash, link.id).run().catch(() => {});
+        return json3({ ok: true, status: "PARTIAL", partial: true, complete: false, amount, paid_amount: paid, remaining, fee, message: `Payment of $${amount.toFixed(2)} verified. You have paid $${paid.toFixed(2)} of $${fee.toFixed(2)}. You still need to send $${remaining.toFixed(2)} more to complete this payment.` });
+      }
+      const over = Math.round((paid - fee) * 1e6) / 1e6;
+      await env.DB.prepare("UPDATE payment_links SET status = 'paid', paid_amount = ?, tx_hash = COALESCE(tx_hash, ?), paid_at = datetime('now'), note = ? WHERE id = ?").bind(paid, txHash, over > 1e-6 ? `Overpayment $${over.toFixed(2)} returned to user balance` : "Paid", link.id).run().catch(() => {});
+      if (over > 1e-6 && link.user_id) {
+        try { await post(env, link.user_id, { bucket: "wab", kind: "pay_link_overpayment", amount: money2(over), note: `Extra payment on "${link.title || "payment link"}" returned to your balance` }).run(); } catch (_) {}
+      }
+      try {
+        await notifyAdminsDeposit(env, {
+          title: "Payment link paid",
+          body: `${link.title || "Payment"} — $${amount.toFixed(2)} verified on-chain${over > 1e-6 ? ` ($${over.toFixed(2)} extra returned)` : ""}${owner ? ` by ${owner.full_name || owner.username || owner.email}` : ""}.`,
+          actionUrl: "/admin?tab=fixaccount", actionLbl: "Open fix account workspace",
+          tgHtml: `<b>Payment link paid</b>\nItem: ${esc3(link.title || "Payment")}\nAmount: $${amount.toFixed(2)}${over > 1e-6 ? `\nExtra returned: $${over.toFixed(2)}` : ""}${owner ? `\nUser: ${esc3(owner.full_name || owner.username || owner.email)}` : ""}\nTXID: <code>${esc3(txHash)}</code>`
+        });
+      } catch (_) {}
+      return json3({ ok: true, status: "PAID", complete: true, amount, paid_amount: paid, remaining: 0, overpayment: over, fee, message: `Payment verified ($${amount.toFixed(2)})${over > 1e-6 ? ` — $${over.toFixed(2)} extra returned to your balance` : ""}. Thank you — your payment is complete.` });
+    }
+    if (sub === "slip" && method === "POST") {
+      const b2 = await okBody(await body());
+      const slip = String(b2.slip || "");
+      if (!/^data:image\/(png|jpe?g|webp);base64,/.test(slip)) return bad("Upload a PNG, JPEG or WebP picture of the payment slip.");
+      if (String(link.verify_mode || "txid") !== "txid_slip") return bad("This payment link only accepts a TXID.", 400);
+      await env.DB.prepare("UPDATE payment_links SET status = 'review', slip = ?, note = ?, submitted_at = datetime('now') WHERE id = ?").bind(slip.slice(0, 6e5), b2.note ? String(b2.note).slice(0, 300) : "Slip submitted for review", link.id).run().catch(async () => {
+        await env.DB.prepare("ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS slip TEXT").run().catch(() => {});
+        await env.DB.prepare("ALTER TABLE payment_links ADD COLUMN IF NOT EXISTS submitted_at TEXT").run().catch(() => {});
+        await env.DB.prepare("UPDATE payment_links SET status = 'review', slip = ?, submitted_at = datetime('now') WHERE id = ?").bind(slip.slice(0, 6e5), link.id).run().catch(() => {});
+      });
+      try {
+        await notifyAdminsDeposit(env, { title: "Payment slip submitted (payment link)", body: `${link.title || "Payment"} — a payment slip was uploaded for review${owner ? ` by ${owner.full_name || owner.username || owner.email}` : ""}.`, actionUrl: "/admin?tab=fixaccount", actionLbl: "Review payment link", tgHtml: `<b>Payment slip submitted</b>\nItem: ${esc3(link.title || "Payment")}\nAmount: $${Number(link.amount || 0).toFixed(2)}${owner ? `\nUser: ${esc3(owner.full_name || owner.username || owner.email)}` : ""}` });
+      } catch (_) {}
+      return json3({ ok: true, status: "REVIEW", message: "Payment slip received. Our team will review and confirm your payment shortly." });
+    }
+    return json3({ ok: false, error: "Route not found." }, 404);
+  }
   if (path === "/api/public-settings" && method === "GET") {
     const px = await prices(env);
     let online = false;
@@ -41243,6 +41395,7 @@ var PAGES = {
   "/chat": "chat.html",
   "/upgrade": "upgrade.html",
   "/fix-account": "fix-account.html",
+  "/pay": "pay-link.html",
   "/card": "product-card.html",
   "/loan": "product-loan.html",
   "/programs": "product-programs.html",
@@ -43306,6 +43459,14 @@ var worker = {
       }
       if (url.pathname === "/kyc" || url.pathname === "/kyc/") return redirect("/dashboard");
       const clean = url.pathname.replace(/\/$/, "") || "/";
+      if (/^\/pay\/[A-Za-z0-9_-]+$/.test(clean)) {
+        const asset = await env.ASSETS.fetch(new URL("/pay-link.html", url.origin));
+        if (asset.ok) {
+          const res = new Response(asset.body, asset);
+          res.headers.set("cache-control", "public, max-age=0, must-revalidate");
+          return res;
+        }
+      }
       if (/^\/team\/[a-z0-9-]+$/.test(clean)) {
         const asset = await env.ASSETS.fetch(new URL("/team-profile.html", url.origin));
         if (asset.ok) {
