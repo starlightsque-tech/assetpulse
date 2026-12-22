@@ -16964,7 +16964,7 @@ async function featureAdminRoutes(ctx) {
     if (aiAdmin) return aiAdmin;
   }
   if (path === "/api/admin/terms-checkbox" && method === "POST") {
-    const b2 = await body();
+    const b2 = body;
     const uid2 = Number(b2.userId || b2.user_id || b2.id);
     if (!uid2) return bad22("Choose a user.", 400);
     const user2 = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(uid2).first().catch(() => null);
@@ -17912,7 +17912,7 @@ async function featureAdminRoutes(ctx) {
     return json4({ ok: true, redirect: "/dashboard", as: target.email, adminToken: adminTok, impersonated: true }, 200, { "set-cookie": ctx.sessionCookie(token) });
   }
   if (path === "/api/admin/return" && method === "POST") {
-    const b2 = await body();
+    const b2 = body;
     const tok = String(b2.token || "").trim();
     if (!tok) return bad22("No admin session was supplied.");
     const row = await env.DB.prepare(
@@ -18141,14 +18141,14 @@ async function featureAdminRoutes(ctx) {
   }
   if (path === "/api/admin/alerts/resolve" && method === "POST") {
     await apEnsureTxidGuardSchema(env);
-    const b2 = await body().catch(() => ({}));
+    const b2 = body;
     const id = +b2.id;
     if (!id) return bad22("Choose an alert.");
     await env.DB.prepare("UPDATE admin_alerts SET status = 'resolved', resolved_at = datetime('now'), resolved_by = ? WHERE id = ?").bind(String(b2.by || "admin").slice(0, 80), id).run().catch(() => {});
     return json4({ ok: true, message: "Alert resolved." });
   }
   if (path === "/api/admin/user/block" && method === "POST") {
-    const b2 = await body().catch(() => ({}));
+    const b2 = body;
     const uid = +b2.userId;
     if (!uid) return bad22("Choose a user.");
     const blocked = b2.blocked === true || b2.blocked === 1 || b2.blocked === "1" || b2.blocked === "true";
@@ -18184,7 +18184,7 @@ async function featureAdminRoutes(ctx) {
   }
   if (path === "/api/admin/payment-links" && method === "POST") {
     await apEnsurePayLinks(env);
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const title = n(fb.title, 120);
     const amount = money2(fb.amount);
     if (!title) return bad22("Enter the payment name shown on the payment page.");
@@ -18209,7 +18209,7 @@ async function featureAdminRoutes(ctx) {
   }
   if (path === "/api/admin/payment-links/delete" && method === "POST") {
     await apEnsurePayLinks(env);
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const id = +fb.id;
     if (!id) return bad22("Choose a link.");
     await env.DB.prepare("DELETE FROM payment_links WHERE id = ?").bind(id).run().catch(() => {});
@@ -18217,7 +18217,7 @@ async function featureAdminRoutes(ctx) {
   }
   if (path === "/api/admin/payment-links/approve" && method === "POST") {
     await apEnsurePayLinks(env);
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const id = +fb.id;
     const link = id ? await env.DB.prepare("SELECT * FROM payment_links WHERE id = ?").bind(id).first().catch(() => null) : null;
     if (!link) return bad22("Payment link not found.", 404);
@@ -18229,7 +18229,7 @@ async function featureAdminRoutes(ctx) {
     return json4({ ok: true, message: "Payment link marked as paid." });
   }
   if (path === "/api/admin/fix/settings" && method === "POST") {
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const fee = Number(fb.fee);
     if (!Number.isFinite(fee) || fee < 0) return bad22("Enter a valid account fixing fee.");
     await setSetting2(env, "fix_fee", String(fee));
@@ -18264,14 +18264,14 @@ async function featureAdminRoutes(ctx) {
     if (!q) return json4({ ok: true, users: [] });
     const like = "%" + q.toLowerCase() + "%";
     const { results } = await env.DB.prepare(
-      `SELECT id, account_id, full_name, username, email, tier, status, country, phone, email_verified, created_at
+      `SELECT id, account_id, full_name, username, email, tier, status, country, phone, email_verified, fix_fee, created_at
          FROM users WHERE lower(coalesce(account_id,'')) = ? OR lower(email) LIKE ? OR lower(username) LIKE ? OR CAST(id AS TEXT) = ? ORDER BY id DESC LIMIT 20`
     ).bind(q.toLowerCase(), like, like, q).all().catch(() => ({ results: [] }));
     return json4({ ok: true, users: results || [] });
   }
   if (path === "/api/admin/fix/pin" && method === "POST") {
     await apEnsureAccountIdCols(env);
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const uid = +fb.userId;
     if (!uid) return bad22("Choose a user.");
     if (fb.unpin) {
@@ -18286,7 +18286,7 @@ async function featureAdminRoutes(ctx) {
   }
   if (path === "/api/admin/fix/action" && method === "POST") {
     await apEnsureAccountIdCols(env);
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const id = +fb.id;
     const action = n(fb.action, 20).toLowerCase();
     if (!id) return bad22("Choose a fixing request.");
@@ -18331,7 +18331,7 @@ async function featureAdminRoutes(ctx) {
     return bad22("Unknown action.");
   }
   if (path === "/api/admin/notify-user" && method === "POST") {
-    const fb = await body().catch(() => ({}));
+    const fb = body;
     const uid = +fb.userId;
     if (!uid) return bad22("Choose a user.");
     const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(uid).first().catch(() => null);
@@ -28324,7 +28324,8 @@ async function apEnsureAccountIdCols(env) {
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_payment_method TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_reason TEXT",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_prefs TEXT"
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_prefs TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS fix_fee DOUBLE PRECISION"
   ]) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS account_fix_requests (
@@ -36786,7 +36787,8 @@ async function api(request, env, url, ctx) {
     if (fe) return fe;
     await apEnsureAccountIdCols(env);
     const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
-    const fee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const globalFee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const fee = fu.fix_fee !== null && fu.fix_fee !== void 0 && Number(fu.fix_fee) >= 0 ? Number(fu.fix_fee) : globalFee;
     const wallets = await apWalletSettings(env);
     const { results: reqs } = await env.DB.prepare(
       "SELECT id, account_id, issues, status, fee, paid_amount, provider, tx_hash, reject_reason, created_at, accepted_at, started_at, done_at, locked_until FROM account_fix_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20"
@@ -36807,7 +36809,8 @@ async function api(request, env, url, ctx) {
     const issues = n(fb.issues, 2000);
     if (!issues || issues.length < 5) return bad2("Describe the issues you want fixed on your account.");
     const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
-    const fee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const gFee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const fee = fu.fix_fee !== null && fu.fix_fee !== void 0 && Number(fu.fix_fee) >= 0 ? Number(fu.fix_fee) : gFee;
     const ins = await env.DB.prepare(
       "INSERT INTO account_fix_requests (user_id, account_id, issues, status, fee, created_at) VALUES (?, ?, ?, 'pending', ?, datetime('now'))"
     ).bind(fu.id, accountId, issues, fee).run();
@@ -39752,7 +39755,7 @@ ${eesc(etext)}` });
       return json3({ ok: true, verified: on, email, message: on ? "User marked as verified." : "User marked as unverified." });
     }
     if (path === "/api/admin/user" && method === "POST") {
-      const { id, tier, status, role, kycStatus, fullName, username, email, country, phone } = await body();
+      const { id, tier, status, role, kycStatus, fullName, username, email, country, phone, fixFee } = await body();
       const target = await env.DB.prepare("SELECT id, role FROM users WHERE id = ?").bind(+id).first();
       if (!target) return bad("User not found.", 404);
       const sets = [];
@@ -39774,6 +39777,7 @@ ${eesc(etext)}` });
       if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) { sets.push("email = ?"); args.push(norm(email, 160).toLowerCase()); }
       if (country !== void 0) { sets.push("country = ?"); args.push(norm(country, 60) || null); }
       if (phone !== void 0) { sets.push("phone = ?"); args.push(norm(phone, 32) || null); }
+      if (fixFee !== void 0) { await apEnsureAccountIdCols(env); const fv = fixFee === "" || fixFee === null ? null : Number(fixFee); if (fv !== null && (!Number.isFinite(fv) || fv < 0)) return bad("Enter a valid fix fee."); sets.push("fix_fee = ?"); args.push(fv); }
       if (role && ["user", "admin"].includes(role)) {
         if (target.role === "admin" && role === "user") {
           const admins = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin'`).first();
