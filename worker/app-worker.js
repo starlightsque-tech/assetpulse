@@ -14772,7 +14772,6 @@ async function featureRoutes(ctx) {
       else if (eth.zero) check = { status: "FAILED", reason: "Zero-value ETH transaction." };
       else if (!eth.ok) check = { status: "PENDING", reason: "Transaction not confirmed yet, wait a moment and tap Retry." };
       else if ((Number(eth.confirmations) || 0) < 3) check = { status: "PENDING", reason: `Confirming ${Number(eth.confirmations) || 0}/3 confirmations — tap Retry in a minute.` };
-      else if ((Number(eth.amount) || 0) + 1e-8 < fee) check = { status: "FAILED", reason: `Transaction amount (${Number(eth.amount).toFixed(6)} ETH) is less than the upgrade fee ($${fee.toFixed(2)}).` };
       else check = { status: "COMPLETED", amount: Number(eth.amount) || 0, reason: "Payment verified on Ethereum." };
     }
     if (!check || check.status === "PENDING") return json4({ ok: true, status: "PENDING", message: (check && check.reason) || "TX not found yet, wait 2 mins and tap Retry." });
@@ -14786,28 +14785,66 @@ async function featureRoutes(ctx) {
     const methodLabel = netKey === "btc" ? "Bitcoin (BTC)" : netKey === "trc20" ? "USDT TRC20 (Tron)" : netKey === "arb" ? "USDT Arbitrum One" : "Ethereum (ETH)";
     const nowStr = apUtcNowStr();
     await env.DB.prepare("ALTER TABLE upgrade_requests ADD COLUMN IF NOT EXISTS tx_hash TEXT").run().catch(() => {});
+    try { await env.DB.prepare("CREATE TABLE IF NOT EXISTS upgrade_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL, to_tier TEXT NOT NULL, tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), UNIQUE(to_tier, tx_hash))").run(); } catch (_) {}
+    /* Record this verified payment (idempotent per TXID). */
+    const upIns = await env.DB.prepare(
+      "INSERT INTO upgrade_payments (user_id, to_tier, tx_hash, amount) VALUES (?, ?, ?, ?) ON CONFLICT(to_tier, tx_hash) DO NOTHING"
+    ).bind(user2.id, to, txNorm, paidAmount).run().catch(() => null);
+    const freshPay = upIns && upIns.meta && Number(upIns.meta.changes) > 0;
+    if (freshPay) await apRecordCreditedTxid(env, txNorm, user2.id, { source: "upgrade", asset: netKey === "btc" ? "BTC" : netKey === "eth" ? "ETH" : "USDT", amount: paidAmount, reference: to }).catch(() => {});
+    const sumRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS paid FROM upgrade_payments WHERE user_id = ? AND to_tier = ?").bind(user2.id, to).first().catch(() => null);
+    const paidTotal = Math.round((Number(sumRow && sumRow.paid) || 0) * 1e6) / 1e6;
+    const remaining = Math.max(0, Math.round((fee - paidTotal) * 1e6) / 1e6);
+    if (remaining > 1e-6) {
+      /* Partial payment: payment verified and recorded, but the upgrade is NOT approved yet. */
+      try {
+        const pend0 = await env.DB.prepare("SELECT id FROM upgrade_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1").bind(user2.id).first().catch(() => null);
+        const noteTxt = `Partial payment verified: $${paidTotal.toFixed(2)} of $${fee.toFixed(2)} (TXID ${txNorm.slice(0, 14)}…). $${remaining.toFixed(2)} remaining.`;
+        if (pend0) await env.DB.prepare("UPDATE upgrade_requests SET method = ?, address = ?, tx_hash = ?, note = ?, fee = ? WHERE id = ?").bind("crypto", methodLabel, txNorm, noteTxt, fee, pend0.id).run();
+        else await env.DB.prepare(`INSERT INTO upgrade_requests (user_id, from_tier, to_tier, fee, method, address, tx_hash, status, note, created_at) VALUES (?, ?, ?, ?, 'crypto', ?, ?, 'pending', ?, datetime('now'))`).bind(user2.id, user2.tier, to, fee, methodLabel, txNorm, noteTxt).run();
+      } catch (_) {}
+      try {
+        await notify(env, user2.id, {
+          title: "Partial upgrade payment received",
+          body: `We verified $${paidAmount.toFixed(2)} of your $${fee.toFixed(2)} ${tierLabelOf(to)} upgrade fee. You still need to pay $${remaining.toFixed(2)} to complete the upgrade.`,
+          kind: "warn",
+          action_url: "/upgrade",
+          action_lbl: "Complete payment"
+        });
+      } catch (_) {}
+      return json4({
+        ok: true, status: "PARTIAL", partial: true, approved: false, complete: false,
+        tier: to, tier_name: tierLabelOf(to), fee, amount: paidAmount, paid_total: paidTotal, remaining,
+        tx_hash: txNorm,
+        message: `Payment of $${paidAmount.toFixed(2)} verified, but the ${tierLabelOf(to)} upgrade fee is $${fee.toFixed(2)}. You still need to pay $${remaining.toFixed(2)} to complete your upgrade. Send the remaining amount to the admin ${methodLabel} address and verify the new TXID.`
+      });
+    }
+    /* Full payment: approve the upgrade, credit any overpayment to Capital. */
+    const over = Math.round((paidTotal - fee) * 1e6) / 1e6;
     let reqId = null;
     try {
       const pend = await env.DB.prepare("SELECT id FROM upgrade_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1").bind(user2.id).first().catch(() => null);
       if (pend) {
         await env.DB.prepare(
           "UPDATE upgrade_requests SET status = 'approved', method = ?, address = ?, tx_hash = ?, note = ?, reviewed_by = 'auto-txid', reviewed_at = datetime('now'), fee = ? WHERE id = ?"
-        ).bind("crypto", methodLabel, txNorm, "Auto-verified on-chain TXID", fee, pend.id).run();
+        ).bind("crypto", methodLabel, txNorm, over > 1e-6 ? `Auto-verified on-chain TXID ($${over.toFixed(2)} extra credited to Capital)` : "Auto-verified on-chain TXID", fee, pend.id).run();
         reqId = pend.id;
       } else {
         const ins = await env.DB.prepare(
           `INSERT INTO upgrade_requests (user_id, from_tier, to_tier, fee, method, address, tx_hash, status, note, reviewed_by, reviewed_at, created_at)
            VALUES (?, ?, ?, ?, 'crypto', ?, ?, 'approved', ?, 'auto-txid', datetime('now'), datetime('now'))`
-        ).bind(user2.id, user2.tier, to, fee, methodLabel, txNorm, "Auto-verified on-chain TXID").run().catch(() => null);
+        ).bind(user2.id, user2.tier, to, fee, methodLabel, txNorm, over > 1e-6 ? `Auto-verified on-chain TXID ($${over.toFixed(2)} extra credited to Capital)` : "Auto-verified on-chain TXID").run().catch(() => null);
         reqId = ins && ins.meta ? ins.meta.last_row_id : null;
       }
     } catch (_) {}
     await env.DB.prepare("UPDATE users SET tier = ?, tier_since = COALESCE(tier_since, datetime('now')) WHERE id = ?").bind(to, user2.id).run();
-    await apRecordCreditedTxid(env, txNorm, user2.id, { source: "upgrade", asset: netKey === "btc" ? "BTC" : netKey === "eth" ? "ETH" : "USDT", amount: paidAmount, reference: reqId }).catch(() => {});
+    if (over > 1e-6) {
+      try { await post(env, user2.id, { bucket: "capital", kind: "upgrade_overpayment", amount: money2(over), note: `Extra payment on ${tierLabelOf(to)} upgrade credited to Capital` }).run(); } catch (_) {}
+    }
     try {
       await notify2(env, user2.id, {
         title: "Account upgraded",
-        body: `Your account has been upgraded to ${tierLabelOf(to)} — payment verified on-chain (${methodLabel}, $${fee.toFixed(2)}).`,
+        body: `Your account has been upgraded to ${tierLabelOf(to)} — payment verified on-chain (${methodLabel}, $${fee.toFixed(2)})${over > 1e-6 ? `. Extra $${over.toFixed(2)} credited to your Capital balance` : ""}.`,
         kind: "success",
         action_url: "/dashboard",
         action_lbl: "Open dashboard"
@@ -14822,7 +14859,7 @@ async function featureRoutes(ctx) {
         tgHtml: `<b>Account upgrade approved (auto-verified)</b>\nUser: ${esc(user2.full_name || user2.username || user2.email || "#" + user2.id)}\nNew tier: <b>${esc(tierLabelOf(to))}</b>\nAmount: $${fee.toFixed(2)} (${esc(methodLabel)})\nTXID: <code>${esc(txNorm)}</code>`
       });
     } catch (_) {}
-    return json4({ ok: true, status: "COMPLETED", approved: true, tier: to, tier_name: tierLabelOf(to), amount: paidAmount, tx_hash: txNorm, request_id: reqId, message: `Payment verified on-chain — your account has been upgraded to ${tierLabelOf(to)}.` });
+    return json4({ ok: true, status: "COMPLETED", approved: true, complete: true, tier: to, tier_name: tierLabelOf(to), amount: paidAmount, paid_total: paidTotal, remaining: 0, overpayment: over, tx_hash: txNorm, request_id: reqId, message: `Payment verified on-chain — your account has been upgraded to ${tierLabelOf(to)}.${over > 1e-6 ? ` Extra $${over.toFixed(2)} was credited to your Capital balance.` : ""}` });
   }
   if (path === "/api/loans" && method === "GET") {
     const b2 = await balances2(env, user2.id);
@@ -15311,6 +15348,12 @@ async function ensureBonus(env) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
       status TEXT NOT NULL DEFAULT 'assigned', claimed_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))`).run();
     await env.DB.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS bonus_task_user ON bonus_task_users (task_id, user_id)`).run();
+    for (const sql of [
+      "ALTER TABLE bonus_tasks ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION NOT NULL DEFAULT 0",
+      "ALTER TABLE bonus_task_users ADD COLUMN IF NOT EXISTS paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0",
+      "ALTER TABLE bonus_task_users ADD COLUMN IF NOT EXISTS paid_at TEXT",
+      "ALTER TABLE bonus_task_users ADD COLUMN IF NOT EXISTS code_sent_at TEXT"
+    ]) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
   } catch (_) {
   }
   bonusReady = true;
@@ -17299,14 +17342,17 @@ async function featureAdminRoutes(ctx) {
     const title = n(body.title, 120);
     const instructions = n(body.instructions, 2e3);
     const reward = money2(body.reward);
+    const fee = money2(body.fee);
+    if (!Number.isFinite(fee) || fee < 0) return bad22("Enter a valid payment amount (0 for free tasks).");
     const audience = ["all", "selected", "user"].includes(body.audience) ? body.audience : "all";
     const ids2 = Array.isArray(body.userIds) ? body.userIds.map(Number).filter(Boolean) : [];
     if (!title || !instructions) return bad22("Title and instructions are required.");
     if (!(reward > 0)) return bad22("Enter a reward greater than 0.");
     const token = bonusToken();
+    await env.DB.prepare("ALTER TABLE bonus_tasks ADD COLUMN IF NOT EXISTS fee DOUBLE PRECISION NOT NULL DEFAULT 0").run().catch(() => {});
     const ins = await env.DB.prepare(
-      `INSERT INTO bonus_tasks (title, instructions, reward, audience, token, created_by) VALUES (?, ?, ?, ?, ?, ?)`
-    ).bind(title, instructions, reward, audience, token, admin2.username || admin2.email || "admin").run();
+      `INSERT INTO bonus_tasks (title, instructions, reward, fee, audience, token, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(title, instructions, reward, fee, audience, token, admin2.username || admin2.email || "admin").run();
     const taskId = ins.meta.last_row_id;
     let targets = [];
     if (audience === "all") {
@@ -36250,11 +36296,87 @@ async function api(request, env, url, ctx) {
     if (be) return be;
     await ensureBonus(env);
     const { results } = await env.DB.prepare(
-      `SELECT b.id, b.title, b.instructions, b.reward, x.status, x.created_at
+      `SELECT b.id, b.title, b.instructions, b.reward, COALESCE(b.fee,0) AS fee, x.status, x.paid_amount, x.paid_at, x.code_sent_at, x.created_at
          FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
         WHERE x.user_id = ? AND b.status != 'closed' ORDER BY b.id DESC LIMIT 50`
     ).bind(bu.id).all().catch(() => ({ results: [] }));
-    return json3({ ok: true, tasks: results || [] });
+    const walletsB = await apWalletSettings(env).catch(() => ({}));
+    const paidMap = new Map();
+    try {
+      const pr = await env.DB.prepare("SELECT task_id, COALESCE(SUM(amount),0) AS paid FROM bonus_task_payments WHERE user_id = ? GROUP BY task_id").bind(bu.id).all();
+      for (const r of (pr.results || [])) paidMap.set(Number(r.task_id), Number(r.paid) || 0);
+    } catch (_) {}
+    const tasks = (results || []).map((t2) => {
+      const fee = Number(t2.fee) || 0;
+      const paid = Math.max(Number(t2.paid_amount) || 0, paidMap.get(Number(t2.id)) || 0);
+      const codeReady = !!t2.code_sent_at || String(t2.status) === "paid" || String(t2.status) === "code_sent" || String(t2.status) === "claimed";
+      return { ...t2, fee, paid_amount: paid, remaining: Math.max(0, Math.round((fee - paid) * 100) / 100), code_ready: codeReady };
+    });
+    return json3({ ok: true, tasks, admin_trc20: String(walletsB.admin_usdt_trc20 || ""), providers: [{ id: "bybit", name: "Bybit" }, { id: "bitget", name: "Bitget" }, { id: "binance", name: "Binance" }] });
+  }
+  if (path === "/api/bonus/verify-tx" && method === "POST") {
+    const { user: bu, error: be } = await requireUser(request, env);
+    if (be) return be;
+    await ensureBonus(env);
+    const taskId = +body.taskId;
+    const txHash = String(body.txHash || body.tx_hash || "").trim().toLowerCase().replace(/^0x/, "");
+    if (!taskId) return bad2("Choose the bonus task.");
+    if (!/^[0-9a-f]{64}$/.test(txHash)) return bad2("Enter a valid 64-character TRON transaction hash (TXID).");
+    const row = await env.DB.prepare(
+      `SELECT x.*, b.title, b.reward, b.token, COALESCE(b.fee,0) AS fee FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
+        WHERE x.user_id = ? AND x.task_id = ?`
+    ).bind(bu.id, taskId).first();
+    if (!row) return bad2("That bonus task is not on your account.", 404);
+    if (row.status === "claimed") return bad2("This bonus was already claimed.");
+    const fee = Number(row.fee) || 0;
+    if (!(fee > 0)) return bad2("This bonus task does not require a payment.");
+    if (String(row.status) === "code_sent") return json3({ ok: true, status: "PAID", complete: true, paid_amount: fee, remaining: 0, message: "Payment complete \u2014 your claim code was sent to your email / Telegram." });
+    try { await env.DB.prepare("CREATE TABLE IF NOT EXISTS bonus_task_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL, user_id INTEGER NOT NULL, tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), UNIQUE(task_id, tx_hash))").run(); } catch (_) {}
+    const used = await apFindCreditedTxid(env, txHash).catch(() => null);
+    if (used) {
+      try { await apTxidReuseAttempt(env, bu.id, txHash, "bonus"); } catch (_) {}
+      return bad2(AP_TXID_REUSE_MSG, 409);
+    }
+    const wallets = await apWalletSettings(env);
+    const check = await apCheckTrc20Deposit(env, txHash, 0, wallets.admin_usdt_trc20);
+    if (check.status === "PENDING") return json3({ ok: true, status: "PENDING", message: check.reason || "TX not found yet, wait 2 mins and tap Retry." });
+    if (check.status !== "COMPLETED") return bad2(check.reason || "Could not verify that transaction.", 422);
+    const amount = Math.round((Number(check.amount) || 0) * 1e6) / 1e6;
+    if (!(amount > 0)) return bad2("Transaction has no verified amount.");
+    const ins = await env.DB.prepare(
+      "INSERT INTO bonus_task_payments (task_id, user_id, tx_hash, amount) VALUES (?, ?, ?, ?) ON CONFLICT(task_id, tx_hash) DO NOTHING"
+    ).bind(taskId, bu.id, txHash, amount).run().catch(() => null);
+    const fresh = ins && ins.meta && Number(ins.meta.changes) > 0;
+    if (fresh) await apRecordCreditedTxid(env, txHash, bu.id, { source: "bonus-task", asset: "USDT", amount, reference: taskId }).catch(() => {});
+    const sumRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS paid FROM bonus_task_payments WHERE task_id = ? AND user_id = ?").bind(taskId, bu.id).first().catch(() => null);
+    const paid = Math.round((Number(sumRow && sumRow.paid) || 0) * 1e6) / 1e6;
+    const remaining = Math.max(0, Math.round((fee - paid) * 1e6) / 1e6);
+    await env.DB.prepare("UPDATE bonus_task_users SET paid_amount = ?, paid_at = CASE WHEN ? <= 0 THEN datetime('now') ELSE paid_at END WHERE id = ?").bind(paid, remaining, row.id).run().catch(() => {});
+    if (remaining > 1e-6) {
+      const remMsg = `Payment of $${amount.toFixed(2)} received, but this bonus task requires $${fee.toFixed(2)}. You still need to send $${remaining.toFixed(2)} more. Send the remaining amount to the admin USDT TRC20 address and paste the new TXID to complete the payment.`;
+      return json3({ ok: true, status: "PARTIAL", partial: true, complete: false, amount, paid_amount: paid, remaining, fee, message: remMsg });
+    }
+    /* Payment complete: credit any overpayment to Capital, generate the claim code and send it to email / Telegram. */
+    const over = Math.round((paid - fee) * 1e6) / 1e6;
+    if (over > 1e-6) {
+      try { await post(env, bu.id, { bucket: "capital", kind: "bonus_task_overpayment", amount: money2(over), note: `Extra payment on bonus task "${row.title}" credited to Capital` }).run(); } catch (_) {}
+    }
+    const code = String(row.token || "").toUpperCase();
+    await env.DB.prepare("UPDATE bonus_task_users SET status = 'code_sent', paid_amount = ?, paid_at = datetime('now'), code_sent_at = datetime('now') WHERE id = ?").bind(paid, row.id).run().catch(() => {});
+    const bodyMsg = `Payment of $${amount.toFixed(2)} verified on-chain${over > 1e-6 ? ` ($${over.toFixed(2)} extra credited to your Capital balance)` : ""}. Your claim code for "${row.title}" is: ${code}. Open your dashboard, tap Claim rewards and paste this code to receive $${Number(row.reward).toFixed(2)}.`;
+    try { await notify(env, bu.id, { title: "Bonus payment confirmed \u2014 claim code ready", body: bodyMsg, kind: "success", action_url: "/dashboard", action_lbl: "Claim bonus" }); } catch (_) {}
+    let channels = [];
+    try { channels = await notifyChannels(env, bu, { title: `Bonus payment confirmed \u2014 ${row.title}`, body: bodyMsg, action_url: "/dashboard", action_lbl: "Claim bonus", kind: "success" }); } catch (_) {}
+    try {
+      await notifyAdminsDeposit(env, {
+        title: "Bonus task payment verified",
+        body: `${bu.full_name || bu.username || bu.email} paid $${amount.toFixed(2)} for bonus task "${row.title}" (required $${fee.toFixed(2)}). Claim code sent to the user.`,
+        actionUrl: "/admin?tab=bonus",
+        actionLbl: "Open bonus tasks",
+        tgHtml: `<b>Bonus task payment verified</b>\nUser: ${esc(bu.full_name || bu.username || bu.email || "#" + bu.id)}\nTask: ${esc(row.title)}\nPaid: $${amount.toFixed(2)} (required $${fee.toFixed(2)})${over > 1e-6 ? `\nExtra to Capital: $${over.toFixed(2)}` : ""}\nTXID: <code>${esc(txHash)}</code>`
+      });
+    } catch (_) {}
+    return json3({ ok: true, status: "PAID", complete: true, amount, paid_amount: paid, remaining: 0, fee, overpayment: over, reward: Number(row.reward) || 0, code_hint: "sent to your registered email / Telegram", channels, message: bodyMsg });
   }
   if (path === "/api/bonus/claim" && method === "POST") {
     const { user: bu, error: be } = await requireUser(request, env);
@@ -36264,11 +36386,15 @@ async function api(request, env, url, ctx) {
     const code = String(body.code || "").trim().toUpperCase();
     if (!taskId || !code) return bad2("Enter the claim code you received.");
     const row = await env.DB.prepare(
-      `SELECT x.*, b.title, b.reward, b.token FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
+      `SELECT x.*, b.title, b.reward, b.token, COALESCE(b.fee,0) AS fee FROM bonus_task_users x JOIN bonus_tasks b ON b.id = x.task_id
         WHERE x.user_id = ? AND x.task_id = ?`
     ).bind(bu.id, taskId).first();
     if (!row) return bad2("That bonus task is not on your account.", 404);
     if (row.status === "claimed") return bad2("This bonus was already claimed.");
+    if (Number(row.fee || 0) > 0 && !["code_sent", "paid", "claimed"].includes(String(row.status)) && !row.code_sent_at) {
+      const rem = Math.max(0, Math.round(((Number(row.fee) || 0) - (Number(row.paid_amount) || 0)) * 100) / 100);
+      return bad2(`Complete the payment for this bonus task first. Remaining amount: $${rem.toFixed(2)}. Send it to the admin USDT TRC20 address and verify the TXID.`);
+    }
     if (String(row.token || "").toUpperCase() !== code) return bad2("That claim code is not correct. Ask support for the code sent by the operator.", 409);
     await env.DB.prepare("UPDATE bonus_task_users SET status = 'claimed', claimed_at = datetime('now') WHERE id = ?").bind(row.id).run();
     await post(env, bu.id, { bucket: "bonus", kind: "bonus_task", amount: money2(row.reward), note: `Bonus task \u2014 ${row.title}` }).run();
