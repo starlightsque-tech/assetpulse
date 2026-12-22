@@ -18,7 +18,7 @@ html,body{margin:0;height:100%;background:#f6f7f9}
   <div style="display:grid;place-items:center;height:100%;font:600 13px Inter,sans-serif;color:#475569">Opening 1Shot wallet…</div>
 </div>
 <script type="module">
-import { oneshotWalletPage } from '/assets/oneshot.js?v=17';
+import { oneshotWalletPage } from '/assets/oneshot.js?v=18';
 oneshotWalletPage().catch((e) => {
   const root = document.getElementById('oneshot-wallet-root');
   if (root) root.innerHTML = '<div style="padding:24px;text-align:center;font:600 13px Inter,sans-serif;color:#b91c1c">Could not open 1Shot wallet: ' + String(e && e.message || e) + '</div>';

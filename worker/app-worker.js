@@ -33643,12 +33643,35 @@ async function apOneVerifyDirectRow(env, row) {
   if (String(row.asset).toUpperCase() === "BTC") return apOneVerifyBtc(env, row);
   return apOneVerifyEth(env, row);
 }
+/* One 1Shot wallet belongs to exactly one AssetPulse account. Older builds
+   auto-created wallets and could link the same address to several users;
+   keep the earliest owner and unlink the rest so they create their own. */
+async function apOneDedupeWallets(env) {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT user_id, lower(address) AS addr, created_at FROM oneshot_wallets ORDER BY created_at ASC, user_id ASC"
+    ).all();
+    const seen = new Set();
+    const remove = [];
+    for (const r of (results || [])) {
+      const a = String(r.addr || "");
+      if (!a) continue;
+      if (seen.has(a)) remove.push(r.user_id);
+      else seen.add(a);
+    }
+    for (const uid of remove) {
+      await env.DB.prepare("DELETE FROM oneshot_wallets WHERE user_id = ?").bind(uid).run().catch(() => {});
+    }
+    return remove.length;
+  } catch (_) { return 0; }
+}
 async function apOneShotRoutes({ request, env, url, path, method, body, json, bad, ctx }) {
   if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/auth/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && !path.startsWith("/api/admin/crypto-deposits/mark") && path !== "/api/admin/deposits/seen-count") return null;
   await apOneEnsureSchema(env);
   if (path === "/api/oneshot/wallet" && method === "GET") {
     const { user, error } = await requireUser(request, env);
     if (error) return error;
+    try { await apOneDedupeWallets(env); } catch (_) {}
     try { await apOneScanAdminUsdcDeposits(env, false); } catch (_) {}
     const row = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
     const balance = row && row.address ? await apOneArbUsdtBalance(env, row.address).catch(() => 0) : 0;
@@ -33750,6 +33773,9 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     const addr = apOneAddr(b.address);
     if (!/^0x[a-fA-F0-9]{40}$/.test(addr)) return bad("Enter a valid EVM wallet address.", 400);
     const walletId = b.walletId || b.wallet_id || null;
+    try { await apOneDedupeWallets(env); } catch (_) {}
+    const other = await env.DB.prepare("SELECT user_id FROM oneshot_wallets WHERE lower(address) = lower(?) AND user_id <> ? LIMIT 1").bind(addr, user.id).first().catch(() => null);
+    if (other) return bad("This 1Shot wallet is already linked to another AssetPulse account. Create a new wallet with your own passkey so your USDC Arbitrum address is yours alone.", 409);
     const ex = await env.DB.prepare("SELECT user_id FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
     if (ex) await env.DB.prepare("UPDATE oneshot_wallets SET address = ?, wallet_id = COALESCE(?, wallet_id), chain_id = 42161, updated_at = datetime('now') WHERE user_id = ?").bind(addr, walletId, user.id).run();
     else await env.DB.prepare("INSERT INTO oneshot_wallets (user_id, address, wallet_id, chain_id) VALUES (?, ?, ?, 42161)").bind(user.id, addr, walletId).run();

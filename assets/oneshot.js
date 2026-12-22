@@ -1034,39 +1034,9 @@ function renderAll(force) {
 /* ---- Signup: create the 1Shot wallet right after account creation (one passkey approval).
    If the user cancels, resolves false and signup continues; dashboard retries. ---- */
 export async function oneshotSignupCreate() {
-  injectCss();
-  const box = modal(`<h3>Create your 1Shot wallet</h3>
-    <p style="font:500 12px/1.6 Inter,sans-serif;color:var(--t-muted,#64748b)">Your AssetPulse account is ready. Approve wallet creation once with your passkey — your 1Shot wallet runs on Arbitrum One (chain 42161) and is linked to this account.</p>
-    <div class="ap-os-embed" data-os-embed></div>
-    <div class="ap-os-state" data-os-state>Opening 1Shot wallet…</div>
-    <div class="ap-os-row"><button type="button" class="ap-os-btn" data-os-create>Approve with passkey</button><button type="button" class="ap-os-btn alt" data-os-skip>Skip for now</button></div>`);
-  const host = box.querySelector('[data-os-embed]');
-  const stateEl = box.querySelector('[data-os-state]');
-  return await new Promise((resolve) => {
-    let done = false;
-    const finish = (val) => { if (done) return; done = true; try { box.remove(); } catch (_) {} resolve(val); };
-    box.querySelector('[data-os-skip]').onclick = () => finish(false);
-    box.addEventListener('click', (e) => { if (e.target === box) finish(false); });
-    ensureProxy(host).then((p) => {
-      if (!p) { stateEl.textContent = 'Embedded wallet unavailable — you can create it later from the dashboard.'; return; }
-      stateEl.textContent = 'Tap “Approve with passkey” to create your 1Shot wallet.';
-      box.querySelector('[data-os-create]').onclick = async () => {
-        stateEl.textContent = 'Waiting for your passkey approval…';
-        try {
-          const addr = await createOrConnectWallet(p);
-          const r = await api('/api/oneshot/wallet', { method: 'POST', body: JSON.stringify({ address: addr, walletId: 'ows' }) });
-          walletState.address = addr;
-          walletState.balance = Number(r && (r.balance_usdc ?? r.balance_usdt)) || 0;
-          try { sessionStorage.setItem('ap_os_prompted', '1'); } catch (_) {}
-          stateEl.textContent = '1Shot wallet linked: ' + addr.slice(0, 6) + '…' + addr.slice(-4);
-          toast('1Shot wallet created and linked to your account.', 'ok');
-          setTimeout(() => finish(true), 500);
-        } catch (e) {
-          stateEl.textContent = (e && e.message) || 'Wallet creation was cancelled — you can retry from the dashboard.';
-        }
-      };
-    });
-  });
+  /* Wallet creation is manual only: the user taps "Create 1Shot wallet" on
+     the 1Shot card (dashboard or Fund account page) with their own passkey. */
+  return false;
 }
 
 /* ---- Passkey login: sign a server nonce with the user's 1Shot wallet/passkey,
@@ -1216,7 +1186,6 @@ export async function oneshotWalletPage() {
 
 export { configureWallet as configureOneShotWallet, sendModal as openOneShotSendModal };
 
-window.__apOneShotSignup = oneshotSignupCreate;
 window.__apOneShotLogin = oneshotLogin;
 
 window.addEventListener('ap:oneshot-open', () => openOneShotWalletTab());
