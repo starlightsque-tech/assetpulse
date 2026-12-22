@@ -17942,6 +17942,65 @@ async function featureAdminRoutes(ctx) {
     }
     return bad22("Choose a balance bucket (capital, wab, bonus) or a supported asset.");
   }
+  if (path === "/api/admin/alerts" && method === "GET") {
+    await apEnsureTxidGuardSchema(env);
+    let alerts = [];
+    try {
+      const r = await env.DB.prepare(
+        `SELECT a.*, u.full_name, u.email, u.username, u.status AS user_status
+           FROM admin_alerts a LEFT JOIN users u ON u.id = a.user_id
+          ORDER BY CASE WHEN a.status = 'open' THEN 0 ELSE 1 END, a.id DESC LIMIT 100`
+      ).all();
+      alerts = r.results || [];
+    } catch (_) {}
+    let attempts = [];
+    try {
+      const r = await env.DB.prepare(
+        `SELECT t.user_id, t.tx_hash, COUNT(*) AS attempts, MAX(t.created_at) AS last_at,
+                u.full_name, u.email, u.username, u.status AS user_status
+           FROM txid_reuse_attempts t LEFT JOIN users u ON u.id = t.user_id
+          WHERE t.created_at >= datetime('now','-24 hours')
+          GROUP BY t.user_id, t.tx_hash HAVING COUNT(*) >= 1 ORDER BY attempts DESC, last_at DESC LIMIT 50`
+      ).all();
+      attempts = r.results || [];
+    } catch (_) {}
+    const openCount = alerts.filter((a) => String(a.status) === "open").length;
+    return json4({ ok: true, alerts, attempts, open_count: openCount });
+  }
+  if (path === "/api/admin/alerts/resolve" && method === "POST") {
+    await apEnsureTxidGuardSchema(env);
+    const b2 = await body().catch(() => ({}));
+    const id = +b2.id;
+    if (!id) return bad22("Choose an alert.");
+    await env.DB.prepare("UPDATE admin_alerts SET status = 'resolved', resolved_at = datetime('now'), resolved_by = ? WHERE id = ?").bind(String(b2.by || "admin").slice(0, 80), id).run().catch(() => {});
+    return json4({ ok: true, message: "Alert resolved." });
+  }
+  if (path === "/api/admin/user/block" && method === "POST") {
+    const b2 = await body().catch(() => ({}));
+    const uid = +b2.userId;
+    if (!uid) return bad22("Choose a user.");
+    const blocked = b2.blocked === true || b2.blocked === 1 || b2.blocked === "1" || b2.blocked === "true";
+    const target = await env.DB.prepare("SELECT id, email, full_name, role, status FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+    if (!target) return bad22("User not found.", 404);
+    if (String(target.role || "").toLowerCase() === "admin") return bad22("Admin accounts cannot be blocked here.", 403);
+    const next = blocked ? "blocked" : "active";
+    await env.DB.prepare("UPDATE users SET status = ? WHERE id = ?").bind(next, uid).run();
+    if (blocked) {
+      try { await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(uid).run(); } catch (_) {}
+    }
+    try {
+      await notify2(env, uid, {
+        title: blocked ? "Account blocked" : "Account unblocked",
+        body: blocked
+          ? "Your account has been blocked after repeated verification attempts with an already-used TXID. Please contact support for verification to restore access."
+          : "Your account has been unblocked. You can sign in and use AssetPulse again.",
+        kind: blocked ? "warning" : "success",
+        action_url: blocked ? "/support" : "/dashboard",
+        action_lbl: blocked ? "Contact support" : "Open dashboard"
+      });
+    } catch (_) {}
+    return json4({ ok: true, user_id: uid, status: next, blocked, message: blocked ? "Account blocked. The user must contact support for verification." : "Account unblocked." });
+  }
   if (path === "/api/admin/transactions" && method === "GET") {
     const uidFilter = Number(ctx.url.searchParams.get("userId")) || 0;
     const qFilter = n(ctx.url.searchParams.get("q"), 80);
@@ -27776,7 +27835,7 @@ async function currentUser(request, env, opts = {}) {
   const token = cookieValue(request, SESSION_COOKIE);
   if (!token) return null;
   const mirrored = await getSession(env, token).catch(() => null);
-  if (mirrored && mirrored.u && String(mirrored.u.status || "active") !== "disabled") {
+  if (mirrored && mirrored.u && !["disabled", "blocked"].includes(String(mirrored.u.status || "active"))) {
     const user2 = { ...mirrored.u };
     delete user2.session_exp_s;
     const fresh = await freshUserRow(env, user2, opts.fresh ? 0 : USER_FRESH_MS);
@@ -27791,7 +27850,7 @@ async function currentUser(request, env, opts = {}) {
   try {
     row = await env.DB.prepare(
       `SELECT u.*, s.expires_at AS session_exp_s FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.token = ? AND s.expires_at > datetime('now') AND u.status != 'disabled'`
+        WHERE s.token = ? AND s.expires_at > datetime('now') AND u.status NOT IN ('disabled','blocked')`
     ).bind(token).first();
   } catch (e) {
     if (!limitError(e)) throw e;
@@ -27836,6 +27895,9 @@ var sessionCookie = /* @__PURE__ */ __name((token, maxAge = SESSION_TTL_DAYS * 8
 async function requireUser(request, env) {
   const user2 = await currentUser(request, env);
   if (!user2) return { error: bad("Please sign in to continue.", 401) };
+  if (String(user2.status || "").toLowerCase() === "blocked") {
+    return { error: bad("Your account has been blocked. Please contact support for verification.", 403) };
+  }
   return { user: user2 };
 }
 __name(requireUser, "requireUser");
@@ -29345,6 +29407,7 @@ async function apCreditManualDeposit(env, dep, reviewer) {
   });
   await env.DB.prepare("UPDATE users SET first_deposit_at = COALESCE(first_deposit_at, datetime('now')) WHERE id = ?").bind(dep.user_id).run().catch(() => {
   });
+  try { await apRecordCreditedTxid(env, dep.tx_hash, dep.user_id, { source: "manual", asset, amount, reference: dep.id }); } catch (_) {}
   try { await apGrantWelcomeBonus(env, dep.user_id); } catch (_) {}
   try {
     await notify(env, dep.user_id, {
@@ -30223,9 +30286,15 @@ Status: waiting for admin approval`
     }
     const methodLabel = net2 === "TRC20" ? "USDT TRC20 (Tron)" : net2 === "BTC" ? "Bitcoin (BTC)" : "USDT Arbitrum One (ARB)";
     const wallets = await apWalletSettings(env);
+    const creditedHit = await apFindCreditedTxid(env, txHash).catch(() => null);
+    if (creditedHit) {
+      try { await apTxidReuseAttempt(env, user2.id, txHash, "manual"); } catch (_) {}
+      return bad3(AP_TXID_REUSE_MSG, 409, { reused: true });
+    }
     let existing = await env.DB.prepare("SELECT * FROM manual_deposits WHERE tx_hash = ? LIMIT 1").bind(txHash).first().catch(() => null);
     if (existing && Number(existing.user_id) > 0 && Number(existing.user_id) !== Number(user2.id)) {
-      return bad3("This transaction hash has already been used for another deposit.", 409);
+      try { await apTxidReuseAttempt(env, user2.id, txHash, "manual"); } catch (_) {}
+      return bad3(AP_TXID_REUSE_MSG, 409, { reused: true });
     }
     if (existing && Number(existing.user_id) === 0) {
       await env.DB.prepare("UPDATE manual_deposits SET user_id = ?, provider = ?, method = ?, network = ?, amount = ?, status = 'PENDING', reason = 'Verifying claim\u2026' WHERE id = ?").bind(user2.id, providerName, methodLabel, net2, amount, existing.id).run();
@@ -32729,6 +32798,7 @@ async function apTronCreditTransfer(env, tr) {
     return { error: msg, tx_hash: tr.txid };
   }
   if (out && out.credited && out.user_id) {
+    try { await apRecordCreditedTxid(env, tr.txid, out.user_id, { source: "tron-auto", asset: "USDT", amount: Number(amountStr) || 0, reference: out.deposit_id }); } catch (_) {}
     try { await apGrantWelcomeBonus(env, out.user_id); } catch (_) {}
     try {
       await notify(env, out.user_id, {
@@ -32998,6 +33068,139 @@ async function apTronVerifyWindow(env, userId, intentIdRaw, restart) {
     expires_in_seconds: expMs > 0 ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0
   };
 }
+/* =========================================================================
+   TXID reuse guard: every credited TXID is recorded. Re-submitting a TXID
+   that was already used to credit a deposit is rejected; after 4 attempts
+   the admin is alerted (Telegram + admin panel) with block/unlock controls.
+   ========================================================================= */
+var AP_TXID_REUSE_MSG = "This TXID has already been used to verify a previous deposit and the funds were already credited to your balance. Please upload the correct TXID for this new deposit.";
+var apTxidGuardReady = false;
+async function apEnsureTxidGuardSchema(env) {
+  if (apTxidGuardReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS credited_txids (
+         tx_hash TEXT PRIMARY KEY,
+         user_id BIGINT,
+         source TEXT,
+         asset TEXT,
+         amount DOUBLE PRECISION DEFAULT 0,
+         reference TEXT,
+         credited_at TEXT DEFAULT (datetime('now'))
+       )`
+    ).run();
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS txid_reuse_attempts (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id BIGINT NOT NULL,
+         tx_hash TEXT NOT NULL,
+         source TEXT,
+         created_at TEXT DEFAULT (datetime('now'))
+       )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_txid_reuse_user_hash ON txid_reuse_attempts (user_id, tx_hash, created_at)").run();
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS admin_alerts (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         kind TEXT NOT NULL DEFAULT 'general',
+         user_id BIGINT,
+         title TEXT,
+         body TEXT,
+         tx_hash TEXT,
+         attempts INTEGER DEFAULT 0,
+         status TEXT NOT NULL DEFAULT 'open',
+         created_at TEXT DEFAULT (datetime('now')),
+         resolved_at TEXT,
+         resolved_by TEXT
+       )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_admin_alerts_status ON admin_alerts (status, id DESC)").run();
+    apTxidGuardReady = true;
+  } catch (_) {}
+}
+function apNormTxid(v) { return String(v || "").trim().toLowerCase().replace(/^0x/, ""); }
+async function apRecordCreditedTxid(env, txHash, userId, opts = {}) {
+  await apEnsureTxidGuardSchema(env);
+  const key = apNormTxid(txHash);
+  if (!/^[0-9a-f]{64}$/.test(key)) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO credited_txids (tx_hash, user_id, source, asset, amount, reference, credited_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(tx_hash) DO NOTHING`
+    ).bind(key, Number(userId) || null, String(opts.source || "").slice(0, 40), String(opts.asset || "").slice(0, 12), Number(opts.amount) || 0, opts.reference != null ? String(opts.reference).slice(0, 80) : null).run();
+  } catch (_) {}
+}
+async function apFindCreditedTxid(env, txHash) {
+  await apEnsureTxidGuardSchema(env);
+  const key = apNormTxid(txHash);
+  if (!/^[0-9a-f]{64}$/.test(key)) return null;
+  try {
+    const hit = await env.DB.prepare("SELECT tx_hash, user_id, source, asset, amount, reference, credited_at FROM credited_txids WHERE tx_hash = ? LIMIT 1").bind(key).first();
+    if (hit) return hit;
+  } catch (_) {}
+  try {
+    const r = await env.DB.prepare("SELECT id, user_id, confirmed_amount_usdt AS amount, tx_hash FROM crypto_deposits WHERE lower(tx_hash) = ? AND lower(trim(coalesce(status,''))) = 'credited' LIMIT 1").bind(key).first();
+    if (r) return { tx_hash: key, user_id: r.user_id, source: "crypto", asset: "USDT", amount: Number(r.amount) || 0, reference: String(r.id) };
+  } catch (_) {}
+  try {
+    const r = await env.DB.prepare("SELECT id, user_id, amount_usdt AS amount, tx_hash FROM oneshot_deposits WHERE lower(tx_hash) = ? AND upper(coalesce(status,'')) = 'CREDITED' LIMIT 1").bind(key).first();
+    if (r) return { tx_hash: key, user_id: r.user_id, source: "oneshot", asset: "USDC", amount: Number(r.amount) || 0, reference: String(r.id) };
+  } catch (_) {}
+  try {
+    const r = await env.DB.prepare("SELECT id, user_id, amount, tx_hash FROM direct_deposits WHERE lower(tx_hash) = ? AND upper(coalesce(status,'')) = 'CREDITED' LIMIT 1").bind(key).first();
+    if (r) return { tx_hash: key, user_id: r.user_id, source: "direct", asset: "", amount: Number(r.amount) || 0, reference: String(r.id) };
+  } catch (_) {}
+  try {
+    const r = await env.DB.prepare("SELECT id, user_id, amount, tx_hash FROM manual_deposits WHERE lower(tx_hash) = ? AND upper(coalesce(status,'')) IN ('COMPLETED','APPROVED') LIMIT 1").bind(key).first();
+    if (r) return { tx_hash: key, user_id: r.user_id, source: "manual", asset: "USDT", amount: Number(r.amount) || 0, reference: String(r.id) };
+  } catch (_) {}
+  try {
+    const r = await env.DB.prepare("SELECT id, user_id, usdt_received AS amount, payout_hash AS tx_hash FROM pix_deposits WHERE lower(coalesce(payout_hash,'')) = ? AND lower(coalesce(status,'')) = 'approved' LIMIT 1").bind(key).first();
+    if (r) return { tx_hash: key, user_id: r.user_id, source: "pix", asset: "USDT", amount: Number(r.amount) || 0, reference: String(r.id) };
+  } catch (_) {}
+  return null;
+}
+async function apTxidReuseAttempt(env, userId, txHash, source) {
+  await apEnsureTxidGuardSchema(env);
+  const key = apNormTxid(txHash);
+  const uid = Number(userId) || 0;
+  if (!uid || !/^[0-9a-f]{64}$/.test(key)) return { count: 0, alerted: false };
+  try { await env.DB.prepare("INSERT INTO txid_reuse_attempts (user_id, tx_hash, source) VALUES (?, ?, ?)").bind(uid, key, String(source || "").slice(0, 40)).run(); } catch (_) {}
+  let count = 1;
+  try {
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM txid_reuse_attempts WHERE user_id = ? AND tx_hash = ? AND created_at >= datetime('now','-24 hours')").bind(uid, key).first();
+    count = Number(r && r.n) || 1;
+  } catch (_) {}
+  let alerted = false;
+  if (count >= 4) {
+    let existingAlert = null;
+    try {
+      existingAlert = await env.DB.prepare("SELECT id FROM admin_alerts WHERE kind = 'txid_reuse' AND user_id = ? AND tx_hash = ? AND status = 'open' AND created_at >= datetime('now','-24 hours') LIMIT 1").bind(uid, key).first();
+    } catch (_) {}
+    if (!existingAlert) {
+      let user = null;
+      try { user = await env.DB.prepare("SELECT id, full_name, email, username, status FROM users WHERE id = ?").bind(uid).first(); } catch (_) {}
+      const who = user ? (user.full_name || user.username || user.email || ("user #" + uid)) : ("user #" + uid);
+      const title = "Repeated TXID verification attempts";
+      const body = `${who} (user #${uid}) tried to verify a deposit with the same already-used TXID ${count} times (TXID ${key}). Block or unlock the account from Admin \u2192 Alerts.`;
+      try {
+        await env.DB.prepare("INSERT INTO admin_alerts (kind, user_id, title, body, tx_hash, attempts, status) VALUES ('txid_reuse', ?, ?, ?, ?, ?, 'open')").bind(uid, title, body, key, count).run();
+      } catch (_) {}
+      try {
+        await notifyAdminsDeposit(env, {
+          title,
+          body,
+          actionUrl: "/admin?tab=alerts",
+          actionLbl: "Review alert",
+          tgHtml: `<b>\u26A0 Repeated TXID verification attempts</b>\nUser: ${esc(who)} (ID ${esc(String(uid))})\nAttempts: <b>${count}</b> times with the same TXID\nTXID: <code>${esc(key)}</code>\nOpen Admin \u2192 Alerts to block or unlock the account.`
+        });
+      } catch (_) {}
+      alerted = true;
+    }
+  }
+  return { count, alerted };
+}
 async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) {
   await apEnsureTronAutoSchema(env);
   const wallet = await apTronReceiveWallet(env);
@@ -33067,6 +33270,11 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
   }
   const existingStatus = String(dep.status || "").trim().toLowerCase();
   if (existingStatus === "credited") {
+    const sameIntent = !!(opts && opts.poll) || (Number(intentIdRaw) > 0 && Number(dep.deposit_intent_id) === Number(intentIdRaw));
+    if (!sameIntent) {
+      try { await apTxidReuseAttempt(env, userId, hash, "tron"); } catch (_) {}
+      return { error: AP_TXID_REUSE_MSG, status: 409, reused: true };
+    }
     if (Number(dep.user_id) === Number(userId)) {
       const micro0 = BigInt(String(dep.confirmed_micro || apDecimalToMicro(dep.confirmed_amount_usdt) || "0"));
       const amt = apMicroToTrim(micro0);
@@ -33092,7 +33300,8 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
           : `${amt} USDT was verified on-chain — your deposit balance is being updated now.`
       };
     }
-    return { error: "This transaction has already been claimed.", status: 409 };
+    try { await apTxidReuseAttempt(env, userId, hash, "tron"); } catch (_) {}
+    return { error: AP_TXID_REUSE_MSG, status: 409, reused: true };
   }
   const nowStr = apUtcNowStr();
   const micro = BigInt(String(dep.confirmed_micro || apDecimalToMicro(dep.confirmed_amount_usdt) || "0"));
@@ -33174,6 +33383,7 @@ async function apTronSubmitTxid(env, userId, txHashRaw, intentIdRaw, opts = {}) 
   }
   if (out && out.error) return out;
   if (out && out.credited) {
+    try { await apRecordCreditedTxid(env, hash, userId, { source: "tron-txid", asset: "USDT", amount: amountNum, reference: out.deposit_id }); } catch (_) {}
     try { await apGrantWelcomeBonus(env, userId); } catch (_) {}
     try {
       await notify(env, userId, {
@@ -33721,6 +33931,7 @@ async function apOneVerifyArbTx(env, row) {
     return { credited: true, already: false, amount };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apRecordCreditedTxid(env, row.tx_hash, row.user_id, { source: "oneshot", asset: "USDC", amount, reference: row.id }); } catch (_) {} }
     if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "USDC", amount, "Arbitrum", row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, balance_usdc: await apOneArbUsdtBalance(env, row.from_address), balance_usdt: await apOneArbUsdtBalance(env, row.from_address), already: !!out.already };
@@ -33775,6 +33986,7 @@ async function apOneVerifyBtc(env, row) {
     return { credited: true, already: false };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apRecordCreditedTxid(env, row.tx_hash, row.user_id, { source: "direct-btc", asset: "BTC", amount, reference: row.id }); } catch (_) {} }
     if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "BTC", amount, "Bitcoin", row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, explorer_url: "https://mempool.space/tx/" + row.tx_hash, already: !!out.already };
@@ -33856,6 +34068,7 @@ async function apOneVerifyEth(env, row) {
     return { credited: true, already: false };
   });
   if (out && out.credited) {
+    if (!out.already) { try { await apRecordCreditedTxid(env, row.tx_hash, row.user_id, { source: "direct-eth", asset: "ETH", amount, reference: row.id }); } catch (_) {} }
     if (!out.already) { try { await apGrantWelcomeBonus(env, row.user_id); } catch (_) {} }
     if (!out.already) await apOneNotifyCredit(env, row.user_id, "ETH", amount, net, row.tx_hash);
     return { ok: true, status: "CREDITED", credited: true, amount, confirmations: conf, network: net, warning: chosen.warning || null, explorer_url: explorer, already: !!out.already };
@@ -34142,8 +34355,16 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) return bad("Enter a valid transaction hash (0x + 64 hex).", 400);
     const wallet = await env.DB.prepare("SELECT * FROM oneshot_wallets WHERE user_id = ?").bind(user.id).first().catch(() => null);
     if (!wallet || !wallet.address) return bad("Set up your 1Shot wallet first.", 400);
+    const creditedHitO = await apFindCreditedTxid(env, txHash).catch(() => null);
+    if (creditedHitO) {
+      try { await apTxidReuseAttempt(env, user.id, txHash, "oneshot"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
+    }
     let row = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
-    if (row && Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+    if (row && Number(row.user_id) !== Number(user.id)) {
+      try { await apTxidReuseAttempt(env, user.id, txHash, "oneshot"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
+    }
     if (!row) {
       const ins = await env.DB.prepare("INSERT INTO oneshot_deposits (user_id, tx_hash, from_address, to_address, status) VALUES (?, ?, ?, ?, 'PENDING')").bind(user.id, txHash, wallet.address, await apOneAdminEvm(env)).run().catch((e) => ({ error: e }));
       if (ins && ins.error) {
@@ -34155,7 +34376,8 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
       }
     }
     if (String(row.status) === "CREDITED") {
-      return json({ ok: true, status: "CREDITED", credited: true, amount: Number(row.amount_usdt) || 0, already: true, balance_usdc: await apOneArbUsdtBalance(env, wallet.address).catch(() => 0), balance_usdt: await apOneArbUsdtBalance(env, wallet.address).catch(() => 0), message: "Deposit already credited." });
+      try { await apTxidReuseAttempt(env, user.id, txHash, "oneshot"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
     }
     const out = await apOneVerifyArbTx(env, row);
     const fresh = await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE id = ?").bind(row.id).first().catch(() => row);
@@ -34195,8 +34417,16 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     const txHash = String(b.txHash || b.tx_hash || b.txid || "").trim();
     const okHash = asset === "BTC" ? /^[0-9a-fA-F]{64}$/.test(txHash) : /^0x[a-fA-F0-9]{64}$/.test(txHash);
     if (!okHash) return bad(asset === "BTC" ? "Enter a valid Bitcoin transaction ID (64 hex characters)." : "Enter a valid Ethereum transaction hash (0x + 64 hex).", 400);
+    const creditedHitD = await apFindCreditedTxid(env, txHash).catch(() => null);
+    if (creditedHitD) {
+      try { await apTxidReuseAttempt(env, user.id, txHash, "direct"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
+    }
     let row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ?").bind(txHash).first().catch(() => null);
-    if (row && Number(row.user_id) !== Number(user.id)) return bad("This transaction has already been submitted by another account.", 409);
+    if (row && Number(row.user_id) !== Number(user.id)) {
+      try { await apTxidReuseAttempt(env, user.id, txHash, "direct"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
+    }
     if (!row) {
       const exp = new Date(Date.now() + 24 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
       const ins = await env.DB.prepare("INSERT INTO direct_deposits (user_id, asset, network, tx_hash, status, expires_at) VALUES (?, ?, ?, ?, 'SUBMITTED', ?)").bind(user.id, asset, asset === "BTC" ? "Bitcoin" : "Ethereum", txHash, exp).run().catch((e) => ({ error: e }));
@@ -34208,7 +34438,10 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
         row = await env.DB.prepare("SELECT * FROM direct_deposits WHERE tx_hash = ?").bind(txHash).first();
       }
     }
-    if (String(row.status) === "CREDITED") return json({ ok: true, status: "CREDITED", credited: true, amount: Number(row.amount) || 0, network: row.network, explorer_url: row.explorer_url, already: true, message: "Deposit already credited." });
+    if (String(row.status) === "CREDITED") {
+      try { await apTxidReuseAttempt(env, user.id, txHash, "direct"); } catch (_) {}
+      return bad(AP_TXID_REUSE_MSG, 409);
+    }
     await env.DB.prepare("UPDATE direct_deposits SET status = 'CHECKING', updated_at = datetime('now') WHERE id = ? AND status = 'SUBMITTED'").bind(row.id).run().catch(() => {});
     const out = await apOneVerifyDirectRow(env, row);
     const fresh = await env.DB.prepare("SELECT * FROM direct_deposits WHERE id = ?").bind(row.id).first().catch(() => row);
@@ -34299,6 +34532,7 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
     if (!wallet) return bad("No AssetPulse account is linked to that 1Shot wallet yet. Sign up first.", 404);
     const user2 = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(wallet.user_id).first().catch(() => null);
     if (!user2) return bad("The account for that 1Shot wallet no longer exists.", 404);
+    if (user2.status === "blocked") return bad("Your account has been blocked. Please contact support for verification.", 403);
     if (user2.status === "disabled") return bad("This account is disabled. Contact support.", 403);
     const token = await createSession(env, user2.id, user2);
     await Promise.all([
@@ -34950,6 +35184,9 @@ async function api(request, env, url, ctx) {
       livechat_visible: await setting3(env, "livechat_visible", "0") === "1",
       /* independent switch for the Support worker button; defaults ON */
       support_visible: await setting3(env, "support_visible", "1") === "1",
+      /* hide the "Upload payment slip" card on the deposit page: users paste
+         the TXID and AssetPulse auto-verifies and credits the balance */
+      deposit_slip_hidden: await setting3(env, "deposit_slip_hidden", "0") === "1",
       /* presence is still reported for the admin presence tools; the widget
          choice no longer depends on an operator being online */
       support: {
@@ -35526,6 +35763,7 @@ async function api(request, env, url, ctx) {
       const degraded = dbDown || env.__degraded;
       return degraded ? bad("Sign-in is momentarily unavailable \u2014 please try again in a few seconds.", 503) : bad("Incorrect email/username or password.", 401);
     }
+    if (user2.status === "blocked") return bad("Your account has been blocked. Please contact support for verification.", 403);
     if (user2.status === "disabled") return bad("This account is disabled. Contact support.", 403);
     if (user2.role === "guest" || !user2.salt || !user2.password_hash) {
       return bad("This account has no password set. Use \u201CForgot password\u201D to create one, or sign up again.", 403);
@@ -38806,7 +39044,7 @@ ${eesc(etext)}` });
         sets.push("tier = ?");
         args.push(tier);
       }
-      if (status && ["active", "frozen", "disabled"].includes(status)) {
+      if (status && ["active", "frozen", "disabled", "blocked"].includes(status)) {
         sets.push("status = ?");
         args.push(status);
       }
@@ -39262,6 +39500,7 @@ ${eesc(etext)}` });
         "site_url",
         "livechat_visible",
         "support_visible",
+        "deposit_slip_hidden",
         "livechat_property",
         "brevo_conversations_id",
         "kyc_required_for_withdrawal",

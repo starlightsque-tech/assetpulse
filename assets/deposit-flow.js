@@ -352,6 +352,9 @@ export async function renderDepositView() {
   const tr = (k, vars) => tDep(lang, k, vars || {});
   let providerResp = null;
   try { providerResp = await api('/api/providers', { fresh: true }); } catch (_) { providerResp = null; }
+  let pubSettings = null;
+  try { pubSettings = await api('/api/public-settings'); } catch (_) { pubSettings = null; }
+  const slipHidden = !!(pubSettings && pubSettings.deposit_slip_hidden);
   const rawList = providerResp && Array.isArray(providerResp.providers) ? providerResp.providers : PROVIDER_DEFAULTS;
   const allProviders = normalizeProviders(rawList.length ? rawList : PROVIDER_DEFAULTS).filter((p) => p.enabled);
   const walletTrc20 = String((providerResp && (providerResp.admin_usdt_trc20 || providerResp.admin_trc20_address || providerResp.admin_wallet_address)) || FALLBACK.trc20).trim();
@@ -393,6 +396,7 @@ export async function renderDepositView() {
     rate: null,
     fxMeta: null,
     slip: null,
+    slipHidden,
     slipName: '',
     slipType: '',
     detectedAmount: 0,
@@ -681,7 +685,7 @@ export async function renderDepositView() {
         <div class="ap-pay-warn">⚠ <b>${esc(L(lang, 'warning', 'aviso'))}</b><br/>${esc(L(lang, `Send only ${netFull} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netFull} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
         <div data-direct-host></div>
         <div data-trx-host></div>
-        <div class="ap-pay-slip" data-slip-card style="${isTrcUsdt() ? 'display:none' : ''}">
+        <div class="ap-pay-slip" data-slip-card style="${isTrcUsdt() || slipHidden ? 'display:none' : ''}">
           <div class="ap-pay-slip-head"><b>${esc(L(lang, 'Upload payment slip', 'Enviar comprovante'))}</b><span class="ap-pay-badge">${esc(L(lang, 'Required', 'Obrigatório'))}</span></div>
           <input type="file" accept="image/*" capture="environment" data-slip-photo style="display:none" />
           <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" data-slip-file style="display:none" />
@@ -694,6 +698,16 @@ export async function renderDepositView() {
           <div class="ap-pay-slip-status" data-slip-status style="display:none"></div>
           <button type="button" class="ap-dep-purple ap-fund-btn" data-slip-submit style="display:none;margin-top:12px;padding:12px 14px;font-size:13px">${esc(L(lang, 'Upload slip for confirmation', 'Enviar comprovante para confirmação'))}</button>
         </div>
+        ${slipHidden && !isTrcUsdt() ? `<div class="ap-pay-slip" data-slip-txid-card>
+          <div class="ap-pay-slip-head"><b>${esc(L(lang, 'Paste TXID to verify & credit', 'Cole o TXID para verificar e creditar'))}</b><span class="ap-pay-badge">${esc(L(lang, 'Auto-verify', 'Verificação automática'))}</span></div>
+          <div class="ap-dep-note" style="margin-top:4px">${esc(L(lang, 'Send the exact amount to the admin address, then paste the transaction hash (TXID) below. AssetPulse verifies it on-chain and credits your balance automatically.', 'Envie o valor exato para o endereço admin e cole o hash da transação (TXID) abaixo. A AssetPulse verifica na blockchain e credita seu saldo automaticamente.'))}</div>
+          <div class="ap-txid-box">
+            <label for="ap-slip-txid-input">${esc(L(lang, 'TXID / Transaction Hash', 'TXID / Hash da transação'))}</label>
+            <input id="ap-slip-txid-input" data-slip-txid type="text" autocomplete="off" spellcheck="false" placeholder="${esc(L(lang, 'Paste the transaction hash / TXID here', 'Cole o hash da transação / TXID aqui'))}" />
+            <button type="button" class="ap-txid-btn" data-slip-txid-verify>${esc(L(lang, 'Submit TXID & Verify', 'Enviar TXID e verificar'))}</button>
+            <div class="ap-txid-status" data-slip-txid-status></div>
+          </div>
+        </div>` : ''}
         <div class="ap-pay-note">${esc(L(lang, 'Notifications enabled for payment updates.', 'Notificações ativadas para atualizações do pagamento.'))}</div>
         <div style="margin-top:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <button type="button" class="ap-ib-btn" data-step2-back>← ${esc(L(lang, 'Back', 'Voltar'))}</button>
@@ -1191,7 +1205,7 @@ export async function renderDepositView() {
           <button type="button" class="ap-ib-btn" data-direct-copy style="border-color:#c9b8f7;color:#5b21b6;background:#fff;font-weight:700">${esc(L(lang, 'Copy address', 'Copiar endereço'))}</button>
         </div>
         <div class="ap-dep-warn" style="margin-top:10px">${esc(L(lang, `Send ONLY ${state.coin} on ${netFull} (${netLabel}), or funds will be lost.`, `Envie SOMENTE ${state.coin} na rede ${netFull} (${netLabel}), ou os fundos serão perdidos.`))}</div>
-        <div class="ap-dep-note" style="margin-top:8px">${esc(L(lang, 'After sending, upload your payment slip below so we can confirm the exact amount. Manual admin approval is required for this method.', 'Após enviar, envie o comprovante abaixo para confirmarmos o valor exato. Este método requer aprovação manual do admin.'))}</div>
+        <div class="ap-dep-note" style="margin-top:8px">${esc(slipHidden ? L(lang, 'After sending, paste the TXID below to verify on-chain and get credited automatically.', 'Após enviar, cole o TXID abaixo para verificar na blockchain e receber o crédito automaticamente.') : L(lang, 'After sending, upload your payment slip below so we can confirm the exact amount. Manual admin approval is required for this method.', 'Após enviar, envie o comprovante abaixo para confirmarmos o valor exato. Este método requer aprovação manual do admin.'))}</div>
       </div>`;
       const cp = directHost.querySelector('[data-direct-copy]');
       if (cp) cp.onclick = async () => {
@@ -1434,6 +1448,34 @@ export async function renderDepositView() {
       }
     };
 
+    const slipTxBtn = host.querySelector('[data-slip-txid-verify]');
+    if (slipTxBtn) {
+      const slipTxInput = host.querySelector('[data-slip-txid]');
+      const slipTxStatus = host.querySelector('[data-slip-txid-status]');
+      const paintSlipTx = (kind, msg) => { if (!slipTxStatus) return; slipTxStatus.className = 'ap-txid-status' + (msg ? ' ' + kind : ''); slipTxStatus.textContent = msg || ''; };
+      slipTxBtn.onclick = async () => {
+        const tx = String(slipTxInput && slipTxInput.value || '').trim();
+        if (!tx) { paintSlipTx('err', L(lang, 'Paste the TXID / transaction hash first.', 'Cole o TXID / hash da transação primeiro.')); return; }
+        const mappedNet = state.network === 'btc' ? 'BTC' : 'ARB';
+        const okTx = mappedNet === 'BTC' ? /^[0-9a-fA-F]{64}$/.test(tx) : /^0x[0-9a-fA-F]{64}$/.test(tx);
+        if (!okTx) { paintSlipTx('err', mappedNet === 'BTC' ? L(lang, 'Enter a valid Bitcoin transaction ID (64 hex characters).', 'Digite um ID de transação Bitcoin válido (64 caracteres hex).') : L(lang, 'Enter a valid transaction hash (0x + 64 hex).', 'Digite um hash de transação válido (0x + 64 hex).')); return; }
+        slipTxBtn.disabled = true; const oldTxt = slipTxBtn.textContent; slipTxBtn.textContent = L(lang, 'Verifying on-chain…', 'Verificando na blockchain…');
+        paintSlipTx('pending', L(lang, 'Checking the transaction on-chain…', 'Verificando a transação na blockchain…'));
+        try {
+          const r = await api('/api/verify-manual-deposit', { method: 'POST', body: JSON.stringify({ provider: 'Crypto deposit', amount: Number(usd) || 0, txHash: tx, network: mappedNet }) });
+          if (r && (r.status === 'COMPLETED' || r.status === 'APPROVED')) {
+            paintSlipTx('ok', L(lang, (r.message || 'Deposit verified and credited.') + ' Your balance has been updated.', (r.message || 'Depósito verificado e creditado.') + ' Seu saldo foi atualizado.'));
+            slipTxBtn.style.display = 'none';
+          } else if (r && r.status === 'FAILED') {
+            paintSlipTx('err', (r.message || L(lang, 'Verification failed.', 'Falha na verificação.')));
+          } else {
+            paintSlipTx('pending', (r && r.message) || L(lang, 'Transaction not found yet — wait a minute and tap Submit TXID & Verify again.', 'Transação ainda não encontrada — aguarde um minuto e toque em Enviar TXID e verificar novamente.'));
+          }
+        } catch (err) {
+          paintSlipTx('err', (err && err.message) || L(lang, 'Could not verify that TXID. Please try again.', 'Não foi possível verificar esse TXID. Tente novamente.'));
+        } finally { slipTxBtn.disabled = false; slipTxBtn.textContent = oldTxt; }
+      };
+    }
     host.querySelector('[data-step2-back]').onclick = () => { stopTxPolling(); renderStep1(); };
     saveState();
     host.querySelector('[data-open-verify2]').onclick = () => {
@@ -1534,7 +1576,9 @@ export async function renderDepositView() {
           poll(txHash);
         }
       } catch (err) {
-        paintStatus('pending', tr('pendingTitle'), (err && err.message) || tr('pendingMsg'), txLink(txHash));
+        const stCode = Number(err && err.status);
+        if (stCode >= 400 && stCode < 500) paintStatus('err', tr('failedTitle'), (err && err.message) || tr('failedTitle'), txLink(txHash));
+        else paintStatus('pending', tr('pendingTitle'), (err && err.message) || tr('pendingMsg'), txLink(txHash));
       } finally { btn.disabled = false; btn.textContent = tr('submitVerification'); }
     };
     host.querySelector('[data-v-submit]').onclick = submit;
