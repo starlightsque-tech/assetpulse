@@ -14695,7 +14695,8 @@ async function featureRoutes(ctx) {
         trc20: String((walletsUp && walletsUp.admin_usdt_trc20) || pay.crypto?.USDT?.address || ""),
         arb: String((walletsUp && (walletsUp.admin_usdt_arb || walletsUp.admin_usdt_evm)) || ""),
         eth: String((walletsUp && (walletsUp.admin_usdt_evm || walletsUp.admin_usdt_arb)) || "")
-      }
+      },
+      admin_trc20: String((walletsUp && walletsUp.admin_usdt_trc20) || "")
     });
   }
   if (path === "/api/upgrade/request" && method === "POST") {
@@ -14754,14 +14755,14 @@ async function featureRoutes(ctx) {
     let txNorm = rawHash.toLowerCase();
     if (netKey === "btc") {
       if (!/^[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Bitcoin transaction ID (64 hex characters).");
-      check = await apCheckBtcDeposit(env, txNorm, fee, wallets.admin_btc_address || wallets.admin_btc);
+      check = await apCheckBtcDeposit(env, txNorm, 0, wallets.admin_btc_address || wallets.admin_btc);
     } else if (netKey === "trc20") {
       txNorm = txNorm.replace(/^0x/, "");
       if (!/^[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid TRON transaction hash (64 hex characters).");
       check = await apCheckTrc20Deposit(env, txNorm, fee, wallets.admin_usdt_trc20);
     } else if (netKey === "arb") {
       if (!/^0x[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Arbitrum transaction hash (0x + 64 hex).");
-      check = await apCheckArbDeposit(env, txNorm, fee, wallets.admin_usdt_arb || wallets.admin_usdt_evm || wallets.admin_usdt_bsc);
+      check = await apCheckArbDeposit(env, txNorm, 0, wallets.admin_usdt_arb || wallets.admin_usdt_evm || wallets.admin_usdt_bsc);
     } else {
       if (!/^0x[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Ethereum transaction hash (0x + 64 hex).");
       const adminEvm = String((wallets.admin_usdt_arb || wallets.admin_usdt_evm || "").trim());
@@ -18154,6 +18155,127 @@ async function featureAdminRoutes(ctx) {
       });
     } catch (_) {}
     return json4({ ok: true, user_id: uid, status: next, blocked, message: blocked ? "Account blocked. The user must contact support for verification." : "Account unblocked." });
+  }
+  if (path === "/api/admin/fix/requests" && method === "GET") {
+    await apEnsureAccountIdCols(env);
+    let reqs = [];
+    try {
+      const r = await env.DB.prepare(
+        `SELECT f.*, u.full_name, u.username, u.email, u.status AS user_status, u.tier AS user_tier
+           FROM account_fix_requests f LEFT JOIN users u ON u.id = f.user_id
+          ORDER BY CASE WHEN f.status IN ('done','rejected') THEN 1 ELSE 0 END, f.id DESC LIMIT 200`
+      ).all();
+      reqs = r.results || [];
+    } catch (_) {}
+    let pins = [];
+    try {
+      const r = await env.DB.prepare(
+        `SELECT p.user_id, p.created_at, u.full_name, u.username, u.email, u.account_id, u.tier, u.status
+           FROM fix_workspace_pins p JOIN users u ON u.id = p.user_id ORDER BY p.id DESC`
+      ).all();
+      pins = r.results || [];
+    } catch (_) {}
+    const fee = Number(await setting3(env, "fix_fee", "25")) || 0;
+    return json4({ ok: true, requests: reqs, pins, fee });
+  }
+  if (path === "/api/admin/fix/search" && method === "GET") {
+    await apEnsureAccountIdCols(env);
+    const q = n(ctx.url.searchParams.get("q"), 60);
+    if (!q) return json4({ ok: true, users: [] });
+    const like = "%" + q.toLowerCase() + "%";
+    const { results } = await env.DB.prepare(
+      `SELECT id, account_id, full_name, username, email, tier, status, country, phone, email_verified, created_at
+         FROM users WHERE lower(coalesce(account_id,'')) = ? OR lower(email) LIKE ? OR lower(username) LIKE ? OR CAST(id AS TEXT) = ? ORDER BY id DESC LIMIT 20`
+    ).bind(q.toLowerCase(), like, like, q).all().catch(() => ({ results: [] }));
+    return json4({ ok: true, users: results || [] });
+  }
+  if (path === "/api/admin/fix/pin" && method === "POST") {
+    await apEnsureAccountIdCols(env);
+    const fb = await body().catch(() => ({}));
+    const uid = +fb.userId;
+    if (!uid) return bad22("Choose a user.");
+    if (fb.unpin) {
+      await env.DB.prepare("DELETE FROM fix_workspace_pins WHERE user_id = ?").bind(uid).run().catch(() => {});
+      return json4({ ok: true, message: "User account removed from the workspace list." });
+    }
+    const u = await env.DB.prepare("SELECT id, account_id FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+    if (!u) return bad22("User not found.", 404);
+    await apEnsureAccountId(env, u);
+    await env.DB.prepare("INSERT INTO fix_workspace_pins (admin_id, user_id) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING").bind(admin2.id || 0, uid).run().catch(() => {});
+    return json4({ ok: true, message: "User account pinned to the workspace list." });
+  }
+  if (path === "/api/admin/fix/action" && method === "POST") {
+    await apEnsureAccountIdCols(env);
+    const fb = await body().catch(() => ({}));
+    const id = +fb.id;
+    const action = n(fb.action, 20).toLowerCase();
+    if (!id) return bad22("Choose a fixing request.");
+    const req = await env.DB.prepare("SELECT * FROM account_fix_requests WHERE id = ?").bind(id).first().catch(() => null);
+    if (!req) return bad22("Fixing request not found.", 404);
+    const target = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(req.user_id).first().catch(() => null);
+    if (!target) return bad22("The user for this request no longer exists.", 404);
+    const accId = req.account_id || target.account_id || ("#" + target.id);
+    const notifyUser = async (title, body) => {
+      try { await notify(env, req.user_id, { title, body, kind: "info", action_url: "/fix-account", action_lbl: "View request" }); } catch (_) {}
+      try { await notifyChannels(env, target, { title, body, action_url: "/fix-account", action_lbl: "View request", kind: "info" }); } catch (_) {}
+    };
+    if (action === "reject") {
+      const reason = n(fb.reason, 400) || "Your request could not be approved at this time.";
+      await env.DB.prepare("UPDATE account_fix_requests SET status = 'rejected', reject_reason = ?, done_at = datetime('now') WHERE id = ?").bind(reason, id).run();
+      await notifyUser("Account fixing request rejected", `Your account fixing request (${accId}) was rejected. Reason: ${reason}`);
+      return json4({ ok: true, message: "Request rejected and the user was notified." });
+    }
+    if (action === "accept" || action === "start") {
+      const until = new Date(Date.now() + 48 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 19);
+      if (action === "accept") {
+        await env.DB.prepare("UPDATE account_fix_requests SET status = 'accepted', accepted_at = datetime('now') WHERE id = ?").bind(id).run();
+        await notifyUser("Account fixing request accepted", `Your account fixing request (${accId}) has been seen and accepted by the tech team. The fix will be started anytime from now.`);
+        return json4({ ok: true, message: "Request accepted and the user was notified." });
+      }
+      await env.DB.prepare("UPDATE account_fix_requests SET status = 'fixing', accepted_at = COALESCE(accepted_at, datetime('now')), started_at = datetime('now'), locked_until = ? WHERE id = ?").bind(until, id).run();
+      await env.DB.prepare("UPDATE users SET status = 'locked', lock_until = ?, lock_reason = ? WHERE id = ?").bind(until, `Account fixing in progress (request #${id})`, req.user_id).run();
+      await env.DB.prepare("INSERT INTO fix_workspace_pins (admin_id, user_id) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING").bind(admin2.id || 0, req.user_id).run().catch(() => {});
+      await notifyUser("Account fixing started", `The tech team started fixing your account (${accId}) just now. The fix will be completed anytime from now until 48 hours. Your account may be locked for now until the fixing is completed. We will notify you once it is done.`);
+      return json4({ ok: true, message: "Fixing started. The user account is locked and the 48h countdown started.", locked_until: until });
+    }
+    if (action === "done") {
+      await env.DB.prepare("UPDATE account_fix_requests SET status = 'done', done_at = datetime('now') WHERE id = ?").bind(id).run();
+      await env.DB.prepare("UPDATE users SET status = 'active', lock_until = NULL, lock_reason = NULL WHERE id = ?").bind(req.user_id).run();
+      await notifyUser("Account fixing completed", `Your account fixing (${accId}) is complete and your account access is unlocked. You can now log in to your account with your login details or saved passkey.`);
+      return json4({ ok: true, message: "Fixing completed. The user account is unlocked and the user was notified." });
+    }
+    if (action === "return") {
+      await env.DB.prepare("DELETE FROM fix_workspace_pins WHERE user_id = ?").bind(req.user_id).run().catch(() => {});
+      return json4({ ok: true, message: "User account returned from the workspace list." });
+    }
+    return bad22("Unknown action.");
+  }
+  if (path === "/api/admin/notify-user" && method === "POST") {
+    const fb = await body().catch(() => ({}));
+    const uid = +fb.userId;
+    if (!uid) return bad22("Choose a user.");
+    const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+    if (!u) return bad22("User not found.", 404);
+    const title = n(fb.title, 160) || "Notice from AssetPulse";
+    const bodyTxt = n(fb.body, 1500);
+    if (!bodyTxt) return bad22("Write the notice message.");
+    const emailTo = n(fb.email, 160) || u.email;
+    const tgChat = n(fb.telegram, 60) || u.telegram_chat_id;
+    const sent = [];
+    if (emailTo && fb.viaEmail !== false) {
+      try {
+        await mail(env, { to: emailTo, toName: u.full_name, userId: u.id, template: "notice", subject: title, html: shell(title, `<p style="font-size:13px;line-height:1.65;color:#4b5563">${escText(bodyTxt)}</p>${btn(`${await siteUrl(env)}/login`, "LOGIN")}`) });
+        sent.push("email");
+      } catch (_) {}
+    }
+    if (tgChat && fb.viaTelegram !== false) {
+      try {
+        const r = await sendTgMessage(env, String(tgChat), { text: `<b>${esc3(title)}</b>\n\n${esc3(bodyTxt)}`, keyboard: [[{ text: "LOGIN", url: `${await siteUrl(env)}/login` }]] });
+        if (r && r.ok) sent.push("telegram");
+      } catch (_) {}
+    }
+    try { await notify(env, u.id, { title, body: bodyTxt, kind: "info", action_url: "/dashboard", action_lbl: "LOGIN" }); sent.push("in-app"); } catch (_) {}
+    return json4({ ok: true, sent, message: `Notice sent via ${sent.join(", ") || "no channel"}.` });
   }
   if (path === "/api/admin/transactions" && method === "GET") {
     const uidFilter = Number(ctx.url.searchParams.get("userId")) || 0;
@@ -28113,6 +28235,65 @@ async function apImpersonationForToken(env, token) {
     return row;
   } catch (_) { return null; }
 }
+var apFixReady = false;
+async function apEnsureAccountIdCols(env) {
+  if (apFixReady) return;
+  for (const sql of [
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_id TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_provider TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_payment_method TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_reason TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_prefs TEXT"
+  ]) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS account_fix_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL, account_id TEXT,
+      issues TEXT, status TEXT NOT NULL DEFAULT 'pending', fee DOUBLE PRECISION NOT NULL DEFAULT 0,
+      paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0, provider TEXT, tx_hash TEXT,
+      reject_reason TEXT, created_at TEXT DEFAULT (datetime('now')),
+      accepted_at TEXT, started_at TEXT, done_at TEXT, locked_until TEXT, note TEXT
+    )`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS account_fix_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, request_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
+      tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), UNIQUE(request_id, tx_hash)
+    )`).run();
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS fix_workspace_pins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id BIGINT, user_id BIGINT NOT NULL UNIQUE, created_at TEXT DEFAULT (datetime('now'))
+    )`).run();
+  } catch (_) {}
+  apFixReady = true;
+}
+async function apGenAccountId(env) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (let i = 0; i < 12; i++) {
+    let mid = "";
+    const rnd = crypto.getRandomValues(new Uint8Array(8));
+    for (let j = 0; j < 8; j++) mid += chars[rnd[j] % chars.length];
+    const id = "AP-" + mid.slice(0, 4) + "-" + mid.slice(4);
+    const ex = await env.DB.prepare("SELECT id FROM users WHERE account_id = ? LIMIT 1").bind(id).first().catch(() => null);
+    if (!ex) return id;
+  }
+  return "AP-" + Date.now().toString(36).toUpperCase();
+}
+async function apEnsureAccountId(env, user2) {
+  if (!user2 || !user2.id) return null;
+  await apEnsureAccountIdCols(env);
+  try {
+    if (user2.account_id) return user2.account_id;
+    const id = await apGenAccountId(env);
+    await env.DB.prepare("UPDATE users SET account_id = ? WHERE id = ? AND (account_id IS NULL OR account_id = '')").bind(id, user2.id).run();
+    user2.account_id = id;
+    return id;
+  } catch (_) { return user2.account_id || null; }
+}
+async function apBackfillAccountIds(env, limit = 50) {
+  await apEnsureAccountIdCols(env);
+  try {
+    const r = await env.DB.prepare("SELECT id FROM users WHERE account_id IS NULL OR account_id = '' ORDER BY id LIMIT ?").bind(limit).all();
+    for (const u of (r.results || [])) await apEnsureAccountId(env, u);
+  } catch (_) {}
+}
 async function requireAdmin(request, env) {
   await ensureUserFlagsSchema(env).catch(() => {});
 
@@ -35821,17 +36002,19 @@ async function api(request, env, url, ctx) {
     const salt = b642(crypto.getRandomValues(new Uint8Array(16)));
     const hash = await hashPassword(String(password), salt);
     const code = await uniqueRefCode(env, uname);
+    await apEnsureAccountIdCols(env).catch(() => {});
+    const newAccountId = await apGenAccountId(env).catch(() => null);
     const explicitId = await allocateUserId(env);
     const fullName_ = norm(fullName, 120);
     const country_ = norm(country, 60) || null;
     const phone_ = norm(phone, 32) || null;
     let userId = explicitId;
     try {
-      const sql = explicitId ? `INSERT INTO users (id, email, username, password_hash, salt, full_name, country, phone, referral_code, referred_by, bonus, kyc_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending')` : `INSERT INTO users (email, username, password_hash, salt, full_name, country, phone, referral_code, referred_by, bonus, kyc_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending')`;
+      const sql = explicitId ? `INSERT INTO users (id, email, username, password_hash, salt, full_name, country, phone, referral_code, referred_by, bonus, kyc_status, account_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)` : `INSERT INTO users (email, username, password_hash, salt, full_name, country, phone, referral_code, referred_by, bonus, kyc_status, account_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', ?)`;
       const stmt = env.DB.prepare(sql);
-      const res = explicitId ? await stmt.bind(explicitId, mail_, uname, hash, salt, fullName_, country_, phone_, code, referrer?.id ?? null).run() : await stmt.bind(mail_, uname, hash, salt, fullName_, country_, phone_, code, referrer?.id ?? null).run();
+      const res = explicitId ? await stmt.bind(explicitId, mail_, uname, hash, salt, fullName_, country_, phone_, code, referrer?.id ?? null, newAccountId).run().catch(async () => await stmt.bind(explicitId, mail_, uname, hash, salt, fullName_, country_, phone_, code, referrer?.id ?? null).run()) : await stmt.bind(mail_, uname, hash, salt, fullName_, country_, phone_, code, referrer?.id ?? null, newAccountId).run();
       if (!explicitId) userId = res?.meta?.last_row_id ?? null;
     } catch (e) {
       if (!limitError(e)) throw e;
@@ -36131,6 +36314,7 @@ async function api(request, env, url, ctx) {
     const user2 = await currentUser(request, env, { fresh: true });
     if (!user2) return json3({ ok: true, user: null });
     const isAdminUser = String(user2.role || "").toLowerCase() === "admin";
+    const accountId = await apEnsureAccountId(env, user2).catch(() => user2.account_id || null);
     const impRow = await apImpersonationForToken(env, cookieValue(request, SESSION_COOKIE)).catch(() => null);
     await Promise.all([
       isAdminUser ? touchSupportPresence(env, user2.id).catch(() => {}) : Promise.resolve(),
@@ -36217,6 +36401,11 @@ async function api(request, env, url, ctx) {
         canTransact: canTransact(user2),
         verifyChannel: String(user2.verify_channel || "email"),
         autoReinvest: !!u_bool(user2.auto_reinvest),
+        accountId: accountId || user2.account_id || null,
+        favProvider: user2.fav_provider || null,
+        favPaymentMethod: user2.fav_payment_method || null,
+        locked: String(user2.status || "").toLowerCase() === "locked",
+        lockUntil: user2.lock_until || null,
         impersonated: !!impRow,
         adminView: isAdminUser || !!impRow,
         hasPin: !!user2.pin_hash,
@@ -36427,6 +36616,106 @@ async function api(request, env, url, ctx) {
       });
     }
     return json3({ ok: true, message: "Our team is verifying your task. Wait here \u2014 the code will arrive in this chat." });
+  }
+  if (path === "/api/prefs/favorite" && method === "POST") {
+    const { user: fu, error: fe } = await requireUser(request, env);
+    if (fe) return fe;
+    await apEnsureAccountIdCols(env);
+    const fb = await body();
+    const kind = String(fb.kind || "").toLowerCase();
+    const value = fb.value == null ? "" : String(fb.value).trim().slice(0, 40);
+    if (!["provider", "method"].includes(kind)) return bad2("Unknown favorite kind.");
+    if (kind === "provider") await env.DB.prepare("UPDATE users SET fav_provider = ? WHERE id = ?").bind(value || null, fu.id).run();
+    else await env.DB.prepare("UPDATE users SET fav_payment_method = ? WHERE id = ?").bind(value || null, fu.id).run();
+    return json3({ ok: true, kind, value: value || null, message: value ? "Saved as your favorite." : "Favorite removed." });
+  }
+  if (path === "/api/fix/info" && method === "GET") {
+    const { user: fu, error: fe } = await requireUser(request, env);
+    if (fe) return fe;
+    await apEnsureAccountIdCols(env);
+    const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
+    const fee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const wallets = await apWalletSettings(env);
+    const { results: reqs } = await env.DB.prepare(
+      "SELECT id, account_id, issues, status, fee, paid_amount, provider, tx_hash, reject_reason, created_at, accepted_at, started_at, done_at, locked_until FROM account_fix_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20"
+    ).bind(fu.id).all().catch(() => ({ results: [] }));
+    return json3({
+      ok: true, account_id: accountId, fee, admin_trc20: String(wallets.admin_usdt_trc20 || ""),
+      instructions: String(await setting4(env, "fix_instructions", "Describe what needs to be fixed on your account.") || ""),
+      fav_provider: fu.fav_provider || null, fav_method: fu.fav_payment_method || null,
+      requests: reqs || [],
+      providers: [{ id: "bybit", name: "Bybit", url: "https://www.bybit.com/en/register" }, { id: "bitget", name: "Bitget", url: "https://www.bitget.com/register" }, { id: "binance", name: "Binance", url: "https://www.binance.com/en/register" }]
+    });
+  }
+  if (path === "/api/fix/request" && method === "POST") {
+    const { user: fu, error: fe } = await requireUser(request, env);
+    if (fe) return fe;
+    await apEnsureAccountIdCols(env);
+    const fb = await body();
+    const issues = n(fb.issues, 2000);
+    if (!issues || issues.length < 5) return bad2("Describe the issues you want fixed on your account.");
+    const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
+    const fee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const ins = await env.DB.prepare(
+      "INSERT INTO account_fix_requests (user_id, account_id, issues, status, fee, created_at) VALUES (?, ?, ?, 'pending', ?, datetime('now'))"
+    ).bind(fu.id, accountId, issues, fee).run();
+    const reqId = ins && ins.meta ? ins.meta.last_row_id : null;
+    return json3({ ok: true, request_id: reqId, fee, account_id: accountId, message: "Request created. Complete the payment to send it to the tech team." });
+  }
+  if (path === "/api/fix/verify-tx" && method === "POST") {
+    const { user: fu, error: fe } = await requireUser(request, env);
+    if (fe) return fe;
+    await apEnsureAccountIdCols(env);
+    const fb = await body();
+    const reqId = +fb.requestId;
+    const txHash = String(fb.txHash || fb.tx_hash || "").trim().toLowerCase().replace(/^0x/, "");
+    if (!reqId) return bad2("Choose a fixing request.");
+    if (!/^[0-9a-f]{64}$/.test(txHash)) return bad2("Enter a valid 64-character TRON transaction hash (TXID).");
+    const req = await env.DB.prepare("SELECT * FROM account_fix_requests WHERE id = ? AND user_id = ?").bind(reqId, fu.id).first();
+    if (!req) return bad2("Fixing request not found.", 404);
+    if (["done", "fixing", "accepted"].includes(String(req.status))) return json3({ ok: true, status: String(req.status).toUpperCase(), message: "This request is already being handled by the tech team." });
+    if (String(req.status) === "rejected") return bad2("This request was rejected: " + (req.reject_reason || "contact support"), 409);
+    const fee = Number(req.fee) || 0;
+    if (!(fee > 0)) return bad2("The account fixing fee is not configured. Contact support.");
+    const used = await apFindCreditedTxid(env, txHash).catch(() => null);
+    if (used) { try { await apTxidReuseAttempt(env, fu.id, txHash, "fix"); } catch (_) {} return bad2(AP_TXID_REUSE_MSG, 409); }
+    const wallets = await apWalletSettings(env);
+    const check = await apCheckTrc20Deposit(env, txHash, 0, wallets.admin_usdt_trc20);
+    if (check.status === "PENDING") return json3({ ok: true, status: "PENDING", message: check.reason || "TX not found yet, wait 2 mins and tap Retry." });
+    if (check.status !== "COMPLETED") return bad2(check.reason || "Could not verify that transaction.", 422);
+    const amount = Math.round((Number(check.amount) || 0) * 1e6) / 1e6;
+    const ins = await env.DB.prepare("INSERT INTO account_fix_payments (request_id, user_id, tx_hash, amount) VALUES (?, ?, ?, ?) ON CONFLICT(request_id, tx_hash) DO NOTHING").bind(reqId, fu.id, txHash, amount).run().catch(() => null);
+    if (ins && ins.meta && Number(ins.meta.changes) > 0) await apRecordCreditedTxid(env, txHash, fu.id, { source: "fix-fee", asset: "USDT", amount, reference: reqId }).catch(() => {});
+    const sumRow = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) AS paid FROM account_fix_payments WHERE request_id = ?").bind(reqId).first().catch(() => null);
+    const paid = Math.round((Number(sumRow && sumRow.paid) || 0) * 1e6) / 1e6;
+    const remaining = Math.max(0, Math.round((fee - paid) * 1e6) / 1e6);
+    if (remaining > 1e-6) {
+      await env.DB.prepare("UPDATE account_fix_requests SET paid_amount = ?, tx_hash = COALESCE(tx_hash, ?) WHERE id = ?").bind(paid, txHash, reqId).run().catch(() => {});
+      return json3({ ok: true, status: "PARTIAL", partial: true, complete: false, amount, paid_amount: paid, remaining, fee, message: `Payment of $${amount.toFixed(2)} verified. You have paid $${paid.toFixed(2)} of the $${fee.toFixed(2)} account fixing fee. You still need to send $${remaining.toFixed(2)} more to complete the payment.` });
+    }
+    const over = Math.round((paid - fee) * 1e6) / 1e6;
+    await env.DB.prepare("UPDATE account_fix_requests SET status = 'pending', paid_amount = ?, tx_hash = COALESCE(tx_hash, ?), note = ? WHERE id = ?").bind(paid, txHash, over > 1e-6 ? `Overpayment $${over.toFixed(2)} returned to user balance` : "Payment complete", reqId).run().catch(() => {});
+    if (over > 1e-6) {
+      try { await post(env, fu.id, { bucket: "wab", kind: "fix_fee_overpayment", amount: money2(over), note: "Extra account fixing payment returned to your balance" }).run(); } catch (_) {}
+    }
+    const accId = req.account_id || fu.account_id || ("#" + fu.id);
+    try {
+      await notify(env, fu.id, {
+        title: "Account fixing request sent to the tech team",
+        body: `Your payment of $${amount.toFixed(2)} was verified. Your account fixing request has been sent to the AssetPulse tech team. Please wait for the team to confirm and fix your account. Status: pending.`,
+        kind: "success", action_url: "/fix-account", action_lbl: "View request"
+      });
+    } catch (_) {}
+    try {
+      await notifyAdminsDeposit(env, {
+        title: "New account fixing request (paid)",
+        body: `${fu.full_name || fu.username || fu.email} (Account ID ${accId}) paid $${amount.toFixed(2)} for account fixing${over > 1e-6 ? ` ($${over.toFixed(2)} extra returned)` : ""}. Issues: ${String(issues || "").slice(0, 220)}`,
+        actionUrl: "/admin?tab=fixaccount",
+        actionLbl: "Open fix workspace",
+        tgHtml: `<b>New account fixing request (paid)</b>\nUser: ${esc(fu.full_name || fu.username || fu.email || "#" + fu.id)}\nAccount ID: <code>${esc(accId)}</code>\nPaid: $${amount.toFixed(2)} (fee $${fee.toFixed(2)})\nIssues: ${esc(String(issues || "").slice(0, 300))}`
+      });
+    } catch (_) {}
+    return json3({ ok: true, status: "PENDING", complete: true, approved: false, amount, paid_amount: paid, remaining: 0, overpayment: over, fee, message: `Payment verified ($${amount.toFixed(2)})${over > 1e-6 ? ` — $${over.toFixed(2)} extra returned to your balance` : ""}. Your account fixing request has been sent to the AssetPulse tech team. Please wait for the team to confirm the request and fix your account. Status: pending.` });
   }
   if (path === "/api/slots/history" && method === "GET") {
     const { user: su, error: se } = await requireUser(request, env);
@@ -39311,7 +39600,7 @@ ${eesc(etext)}` });
       return json3({ ok: true, verified: on, email, message: on ? "User marked as verified." : "User marked as unverified." });
     }
     if (path === "/api/admin/user" && method === "POST") {
-      const { id, tier, status, role, kycStatus } = await body();
+      const { id, tier, status, role, kycStatus, fullName, username, email, country, phone } = await body();
       const target = await env.DB.prepare("SELECT id, role FROM users WHERE id = ?").bind(+id).first();
       if (!target) return bad("User not found.", 404);
       const sets = [];
@@ -39328,6 +39617,11 @@ ${eesc(etext)}` });
         sets.push("kyc_status = ?");
         args.push(kycStatus);
       }
+      if (fullName) { sets.push("full_name = ?"); args.push(norm(fullName, 120)); }
+      if (username) { sets.push("username = ?"); args.push(slugify(username)); }
+      if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) { sets.push("email = ?"); args.push(norm(email, 160).toLowerCase()); }
+      if (country !== void 0) { sets.push("country = ?"); args.push(norm(country, 60) || null); }
+      if (phone !== void 0) { sets.push("phone = ?"); args.push(norm(phone, 32) || null); }
       if (role && ["user", "admin"].includes(role)) {
         if (target.role === "admin" && role === "user") {
           const admins = await env.DB.prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'admin'`).first();
@@ -39797,6 +40091,8 @@ ${eesc(etext)}` });
         "livechat_visible",
         "support_visible",
         "deposit_slip_hidden",
+        "fix_fee",
+        "fix_instructions",
         "livechat_property",
         "brevo_conversations_id",
         "kyc_required_for_withdrawal",
@@ -40946,6 +41242,7 @@ var PAGES = {
   "/desk": "desk.html",
   "/chat": "chat.html",
   "/upgrade": "upgrade.html",
+  "/fix-account": "fix-account.html",
   "/card": "product-card.html",
   "/loan": "product-loan.html",
   "/programs": "product-programs.html",
@@ -43065,6 +43362,7 @@ var worker = {
           await beat(env, "deposit_credit_repair", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
         try { await apBackfillWelcomeBonuses(env, 25); } catch (_) {}
+        try { await apBackfillAccountIds(env, 25); } catch (_) {}
         try { await apSeasonalGreetingTick(env); } catch (_) {}
         try {
           const dep = await apDeployQueuedPlans(env, { trigger: "cron" });

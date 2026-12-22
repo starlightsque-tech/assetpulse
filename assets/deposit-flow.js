@@ -445,6 +445,16 @@ export async function renderDepositView() {
       }
     }
   } catch (_) {}
+  if (me.user) {
+    try {
+      const fp = String(me.user.favProvider || '').toLowerCase();
+      if (fp && allProviders.some((p) => p.id === fp)) state.provider = fp;
+      const fm = String(me.user.favPaymentMethod || '').toUpperCase();
+      if (fm === 'USDT') { state.coin = 'USDT'; state.network = 'trc20'; }
+      else if (fm === 'BTC') { state.coin = 'BTC'; state.network = 'btc'; }
+      else if (fm === 'ETH') { state.coin = 'ETH'; state.network = 'ethereum'; }
+    } catch (_) {}
+  }
   if (slipHidden) {
     if (!['USDT', 'BTC', 'ETH'].includes(state.coin)) state.coin = 'USDT';
     const allowedNets = networksForCoin(state.coin).map((n) => n.value);
@@ -698,6 +708,7 @@ export async function renderDepositView() {
         </div>`}
         ${slipHidden ? '' : `<div class="ap-pay-label">${esc(L(lang, 'Choose a payment provider:', 'Escolha um provedor de pagamento:'))}</div>
         <div data-prov-host></div>
+        <button type="button" class="ap-ib-btn" data-fav-provider style="margin-top:6px">★ ${esc(L(lang, 'Star this provider as favorite', 'Marcar provedor como favorito'))}</button>
         <button type="button" class="ap-dep-purple ap-fund-btn" data-pay-continue>${esc(L(lang, 'Continue to payment', 'Continuar para pagamento'))}</button>`}
         <div data-offramp-note style="display:none;margin-top:10px;border:1px solid #c9b8f7;background:#faf8ff;border-radius:12px;padding:11px 12px;font-size:11.5px;line-height:1.55;color:#3b2a66"></div>
         <div class="ap-pay-warn">⚠ <b>${esc(L(lang, 'warning', 'aviso'))}</b><br/>${esc(L(lang, `Send only ${netFull} network to the ${state.coin.toLowerCase()} admin address`, `Envie somente pela rede ${netFull} para o endereço admin de ${state.coin.toLowerCase()}`))}</div>
@@ -754,6 +765,17 @@ export async function renderDepositView() {
       }
     });
     state._providerSelect = sel;
+    const favProvBtn = host.querySelector('[data-fav-provider]');
+    if (favProvBtn) favProvBtn.onclick = async () => {
+      try {
+        const cur = String((me.user && me.user.favProvider) || '');
+        const next = cur === state.provider ? '' : state.provider;
+        await api('/api/prefs/favorite', { method: 'POST', body: JSON.stringify({ kind: 'provider', value: next }) });
+        if (me.user) me.user.favProvider = next || null;
+        favProvBtn.textContent = next ? '★ ' + L(lang, 'Favorite provider saved', 'Provedor favorito salvo') : '★ ' + L(lang, 'Star this provider as favorite', 'Marcar provedor como favorito');
+        toast(next ? L(lang, 'Provider starred as favorite.', 'Provedor marcado como favorito.') : L(lang, 'Favorite removed.', 'Favorito removido.'), 'ok');
+      } catch (e) { toast((e && e.message) || 'Could not save favorite.', 'err'); }
+    };
 
     const directHost = host.querySelector('[data-direct-host]');
     const trxHost = host.querySelector('[data-trx-host]');
