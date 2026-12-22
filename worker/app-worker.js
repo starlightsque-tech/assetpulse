@@ -17739,9 +17739,13 @@ async function featureAdminRoutes(ctx) {
     const target = await env.DB.prepare("SELECT id, email, role, status FROM users WHERE id = ?").bind(+body.id).first();
     if (!target) return bad22("User not found.", 404);
     if (target.status === "disabled") return bad22("That account is disabled.", 409);
+    await apEnsureImpersonationSchema(env);
     const token = await ctx.createSession(env, target.id);
     const adminTok = await ctx.createSession(env, admin2.id, admin2);
-    return json4({ ok: true, redirect: "/dashboard", as: target.email, adminToken: adminTok }, 200, { "set-cookie": ctx.sessionCookie(token) });
+    try {
+      await env.DB.prepare("INSERT INTO admin_impersonations (token, admin_id, user_id) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET admin_id = excluded.admin_id, user_id = excluded.user_id, created_at = datetime('now')").bind(token, admin2.id, target.id).run();
+    } catch (_) {}
+    return json4({ ok: true, redirect: "/dashboard", as: target.email, adminToken: adminTok, impersonated: true }, 200, { "set-cookie": ctx.sessionCookie(token) });
   }
   if (path === "/api/admin/return" && method === "POST") {
     const b2 = await body();
@@ -17751,6 +17755,10 @@ async function featureAdminRoutes(ctx) {
       "SELECT s.token, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?"
     ).bind(tok).first();
     if (!row || row.role !== "admin") return bad22("That admin session has expired \u2014 sign in as admin again.", 401);
+    try {
+      const cur = cookieValue(request, SESSION_COOKIE);
+      if (cur) await env.DB.prepare("DELETE FROM admin_impersonations WHERE token = ?").bind(cur).run();
+    } catch (_) {}
     return json4({ ok: true, redirect: "/admin" }, 200, { "set-cookie": ctx.sessionCookie(tok) });
   }
   if (path === "/api/admin/cases" && method === "GET") {
@@ -27932,12 +27940,51 @@ async function ensureUserFlagsSchema(env) {
   }
 }
 __name(ensureUserFlagsSchema, "ensureUserFlagsSchema");
+var apImpersonationReady = false;
+async function apEnsureImpersonationSchema(env) {
+  if (apImpersonationReady) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS admin_impersonations (
+         token TEXT PRIMARY KEY,
+         admin_id BIGINT NOT NULL,
+         user_id BIGINT NOT NULL,
+         created_at TEXT DEFAULT (datetime('now'))
+       )`
+    ).run();
+    apImpersonationReady = true;
+  } catch (_) {}
+}
+async function apImpersonationForToken(env, token) {
+  if (!token) return null;
+  await apEnsureImpersonationSchema(env);
+  try {
+    const row = await env.DB.prepare(
+      `SELECT i.admin_id, i.user_id, u.role, u.status FROM admin_impersonations i JOIN users u ON u.id = i.admin_id WHERE i.token = ? LIMIT 1`
+    ).bind(String(token)).first();
+    if (!row) return null;
+    if (String(row.role || "") !== "admin" || String(row.status || "") !== "active") return null;
+    return row;
+  } catch (_) { return null; }
+}
 async function requireAdmin(request, env) {
   await ensureUserFlagsSchema(env).catch(() => {});
 
   const user2 = await currentUser(request, env);
   if (!user2) return { error: bad("Please sign in to continue.", 401) };
-  if (user2.role !== "admin") return { error: bad("Forbidden.", 403) };
+  if (user2.role !== "admin") {
+    /* Admin who used "Login as user": the session belongs to the target user
+       but it is an admin impersonation session — admin tools stay allowed. */
+    const imp = await apImpersonationForToken(env, cookieValue(request, SESSION_COOKIE));
+    if (imp) {
+      const adminRow = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(imp.admin_id).first().catch(() => null);
+      if (adminRow && adminRow.role === "admin" && adminRow.status === "active") {
+        await touchSupportPresence(env, adminRow.id).catch(() => {});
+        return { user: adminRow, impersonating: true, as_user: user2 };
+      }
+    }
+    return { error: bad("Forbidden.", 403) };
+  }
   const fresh = await env.DB.prepare("SELECT role, status FROM users WHERE id = ?").bind(user2.id).first();
   if (!fresh || fresh.role !== "admin" || fresh.status !== "active") return { error: bad("Forbidden.", 403) };
   await touchSupportPresence(env, user2.id).catch(() => {
@@ -35938,6 +35985,7 @@ async function api(request, env, url, ctx) {
     const user2 = await currentUser(request, env, { fresh: true });
     if (!user2) return json3({ ok: true, user: null });
     const isAdminUser = String(user2.role || "").toLowerCase() === "admin";
+    const impRow = await apImpersonationForToken(env, cookieValue(request, SESSION_COOKIE)).catch(() => null);
     await Promise.all([
       isAdminUser ? touchSupportPresence(env, user2.id).catch(() => {}) : Promise.resolve(),
       ensureLangColumn(env).catch(() => {}),
@@ -36023,6 +36071,8 @@ async function api(request, env, url, ctx) {
         canTransact: canTransact(user2),
         verifyChannel: String(user2.verify_channel || "email"),
         autoReinvest: !!u_bool(user2.auto_reinvest),
+        impersonated: !!impRow,
+        adminView: isAdminUser || !!impRow,
         hasPin: !!user2.pin_hash,
         tierSince: user2.tier_since || user2.created_at,
         referralCode: user2.referral_code,
@@ -36862,13 +36912,13 @@ Status: pending admin review`
       `SELECT id, bucket, kind, amount, asset, note, created_at FROM ledger WHERE user_id = ? ORDER BY id DESC LIMIT 300`
     ).bind(user2.id).all();
     const { results: deposits } = await env.DB.prepare(
-      `SELECT asset, amount, usd_value, status, created_at FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 100`
+      `SELECT id, asset, amount, usd_value, status, review_note, created_at FROM deposits WHERE user_id = ? ORDER BY id DESC LIMIT 100`
     ).bind(user2.id).all();
     const { results: withdrawals } = await env.DB.prepare(
-      `SELECT amount,
+      `SELECT id, amount,
               CASE WHEN status IN ('approved','sent') THEN network ELSE NULL END AS network,
               CASE WHEN status IN ('approved','sent') THEN address ELSE NULL END AS address,
-              status, created_at, reviewed_at FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
+              status, note, review_note, created_at, reviewed_at FROM withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT 100`
     ).bind(user2.id).all();
     return json3({ ok: true, ledger: ledger || [], deposits: deposits || [], withdrawals: withdrawals || [] });
   }
@@ -39243,6 +39293,26 @@ ${eesc(etext)}` });
       if (!id) return bad("Choose a notification.");
       await env.DB.prepare("DELETE FROM notifications WHERE id = ?").bind(id).run();
       return json3({ ok: true, message: "Notification deleted." });
+    }
+    if (path === "/api/admin/notifications/update" && method === "POST") {
+      const auth2 = await requireAdmin(request, env);
+      if (auth2.error) return auth2.error;
+      const b2 = await body();
+      const id = +b2.id;
+      if (!id) return bad("Choose a notification.");
+      const row = await env.DB.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first();
+      if (!row) return bad("Notification not found.", 404);
+      const sets = [];
+      const args = [];
+      if (b2.title !== void 0) { sets.push("title = ?"); args.push(norm(b2.title, 160)); }
+      if (b2.body !== void 0) { sets.push("body = ?"); args.push(norm(b2.body, 600)); }
+      if (b2.kind !== void 0) { sets.push("kind = ?"); args.push(norm(b2.kind, 20) || "info"); }
+      if (b2.created_at) { sets.push("created_at = ?"); args.push(String(b2.created_at).replace("T", " ").slice(0, 19)); }
+      if (!sets.length) return bad("Nothing to update.");
+      args.push(id);
+      await env.DB.prepare(`UPDATE notifications SET ${sets.join(", ")} WHERE id = ?`).bind(...args).run();
+      const after = await env.DB.prepare("SELECT * FROM notifications WHERE id = ?").bind(id).first();
+      return json3({ ok: true, notification: after, message: "Notification updated." });
     }
     if (path === "/api/admin/deposits/update" && method === "POST") {
       const auth2 = await requireAdmin(request, env);
