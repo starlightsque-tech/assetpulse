@@ -18265,7 +18265,7 @@ async function featureAdminRoutes(ctx) {
     if (!q) return json4({ ok: true, users: [] });
     const like = "%" + q.toLowerCase() + "%";
     const { results } = await env.DB.prepare(
-      `SELECT id, account_id, full_name, username, email, tier, status, country, phone, email_verified, fix_fee, created_at
+      `SELECT id, account_id, full_name, username, email, tier, status, country, phone, email_verified, fix_fee, ui_prefs, created_at
          FROM users WHERE lower(coalesce(account_id,'')) = ? OR lower(email) LIKE ? OR lower(username) LIKE ? OR CAST(id AS TEXT) = ? ORDER BY id DESC LIMIT 20`
     ).bind(q.toLowerCase(), like, like, q).all().catch(() => ({ results: [] }));
     return json4({ ok: true, users: results || [] });
@@ -36558,6 +36558,7 @@ async function api(request, env, url, ctx) {
         accountId: accountId || user2.account_id || null,
         favProvider: user2.fav_provider || null,
         favPaymentMethod: user2.fav_payment_method || null,
+        uiPrefs: (() => { try { return user2.ui_prefs ? JSON.parse(user2.ui_prefs) : null; } catch (_) { return null; } })(),
         locked: String(user2.status || "").toLowerCase() === "locked",
         lockUntil: user2.lock_until || null,
         impersonated: !!impRow,
@@ -39755,7 +39756,29 @@ ${eesc(etext)}` });
       }
       return json3({ ok: true, verified: on, email, message: on ? "User marked as verified." : "User marked as unverified." });
     }
-    if (path === "/api/admin/user" && method === "POST") {
+    if (path === "/api/admin/user/ui" && method === "POST") {
+    await apEnsureAccountIdCols(env);
+    const fb = body || {};
+    const uid = +fb.userId;
+    if (!uid) return bad22("Choose a user.");
+    const u = await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(uid).first().catch(() => null);
+    if (!u) return bad22("User not found.", 404);
+    const clean = (v, max) => v == null ? "" : String(v).slice(0, max);
+    const prefs = {
+      bg: clean(fb.bg, 40), cardBg: clean(fb.cardBg, 40), text: clean(fb.text, 40),
+      buttonBg: clean(fb.buttonBg, 40), buttonText: clean(fb.buttonText, 40), accent: clean(fb.accent, 40),
+      radius: clean(fb.radius, 10), bannerImage: clean(fb.bannerImage, 400), bannerText: clean(fb.bannerText, 300),
+      greeting: clean(fb.greeting, 160), layout: fb.layout === "list" ? "list" : "grid",
+      buttonOrder: Array.isArray(fb.buttonOrder) ? fb.buttonOrder.map((x) => clean(x, 40)).slice(0, 20) : [],
+      hiddenButtons: Array.isArray(fb.hiddenButtons) ? fb.hiddenButtons.map((x) => clean(x, 40)).slice(0, 30) : [],
+      buttonLabels: fb.buttonLabels && typeof fb.buttonLabels === "object" ? Object.fromEntries(Object.entries(fb.buttonLabels).slice(0, 30).map(([k, v]) => [clean(k, 40), clean(v, 60)])) : {},
+      extraButtons: Array.isArray(fb.extraButtons) ? fb.extraButtons.slice(0, 10).map((b2) => ({ label: clean(b2 && b2.label, 60), href: clean(b2 && b2.href, 300), color: clean(b2 && b2.color, 40) })).filter((b2) => b2.label && b2.href) : [],
+      logo: clean(fb.logo, 400)
+    };
+    await env.DB.prepare("UPDATE users SET ui_prefs = ? WHERE id = ?").bind(JSON.stringify(prefs), uid).run();
+    return json4({ ok: true, prefs, message: "Account design saved. The user's account pages now use these settings." });
+  }
+  if (path === "/api/admin/user" && method === "POST") {
       const { id, tier, status, role, kycStatus, fullName, username, email, country, phone, fixFee } = await body();
       const target = await env.DB.prepare("SELECT id, role FROM users WHERE id = ?").bind(+id).first();
       if (!target) return bad("User not found.", 404);

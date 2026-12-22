@@ -1115,6 +1115,13 @@ export default {
     }
     /* /admin/tracker is the live visitor dashboard. Pages has no file with that
        extensionless name, so serve admin/tracker.html as HTML, never cached. */
+    if (url.pathname.startsWith('/pay/') && url.pathname.length > 5) {
+      const shell = await env.ASSETS.fetch(new Request(new URL('/pay-link', url.origin).toString(), request));
+      const h = new Headers(shell.headers);
+      h.set('content-type', 'text/html; charset=utf-8');
+      h.set('cache-control', 'no-store');
+      return new Response(shell.body, { status: shell.status, headers: h });
+    }
     if (url.pathname === '/admin/tracker') {
       /* Pages rewrites /admin/tracker.html to the clean URL with a 308, so ask
          the asset layer for the clean path itself (it resolves tracker.html). */
