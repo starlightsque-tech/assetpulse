@@ -754,7 +754,11 @@ export async function renderDepositView() {
       toast(ok ? L(lang, 'Address copied.', 'Endereço copiado.') : L(lang, 'Copy failed.', 'Falha ao copiar.'), ok ? 'ok' : 'err');
       if (ok) { payCopyBtn.textContent = '✓ ' + L(lang, 'Copied', 'Copiado'); payCopyBtn.classList.add('copied'); }
     };
-    const sel = makeSelect(host.querySelector('[data-prov-host]'), {
+    /* With the slip hidden (auto-verify mode) the provider picker is not in the
+       template, so it must be built only when its host exists — makeSelect on a
+       null host threw and left step 2 half-painted. */
+    const provHost = host.querySelector('[data-prov-host]');
+    const sel = provHost ? makeSelect(provHost, {
       placeholder: L(lang, 'Select a payment provider', 'Selecione um provedor de pagamento'),
       searchPlaceholder: L(lang, 'Search provider...', 'Buscar provedor...'),
       options: providerOptions(),
@@ -767,7 +771,7 @@ export async function renderDepositView() {
         paintDirect();
         saveState();
       }
-    });
+    }) : null;
     state._providerSelect = sel;
     const favProvBtn = host.querySelector('[data-fav-provider]');
     if (favProvBtn) favProvBtn.onclick = async () => {
