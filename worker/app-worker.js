@@ -33665,8 +33665,124 @@ async function apOneDedupeWallets(env) {
     return remove.length;
   } catch (_) { return 0; }
 }
+/* =========================================================================
+   Seasonal greetings (Happy New Month / Happy New Year) to all users via
+   their registered email or linked Telegram account. Runs from the
+   every-minute cron in batches and can be triggered by an admin.
+   ========================================================================= */
+var AP_MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+function apGreetingDefinition(type, year, month) {
+  const mName = AP_MONTH_NAMES[Math.max(0, Math.min(11, (month || 1) - 1))];
+  if (type === "new_year") {
+    return {
+      key: `${year}-new_year`,
+      title: `Happy New Year ${year}!`,
+      body: `Wishing you and your family a happy, healthy and prosperous ${year}. Thank you for being part of AssetPulse.`
+    };
+  }
+  return {
+    key: `${year}-${String(month || 1).padStart(2, "0")}-new_month`,
+    title: `Happy New Month — ${mName} ${year}`,
+    body: `Wishing you a wonderful new month ahead. May ${mName} bring you growth, peace and success. Thank you for being part of AssetPulse.`
+  };
+}
+async function apSeasonalGreetingTick(env, opts = {}) {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth() + 1;
+  const d = now.getUTCDate();
+  const batchSize = Math.max(1, Math.min(50, Number(opts.batchSize) || 25));
+  const maxBatches = Math.max(1, Math.min(20, Number(opts.maxBatches) || 1));
+  const jobs = [];
+  const force = String(opts.forceType || "").toLowerCase();
+  if (force === "new_year" || force === "both") jobs.push({ type: "new_year", year: m === 1 ? y : y + 1, month: m });
+  if (force === "new_month" || force === "both") jobs.push({ type: "new_month", year: y, month: m });
+  if (!force) {
+    if (m === 12 && d === 31) jobs.push({ type: "new_year", year: y + 1, month: m });
+    if (d === 1) {
+      if (m === 1) jobs.push({ type: "new_year", year: y, month: m });
+      jobs.push({ type: "new_month", year: y, month: m });
+    }
+  }
+  if (!jobs.length) return { ok: true, ran: 0, jobs: [] };
+  const results = [];
+  for (const job of jobs) {
+    const def = apGreetingDefinition(job.type, job.year, job.month);
+    const doneKey = `greeting:${def.key}:done`;
+    const cursorKey = `greeting:${def.key}:cursor`;
+    const sentKey = `greeting:${def.key}:sent`;
+    const wasDone = String(await settingFresh(env, doneKey, "0")) === "1";
+    if (!force && wasDone) {
+      results.push({ type: job.type, key: def.key, skipped: "already_sent" });
+      continue;
+    }
+    let cursor = Number(await settingFresh(env, cursorKey, "0")) || 0;
+    let sentTotal = Number(await settingFresh(env, sentKey, "0")) || 0;
+    if (force && opts.reset && (wasDone || cursor === 0)) {
+      try { await setSetting2(env, doneKey, "0"); await setSetting2(env, cursorKey, "0"); await setSetting2(env, sentKey, "0"); } catch (_) {}
+      cursor = 0; sentTotal = 0;
+    }
+    let done = false;
+    for (let b = 0; b < maxBatches; b++) {
+      let rows = [];
+      try {
+        const r = await env.DB.prepare(
+          `SELECT id, email, full_name, username, telegram_chat_id, notify_channel, email_verified
+             FROM users
+            WHERE id > ? AND COALESCE(status,'active') = 'active' AND LOWER(COALESCE(role,'user')) <> 'admin'
+            ORDER BY id ASC LIMIT ?`
+        ).bind(cursor, batchSize).all();
+        rows = r.results || [];
+      } catch (_) { rows = []; }
+      if (!rows.length) { done = true; break; }
+      for (const u of rows) {
+        try {
+          const sent = await notifyChannels(env, u, {
+            title: def.title,
+            body: def.body,
+            action_url: "/dashboard",
+            action_lbl: "Open AssetPulse",
+            kind: "info"
+          });
+          if (sent && sent.length) sentTotal += 1;
+        } catch (_) {}
+        cursor = Number(u.id) || cursor;
+      }
+      try { await setSetting2(env, cursorKey, String(cursor)); await setSetting2(env, sentKey, String(sentTotal)); } catch (_) {}
+      if (rows.length < batchSize) { done = true; break; }
+      if (!force && maxBatches === 1) break;
+    }
+    if (done) { try { await setSetting2(env, doneKey, "1"); } catch (_) {} }
+    results.push({ type: job.type, key: def.key, done, cursor, sent: sentTotal });
+  }
+  return { ok: true, ran: results.length, jobs: results };
+}
+async function apSeasonalGreetingStatus(env) {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = now.getUTCMonth() + 1;
+  const keys = [
+    apGreetingDefinition("new_month", y, m).key,
+    apGreetingDefinition("new_year", m === 1 ? y : y + 1, m).key
+  ];
+  const out = [];
+  for (const k of keys) {
+    out.push({
+      key: k,
+      done: String(await settingFresh(env, `greeting:${k}:done`, "0")) === "1",
+      cursor: Number(await settingFresh(env, `greeting:${k}:cursor`, "0")) || 0,
+      sent: Number(await settingFresh(env, `greeting:${k}:sent`, "0")) || 0
+    });
+  }
+  let total = 0;
+  try {
+    const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM users WHERE COALESCE(status,'active') = 'active' AND LOWER(COALESCE(role,'user')) <> 'admin'").first();
+    total = Number(r && r.n) || 0;
+  } catch (_) {}
+  return { ok: true, total_users: total, today: `${y}-${String(m).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}`, greetings: out };
+}
 async function apOneShotRoutes({ request, env, url, path, method, body, json, bad, ctx }) {
-  if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/auth/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && !path.startsWith("/api/admin/crypto-deposits/mark") && path !== "/api/admin/deposits/seen-count") return null;
+  if (!path.startsWith("/api/oneshot") && !path.startsWith("/api/auth/oneshot") && !path.startsWith("/api/deposits/direct") && !path.startsWith("/api/deposits/verify-direct") && !path.startsWith("/api/admin/deposits/mark") && !path.startsWith("/api/admin/deposits/direct") && !path.startsWith("/api/admin/crypto-deposits/mark") && !path.startsWith("/api/admin/greetings") && path !== "/api/admin/deposits/seen-count") return null;
   await apOneEnsureSchema(env);
   if (path === "/api/oneshot/wallet" && method === "GET") {
     const { user, error } = await requireUser(request, env);
@@ -33831,6 +33947,20 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
       if (out && out.ok) return json({ ok: true, status: "CREDITED", credited: true, amount: out.amount, deposit: await env.DB.prepare("SELECT * FROM oneshot_deposits WHERE id = ?").bind(row.id).first().catch(() => row) });
     }
     return json({ ok: true, status: row.status, credited: String(row.status) === "CREDITED", amount: Number(row.amount_usdt) || 0, deposit: row });
+  }
+  if (path === "/api/admin/greetings/status" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    return json(await apSeasonalGreetingStatus(env));
+  }
+  if (path === "/api/admin/greetings/send" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body().catch(() => ({}));
+    const want = String(b && b.type || "both").toLowerCase();
+    const forceType = want === "new_year" ? "new_year" : want === "new_month" ? "new_month" : "both";
+    const out = await apSeasonalGreetingTick(env, { forceType, reset: true, maxBatches: 10, batchSize: 25 });
+    return json({ ok: true, ...out, status: await apSeasonalGreetingStatus(env), message: "Greeting broadcast processed. The every-minute cron continues any remaining users until done." });
   }
   if ((path === "/api/deposits/direct/submit" || path === "/api/deposits/verify-direct" || path === "/api/deposits/direct/verify") && method === "POST") {
     const { user, error } = await requireUser(request, env);
@@ -41942,6 +42072,7 @@ var worker = {
           await beat(env, "deposit_credit_repair", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
         }
         try { await apBackfillWelcomeBonuses(env, 25); } catch (_) {}
+        try { await apSeasonalGreetingTick(env); } catch (_) {}
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
            the UTC minute is :00 or :30. */

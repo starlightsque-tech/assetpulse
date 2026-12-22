@@ -521,8 +521,8 @@ export async function renderDepositView() {
         <a class="ap-fund-back" href="/dashboard">← ${esc(L(lang, 'Dashboard', 'Painel'))}</a>
         <div class="ap-fund-card" data-oneshot-only>
           <div data-coin-host></div>
-          <div class="ap-dep-note" style="margin-top:12px;text-align:center">${esc(L(lang, 'Use your 1Shot wallet to buy USDC on Arbitrum One with card or bank transfer, then send your total wallet balance to AssetPulse (minimum 10 USDC).', 'Use sua carteira 1Shot para comprar USDC na Arbitrum One com cartão ou transferência bancária e depois envie o saldo total da carteira para a AssetPulse (mínimo 10 USDC).'))}</div>
-          <button type="button" class="ap-dep-purple ap-fund-btn" data-open-oneshot-wallet style="margin-top:12px">${esc(L(lang, 'Open 1Shot wallet', 'Abrir carteira 1Shot'))}</button>
+          <div class="ap-dep-note" style="margin-top:12px;text-align:center">${esc(L(lang, 'Top up USDC on Arbitrum One inside your own 1Shot wallet with card or bank transfer, then send it to AssetPulse (minimum 10 USDC).', 'Adicione USDC na Arbitrum One na sua própria carteira 1Shot com cartão ou transferência bancária e depois envie para a AssetPulse (mínimo 10 USDC).'))}</div>
+          <button type="button" class="ap-dep-purple ap-fund-btn" data-open-oneshot-wallet style="margin-top:12px">${esc(L(lang, 'Top up', 'Adicionar fundos'))}</button>
         </div>
       </div>`;
     } else {
@@ -560,14 +560,14 @@ export async function renderDepositView() {
         state._osAutoOpened = v === '1SHOT';
         renderStep1();
         if (v === '1SHOT') {
-          try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {}
+          try { window.dispatchEvent(new CustomEvent('ap:oneshot-topup')); } catch (_) {}
         }
       }
     });
 
     if (isOneShot) {
       const openBtn = host.querySelector('[data-open-oneshot-wallet]');
-      if (openBtn) openBtn.onclick = () => { try { window.dispatchEvent(new CustomEvent('ap:oneshot-open')); } catch (_) {} };
+      if (openBtn) openBtn.onclick = () => { try { window.dispatchEvent(new CustomEvent('ap:oneshot-topup')); } catch (_) {} };
       saveState();
       return;
     }
