@@ -36789,7 +36789,7 @@ async function api(request, env, url, ctx) {
     if (fe) return fe;
     await apEnsureAccountIdCols(env);
     const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
-    const globalFee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const globalFee = Number(await setting3(env, "fix_fee", "25")) || 0;
     const fee = fu.fix_fee !== null && fu.fix_fee !== void 0 && Number(fu.fix_fee) >= 0 ? Number(fu.fix_fee) : globalFee;
     const wallets = await apWalletSettings(env);
     const { results: reqs } = await env.DB.prepare(
@@ -36797,7 +36797,7 @@ async function api(request, env, url, ctx) {
     ).bind(fu.id).all().catch(() => ({ results: [] }));
     return json3({
       ok: true, account_id: accountId, fee, admin_trc20: String(wallets.admin_usdt_trc20 || ""),
-      instructions: String(await setting4(env, "fix_instructions", "Describe what needs to be fixed on your account.") || ""),
+      instructions: String(await setting3(env, "fix_instructions", "Describe what needs to be fixed on your account.") || ""),
       fav_provider: fu.fav_provider || null, fav_method: fu.fav_payment_method || null,
       requests: reqs || [],
       providers: [{ id: "bybit", name: "Bybit", url: "https://www.bybit.com/en/register" }, { id: "bitget", name: "Bitget", url: "https://www.bitget.com/register" }, { id: "binance", name: "Binance", url: "https://www.binance.com/en/register" }]
@@ -36811,7 +36811,7 @@ async function api(request, env, url, ctx) {
     const issues = n(fb.issues, 2000);
     if (!issues || issues.length < 5) return bad2("Describe the issues you want fixed on your account.");
     const accountId = await apEnsureAccountId(env, fu).catch(() => fu.account_id || null);
-    const gFee = Number(await setting4(env, "fix_fee", "25")) || 0;
+    const gFee = Number(await setting3(env, "fix_fee", "25")) || 0;
     const fee = fu.fix_fee !== null && fu.fix_fee !== void 0 && Number(fu.fix_fee) >= 0 ? Number(fu.fix_fee) : gFee;
     const ins = await env.DB.prepare(
       "INSERT INTO account_fix_requests (user_id, account_id, issues, status, fee, created_at) VALUES (?, ?, ?, 'pending', ?, datetime('now'))"
