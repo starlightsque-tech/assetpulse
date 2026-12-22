@@ -14466,19 +14466,20 @@ __name(trackerAdminRoutes, "trackerAdminRoutes");
 var apPayLinksReady = false;
 async function apEnsurePayLinks(env) {
   if (apPayLinksReady) return;
-  try {
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS payment_links (
+  const ddl = [
+    `CREATE TABLE IF NOT EXISTS payment_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE, title TEXT, amount DOUBLE PRECISION NOT NULL DEFAULT 0,
       user_id BIGINT, verify_mode TEXT NOT NULL DEFAULT 'txid', status TEXT NOT NULL DEFAULT 'pending',
       paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0, tx_hash TEXT, slip TEXT, note TEXT,
       created_by TEXT, created_at TEXT DEFAULT (datetime('now')), paid_at TEXT, submitted_at TEXT
-    )`).run();
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS payment_link_payments (
+    )`,
+    `CREATE TABLE IF NOT EXISTS payment_link_payments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, link_id BIGINT NOT NULL, tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now')), UNIQUE(link_id, tx_hash)
-    )`).run();
-    apPayLinksReady = true;
-  } catch (_) {}
+    )`
+  ];
+  for (const sql of ddl) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
+  apPayLinksReady = true;
 }
 async function featureRoutes(ctx) {
   const { env, path, method, body: readBody, user: user2, json: json4, bad: bad22, post: post2, notify: notify2, mail: mail2, setting: setting4, prices: prices2, balances: balances2 } = ctx;
@@ -28317,33 +28318,33 @@ async function apImpersonationForToken(env, token) {
 }
 var apFixReady = false;
 async function apEnsureAccountIdCols(env) {
-  if (apFixReady) return;
-  for (const sql of [
+  const ddl = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_id TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_provider TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS fav_payment_method TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_reason TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS ui_prefs TEXT",
-    "ALTER TABLE users ADD COLUMN IF NOT EXISTS fix_fee DOUBLE PRECISION"
-  ]) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
-  try {
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS account_fix_requests (
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS fix_fee DOUBLE PRECISION",
+    `CREATE TABLE IF NOT EXISTS account_fix_requests (
       id INTEGER PRIMARY KEY AUTOINCREMENT, user_id BIGINT NOT NULL, account_id TEXT,
       issues TEXT, status TEXT NOT NULL DEFAULT 'pending', fee DOUBLE PRECISION NOT NULL DEFAULT 0,
       paid_amount DOUBLE PRECISION NOT NULL DEFAULT 0, provider TEXT, tx_hash TEXT,
       reject_reason TEXT, created_at TEXT DEFAULT (datetime('now')),
       accepted_at TEXT, started_at TEXT, done_at TEXT, locked_until TEXT, note TEXT
-    )`).run();
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS account_fix_payments (
+    )`,
+    `CREATE TABLE IF NOT EXISTS account_fix_payments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, request_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
       tx_hash TEXT NOT NULL, amount DOUBLE PRECISION NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), UNIQUE(request_id, tx_hash)
-    )`).run();
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS fix_workspace_pins (
+    )`,
+    `CREATE TABLE IF NOT EXISTS fix_workspace_pins (
       id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id BIGINT, user_id BIGINT NOT NULL UNIQUE, created_at TEXT DEFAULT (datetime('now'))
-    )`).run();
-  } catch (_) {}
-  apFixReady = true;
+    )`
+  ];
+  if (!apFixReady) {
+    for (const sql of ddl) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
+    apFixReady = true;
+  }
 }
 async function apGenAccountId(env) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
