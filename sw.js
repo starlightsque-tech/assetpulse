@@ -8,7 +8,7 @@
 /* Bumped whenever the app shell changes so every installed PWA picks up the new
    build on its next launch (2026.12.16-1130: admin site-version auto-refresh, /version.json no-store; /signup renders the create-account page; wallet provider removed, Fund account card,
    /buy-crypto in-app provider popups). */
-const SW_BUILD = '2026.12.22-1352';
+const SW_BUILD = '2026.12.22-1529';
 /* Static assets are cached cache-first under a build-keyed cache so a repeat
    launch of the app opens from local storage. HTML pages and /api are NEVER
    cached — they always go to the network so the app can never serve a stale
