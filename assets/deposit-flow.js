@@ -1283,8 +1283,11 @@ export async function renderDepositView() {
     paintDirect();
 
     /* provider continue — opens inside AssetPulse (internal browser overlay),
-       never a new tab; closing returns to this exact Secure Payment Request. */
-    host.querySelector('[data-pay-continue]').onclick = () => {
+       never a new tab; closing returns to this exact Secure Payment Request.
+       In auto-verify mode (slip hidden) there is no provider picker and no
+       Continue button, so bind it only when it is really on the page. */
+    const payContinueBtn = host.querySelector('[data-pay-continue]');
+    if (payContinueBtn) payContinueBtn.onclick = () => {
       if (!(usd > 0)) { toast(L(lang, 'Enter the amount in USD on the previous step.', 'Digite o valor em USD na etapa anterior.'), 'err'); return; }
       saveState();
       if (state.provider === 'direct') {
