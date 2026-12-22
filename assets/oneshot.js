@@ -971,6 +971,9 @@ function renderDepositPage() {
 }
 
 function renderDirectPanel() {
+  /* Deposit page now shows one unified payment verification card (TXID on top,
+     slip below when enabled) — no separate auto-verification card. */
+  return;
   const host = document.querySelector('#view');
   if (!host) return;
   if (host.querySelector('[data-oneshot-only]')) return;

@@ -14684,7 +14684,19 @@ async function featureRoutes(ctx) {
          FROM upgrade_requests WHERE user_id = ? ORDER BY id DESC LIMIT 20`
     ).bind(user2.id).all();
     const pay = await paymentConfig(env);
-    return json4({ ok: true, current: user2.tier, currentName: tierLabelOf(user2.tier), tiers, limits, requests: requests || [], methods: pay.methods.filter((m) => m.enabled), addresses: pay.addresses, pay });
+    const walletsUp = await apWalletSettings(env).catch(() => ({}));
+    const slipHidden = String(await settingFresh(env, "deposit_slip_hidden", "0")) === "1";
+    return json4({
+      ok: true, current: user2.tier, currentName: tierLabelOf(user2.tier), tiers, limits, requests: requests || [],
+      methods: pay.methods.filter((m) => m.enabled), addresses: pay.addresses, pay,
+      slip_hidden: slipHidden,
+      crypto_addresses: {
+        btc: String((walletsUp && (walletsUp.admin_btc_address || walletsUp.admin_btc)) || pay.crypto?.BTC?.address || ""),
+        trc20: String((walletsUp && walletsUp.admin_usdt_trc20) || pay.crypto?.USDT?.address || ""),
+        arb: String((walletsUp && (walletsUp.admin_usdt_arb || walletsUp.admin_usdt_evm)) || ""),
+        eth: String((walletsUp && (walletsUp.admin_usdt_evm || walletsUp.admin_usdt_arb)) || "")
+      }
+    });
   }
   if (path === "/api/upgrade/request" && method === "POST") {
     if (!user2.email_verified) return bad22("Verify your email before upgrading your account.", 403);
@@ -14723,6 +14735,94 @@ async function featureRoutes(ctx) {
       html: ctx.shell("Upgrade request received", `<p style="font-size:13px;line-height:1.65;color:#4b5563">We received your request to upgrade to the <b>${to}</b> account. Our team is reviewing your payment now.</p>${ctx.btn(`${await ctx.siteUrl()}/upgrade`, "View my request")}`)
     });
     return json4({ ok: true, message: "Upgrade request submitted for review." });
+  }
+  if (path === "/api/upgrade/verify-tx" && method === "POST") {
+    if (!user2.email_verified) return bad22("Verify your email before upgrading your account.", 403);
+    const to = n(body.tier, 20).toLowerCase();
+    const valid = { premium: "upgrade_fee_premium", supreme: "upgrade_fee_supreme", unlimited: "upgrade_fee_unlimited" };
+    if (!valid[to]) return bad22("Choose a valid account tier.");
+    const order = { free: 0, premium: 1, supreme: 2, unlimited: 3 };
+    if ((order[to] || 0) <= (order[user2.tier] || 0)) return bad22("Choose a tier above your current account.");
+    const fee = Number(await setting4(env, valid[to], "0")) || 0;
+    if (!(fee > 0)) return bad22("This tier has no upgrade fee configured.");
+    const net = String(body.network || body.method || "").trim().toLowerCase();
+    const netKey = /btc|bitcoin/.test(net) ? "btc" : /trc|tron/.test(net) ? "trc20" : /arb|evm|erc|eth/.test(net) ? (/arb/.test(net) ? "arb" : "eth") : "";
+    if (!netKey) return bad22("Choose a crypto payment method: Bitcoin, USDT TRC20, USDT Arbitrum or Ethereum.");
+    const rawHash = String(body.txHash || body.tx_hash || "").trim();
+    const wallets = await apWalletSettings(env);
+    let check = null;
+    let txNorm = rawHash.toLowerCase();
+    if (netKey === "btc") {
+      if (!/^[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Bitcoin transaction ID (64 hex characters).");
+      check = await apCheckBtcDeposit(env, txNorm, fee, wallets.admin_btc_address || wallets.admin_btc);
+    } else if (netKey === "trc20") {
+      txNorm = txNorm.replace(/^0x/, "");
+      if (!/^[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid TRON transaction hash (64 hex characters).");
+      check = await apCheckTrc20Deposit(env, txNorm, fee, wallets.admin_usdt_trc20);
+    } else if (netKey === "arb") {
+      if (!/^0x[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Arbitrum transaction hash (0x + 64 hex).");
+      check = await apCheckArbDeposit(env, txNorm, fee, wallets.admin_usdt_arb || wallets.admin_usdt_evm || wallets.admin_usdt_bsc);
+    } else {
+      if (!/^0x[0-9a-f]{64}$/.test(txNorm)) return bad22("Enter a valid Ethereum transaction hash (0x + 64 hex).");
+      const adminEvm = String((wallets.admin_usdt_arb || wallets.admin_usdt_evm || "").trim());
+      const eth = await apOneEthChainCheck(env, AP_ONE_ETH_RPC, { tx_hash: txNorm }, "Ethereum", 1);
+      if (!eth.found) check = { status: "PENDING", reason: "TX not found yet, wait 2 mins and tap Retry." };
+      else if (eth.failed) check = { status: "FAILED", reason: "Transaction failed on-chain (reverted)." };
+      else if (eth.wrongTo || (adminEvm && eth.to && String(eth.to).toLowerCase() !== adminEvm.toLowerCase())) check = { status: "FAILED", reason: "This transaction does not send ETH to the AssetPulse admin Ethereum wallet." };
+      else if (eth.zero) check = { status: "FAILED", reason: "Zero-value ETH transaction." };
+      else if (!eth.ok) check = { status: "PENDING", reason: "Transaction not confirmed yet, wait a moment and tap Retry." };
+      else if ((Number(eth.confirmations) || 0) < 3) check = { status: "PENDING", reason: `Confirming ${Number(eth.confirmations) || 0}/3 confirmations — tap Retry in a minute.` };
+      else if ((Number(eth.amount) || 0) + 1e-8 < fee) check = { status: "FAILED", reason: `Transaction amount (${Number(eth.amount).toFixed(6)} ETH) is less than the upgrade fee ($${fee.toFixed(2)}).` };
+      else check = { status: "COMPLETED", amount: Number(eth.amount) || 0, reason: "Payment verified on Ethereum." };
+    }
+    if (!check || check.status === "PENDING") return json4({ ok: true, status: "PENDING", message: (check && check.reason) || "TX not found yet, wait 2 mins and tap Retry." });
+    if (check.status !== "COMPLETED") return bad22((check && check.reason) || "Could not verify that transaction.", 422);
+    const used = await apFindCreditedTxid(env, txNorm).catch(() => null);
+    if (used) {
+      try { await apTxidReuseAttempt(env, user2.id, txNorm, "upgrade"); } catch (_) {}
+      return bad22(AP_TXID_REUSE_MSG, 409);
+    }
+    const paidAmount = Number(check.amount) || fee;
+    const methodLabel = netKey === "btc" ? "Bitcoin (BTC)" : netKey === "trc20" ? "USDT TRC20 (Tron)" : netKey === "arb" ? "USDT Arbitrum One" : "Ethereum (ETH)";
+    const nowStr = apUtcNowStr();
+    await env.DB.prepare("ALTER TABLE upgrade_requests ADD COLUMN IF NOT EXISTS tx_hash TEXT").run().catch(() => {});
+    let reqId = null;
+    try {
+      const pend = await env.DB.prepare("SELECT id FROM upgrade_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1").bind(user2.id).first().catch(() => null);
+      if (pend) {
+        await env.DB.prepare(
+          "UPDATE upgrade_requests SET status = 'approved', method = ?, address = ?, tx_hash = ?, note = ?, reviewed_by = 'auto-txid', reviewed_at = datetime('now'), fee = ? WHERE id = ?"
+        ).bind("crypto", methodLabel, txNorm, "Auto-verified on-chain TXID", fee, pend.id).run();
+        reqId = pend.id;
+      } else {
+        const ins = await env.DB.prepare(
+          `INSERT INTO upgrade_requests (user_id, from_tier, to_tier, fee, method, address, tx_hash, status, note, reviewed_by, reviewed_at, created_at)
+           VALUES (?, ?, ?, ?, 'crypto', ?, ?, 'approved', ?, 'auto-txid', datetime('now'), datetime('now'))`
+        ).bind(user2.id, user2.tier, to, fee, methodLabel, txNorm, "Auto-verified on-chain TXID").run().catch(() => null);
+        reqId = ins && ins.meta ? ins.meta.last_row_id : null;
+      }
+    } catch (_) {}
+    await env.DB.prepare("UPDATE users SET tier = ?, tier_since = COALESCE(tier_since, datetime('now')) WHERE id = ?").bind(to, user2.id).run();
+    await apRecordCreditedTxid(env, txNorm, user2.id, { source: "upgrade", asset: netKey === "btc" ? "BTC" : netKey === "eth" ? "ETH" : "USDT", amount: paidAmount, reference: reqId }).catch(() => {});
+    try {
+      await notify2(env, user2.id, {
+        title: "Account upgraded",
+        body: `Your account has been upgraded to ${tierLabelOf(to)} — payment verified on-chain (${methodLabel}, $${fee.toFixed(2)}).`,
+        kind: "success",
+        action_url: "/dashboard",
+        action_lbl: "Open dashboard"
+      });
+    } catch (_) {}
+    try {
+      await notifyAdminsDeposit(env, {
+        title: "Account upgrade approved (auto-verified)",
+        body: `${user2.full_name || user2.username || user2.email} upgraded to ${tierLabelOf(to)} — $${fee.toFixed(2)} paid via ${methodLabel}, TXID ${txNorm.slice(0, 18)}… auto-verified on-chain.`,
+        actionUrl: "/admin?tab=upgrades",
+        actionLbl: "View upgrades",
+        tgHtml: `<b>Account upgrade approved (auto-verified)</b>\nUser: ${esc(user2.full_name || user2.username || user2.email || "#" + user2.id)}\nNew tier: <b>${esc(tierLabelOf(to))}</b>\nAmount: $${fee.toFixed(2)} (${esc(methodLabel)})\nTXID: <code>${esc(txNorm)}</code>`
+      });
+    } catch (_) {}
+    return json4({ ok: true, status: "COMPLETED", approved: true, tier: to, tier_name: tierLabelOf(to), amount: paidAmount, tx_hash: txNorm, request_id: reqId, message: `Payment verified on-chain — your account has been upgraded to ${tierLabelOf(to)}.` });
   }
   if (path === "/api/loans" && method === "GET") {
     const b2 = await balances2(env, user2.id);
