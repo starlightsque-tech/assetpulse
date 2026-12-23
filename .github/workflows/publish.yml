@@ -303,10 +303,6 @@ jobs:
               # every-30-minutes slot (its job now runs from the every-minute handler).
               crons = [c for c in crons if c != "*/30 * * * *"]
               crons.append("* * * * *")
-          for want in ["*/2 * * * *"]:
-              if want not in crons and len(crons) < 5:
-                  crons.append(want)
-          crons = crons[:5]
           out = call("PUT", url, [{"cron": c} for c in crons])
           print("worker schedules:", crons, "updated:", bool(out.get("success")), out.get("errors") or "")
           PY

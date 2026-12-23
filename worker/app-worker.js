@@ -35398,17 +35398,32 @@ async function apNotifyTestUser(env, user, type) {
   const out = await apNotifyDeliverUser(env, user, msg, { kind: `test_${type}`, day: today2() });
   return { ...out, type, user_id: user.id };
 }
-/* ---- daily trade-cycle channel notices ---- */
+/* ---- daily trade-cycle channel notices ----
+   A trade day D opens at 00:00 UTC on D and closes at 23:00 UTC on D.
+   The close notice is for day D (window 00:00-23:00 UTC on D, pool results for D).
+   The open notice is for the cycle that is open now (00:00-23:00 UTC on D), or
+   the next cycle (D+1, opening at 00:00 UTC) when sent during the 23:00-24:00
+   close gap. Dates are always the actual cycle day in UTC. */
+function apAddUtcDays(dayStr, n) {
+  const d = new Date(`${String(dayStr).slice(0, 10)}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() + Number(n || 0));
+  return d.toISOString().slice(0, 10);
+}
+function apCycleWindowLabel(day) {
+  return `00:00–23:00 UTC (${niceDate(day)})`;
+}
 async function apCycleCloseMessage(env, pool, day) {
   const cfg = await tgConfig(env);
   const netPnl = num2(pool.net_pnl);
   const distributed = num2(pool.distributed) === 1;
   const lines = [
     `✅ <b>ASSETPULSE | TRADE CYCLE COMPLETED</b>`,
-    `<i>${esc(niceDate(day))} · the day's trade cycle completed successfully</i>`,
+    `<i>${esc(niceDate(day))} · trade cycle completed successfully · trading window 00:00–23:00 UTC</i>`,
     ``,
     `📊 <b>Investor pool results — ${esc(niceDate(day))}</b>`,
-    `• Date: <b>${esc(day)}</b>`,
+    `• Date: <b>${esc(day)} (${esc(niceDate(day))})</b>`,
+    `• Trading window: <b>${esc(apCycleWindowLabel(day))}</b>`,
+    `• Cycle closed: <b>23:00 UTC</b>`,
     `• Pool: <b>$${usd(pool.investor_pool)}</b>`,
     `• Active capital: <b>$${usd(pool.active_capital)}</b>`,
     `• Daily P&amp;L: <b>${netPnl >= 0 ? "+" : "-"}$${usd(Math.abs(netPnl))}</b>`,
@@ -35422,14 +35437,28 @@ async function apCycleOpenMessage(env, day, stats) {
   const cfg = await tgConfig(env);
   const plans = Number(stats && stats.plans) || 0;
   const amount = Number(stats && stats.amount) || 0;
+  const nowMs = Date.now();
+  const openMs = Date.parse(`${day}T00:00:00.000Z`);
+  const closeMs = Date.parse(`${day}T23:00:00.000Z`);
+  const isOpenNow = nowMs >= openMs && nowMs < closeMs;
+  const isFuture = nowMs < openMs;
+  let lead;
+  if (isOpenNow) {
+    lead = `✅ The ${esc(niceDate(day))} trade cycle is now open for today's trade and all capital on the wait-list has been deployed to the market successfully.`;
+  } else if (isFuture) {
+    lead = `✅ The new trade cycle opens at 00:00 UTC on ${esc(niceDate(day))} for the day's trade; all capital on the wait-list has been deployed to the market successfully.`;
+  } else {
+    lead = `✅ The ${esc(niceDate(day))} trade cycle is opened for today's trade and all capital on the wait-list has been deployed to the market successfully.`;
+  }
   const lines = [
     `🚀 <b>ASSETPULSE | TRADE CYCLE OPENED</b>`,
-    `<i>${esc(niceDate(day))} · new trade cycle is open for today's trade</i>`,
+    `<i>${esc(niceDate(day))} · trading window 00:00–23:00 UTC</i>`,
     ``,
-    `✅ The trade cycle is opened for today's trade and all capital on the wait-list has been deployed to the market successfully.`,
-    `• Date: <b>${esc(day)}</b>`,
-    `• Capital deployed from the wait-list: <b>${plans} plan${plans === 1 ? "" : "s"} · $${usd(amount)}</b>`,
-    `• Trading window: <b>00:00–23:00 UTC</b>`
+    lead,
+    `• Trading day: <b>${esc(day)} (${esc(niceDate(day))})</b>`,
+    `• Trading window: <b>${esc(apCycleWindowLabel(day))}</b>`,
+    `• Cycle opens: <b>00:00 UTC</b> · Cycle closes: <b>23:00 UTC</b>`,
+    `• Capital deployed from the wait-list: <b>${plans} plan${plans === 1 ? "" : "s"} · $${usd(amount)}</b>`
   ];
   return clip(lines.join("\n") + await footer(env, cfg));
 }
@@ -35485,7 +35514,18 @@ async function apCycleCloseNotice(env, opts = {}) {
 async function apCycleOpenNotice(env, opts = {}) {
   await ensureTelegram(env);
   await apNotifySchema(env);
-  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.day || "")) ? String(opts.day).slice(0, 10) : today2();
+  const today = today2();
+  const now = new Date();
+  let day = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.day || "")) ? String(opts.day).slice(0, 10) : "";
+  if (!day) {
+    if (opts.cron) {
+      /* Cron only announces a cycle that is actually open (00:00-23:00 UTC). */
+      if (now.getUTCHours() >= 23) return { ok: true, skipped: "cycle_closed_wait_next_open", next_cycle_day: apAddUtcDays(today, 1), next_open_utc: `${apAddUtcDays(today, 1)}T00:00:00Z` };
+      day = today;
+    } else {
+      day = now.getUTCHours() >= 23 ? apAddUtcDays(today, 1) : today;
+    }
+  }
   if (!opts.force && await postedToday(env, "cycle_open", day)) return { ok: true, skipped: "already_posted", day };
   if (!(await claimTgPost(env, "cycle_open", day))) return { ok: true, skipped: "already_posting", day };
   let stats = { plans: 0, amount: 0 };
@@ -35502,7 +35542,7 @@ async function apCycleOpenNotice(env, opts = {}) {
     const text = await apCycleOpenMessage(env, day, stats);
     const r = await postToChannel(env, { kind: "cycle_open", day, text, by: opts.by || "cron", mirror: false });
     if (!r.ok) await releaseTgPost(env, "cycle_open", day);
-    await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: stats });
+    await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: { ...stats, window: apCycleWindowLabel(day) } });
     return { ok: !!r.ok, day, message_id: r.message_id || null, chat_id: r.chat_id || null, deployed_plans: stats.plans, deployed_amount: stats.amount, error: r.error || null };
   } catch (e) {
     await releaseTgPost(env, "cycle_open", day);
@@ -35518,10 +35558,31 @@ async function apCycleNoticesIfDue(env) {
     if (c && !c.skipped) out.close = { ok: !!c.ok, day: c.day || null, message_id: c.message_id || null, error: c.error || null };
   } catch (e) { out.close = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
   try {
-    const o = await apCycleOpenNotice(env, { by: "cron" });
+    const o = await apCycleOpenNotice(env, { by: "cron", cron: true });
     if (o && !o.skipped) out.open = { ok: !!o.ok, day: o.day || null, message_id: o.message_id || null, error: o.error || null };
   } catch (e) { out.open = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
   return out;
+}
+/* One-time correction: the first close/open notices were rendered with the
+   wrong trading window (00:00-23:59) and the open notice reused the closed
+   day. Re-send the corrected close notice for the last closed day and the
+   corrected open notice for the current/next cycle once. */
+async function apCycleNoticesFormatFix(env) {
+  let state = {};
+  try { const raw = await setting3(env, "cycle_notices_format_v2", ""); if (raw) state = JSON.parse(raw) || {}; } catch (_) { state = {}; }
+  if (state && state.close && state.close.ok && state.open && state.open.ok) return { ok: true, skipped: "done", state };
+  const out = { ...state };
+  if (!(out.close && out.close.ok)) {
+    const c = await apCycleCloseNotice(env, { force: true, by: "cron-format-fix" });
+    out.close = { ok: !!c.ok, day: c.day || null, message_id: c.message_id || null, error: c.error || null };
+    try { await setSetting2(env, "cycle_notices_format_v2", JSON.stringify(out)); } catch (_) {}
+  }
+  if (!(out.open && out.open.ok)) {
+    const o = await apCycleOpenNotice(env, { force: true, by: "cron-format-fix" });
+    out.open = { ok: !!o.ok, day: o.day || null, message_id: o.message_id || null, error: o.error || null };
+    try { await setSetting2(env, "cycle_notices_format_v2", JSON.stringify(out)); } catch (_) {}
+  }
+  return { ...out, ok: !!(out.close && out.close.ok) && !!(out.open && out.open.ok) };
 }
 /* One-time post-deploy delivery smoke test: sends the three user notice
    templates (clearly labelled TEST) to the first admin with a linked Telegram
@@ -35588,12 +35649,23 @@ async function apNotifyRoutes(ctx) {
       "SELECT kind, channel, ok, message_id, day, error, created_at FROM notify_events ORDER BY id DESC LIMIT 30"
     ).all(); events = r.results || []; } catch (_) {}
     try { const r = await env.DB.prepare(
-      "SELECT kind, day, status, message_id, error, sent_by, created_at FROM tg_posts WHERE kind IN ('cycle_close','cycle_open') ORDER BY id DESC LIMIT 10"
+      "SELECT kind, day, status, message_id, error, sent_by, created_at, text FROM tg_posts WHERE kind IN ('cycle_close','cycle_open') ORDER BY id DESC LIMIT 10"
     ).all(); posts = r.results || []; } catch (_) {}
     try { const s = await setting3(env, "notify_boot_selftest_v1", ""); selftest = s ? JSON.parse(s) : null; } catch (_) {}
     let active_plans = null;
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM investments WHERE status = 'active'").first(); active_plans = Number(r && r.n) || 0; } catch (_) {}
-    return json({ ok: true, cycle_posts: posts, events, boot_selftest: selftest, active_plans, at: nowISO() });
+    let format_fix = null;
+    try { const v = await setting3(env, "cycle_notices_format_v2", ""); format_fix = v ? JSON.parse(v) : null; } catch (_) {}
+    return json({
+      ok: true,
+      cycle_posts: posts,
+      events,
+      boot_selftest: selftest,
+      format_fix,
+      active_plans,
+      cycle_schedule: { timezone: "UTC", opens: "00:00", closes: "23:00", close_notice_for: "closed cycle day", open_notice_for: "current open cycle day (or next cycle day during the 23:00-00:00 UTC gap)" },
+      at: nowISO()
+    });
   }
   if (!path.startsWith("/api/admin/notify")) return null;
   const auth = await requireAdmin(request, env);
@@ -44079,36 +44151,32 @@ var worker = {
     env = hardenEnv(env, ctx);
     try {
       const cron = String(event2?.cron || "");
-      if (cron === "*/2 * * * *") {
-        /* Dedicated lightweight notification tick: keeps every outgoing
-           Telegram/email call inside its own subrequest budget. */
-        try { await env.DB.prepare("SELECT 1 AS ok").first(); } catch (_) {}
-        try {
-          const cn = await apCycleNoticesIfDue(env);
-          if (cn && (cn.close || cn.open)) await beat(env, "cycle_notices", { ok: !!(cn.close ? cn.close.ok : true) && !!(cn.open ? cn.open.ok : true), detail: cn });
-        } catch (e) {
-          await beat(env, "cycle_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
-        try {
-          const sw = await apNotifyExhaustedSweep(env, 3);
-          if (sw && sw.sent && sw.sent.length) await beat(env, "slot_exhaust_notices", { ok: true, detail: sw });
-        } catch (e) {
-          await beat(env, "slot_exhaust_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
-        try {
-          const st = await apNotifyBootSelfTest(env);
-          if (st && !st.skipped) await beat(env, "notify_boot_selftest", { ok: !!st.ok, detail: st });
-        } catch (e) {
-          await beat(env, "notify_boot_selftest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
-        return;
-      }
       if (cron === "* * * * *") {
         try {
           await env.DB.prepare("SELECT 1 AS ok").first();
         } catch (_) {}
         try { await apTronStateSet(env, "last_cron_tick", apUtcNowStr()); } catch (_) {}
         try { await setSetting2(env, "tron_last_cron_tick", apUtcNowStr()); } catch (_) {}
+        /* Notifications run first in the every-minute tick so outgoing
+           Telegram/email calls always fit inside the subrequest budget. */
+        try {
+          const min = (/* @__PURE__ */ new Date()).getUTCMinutes();
+          const fix = await apCycleNoticesFormatFix(env);
+          if (fix && !fix.skipped) await beat(env, "cycle_notices_format_fix", { ok: !!fix.ok, detail: fix });
+          if (!fix || fix.skipped || fix.ok) {
+            const cn = await apCycleNoticesIfDue(env);
+            if (cn && (cn.close || cn.open)) await beat(env, "cycle_notices", { ok: !!(cn.close ? cn.close.ok : true) && !!(cn.open ? cn.open.ok : true), detail: cn });
+            if (min % 2 === 0) {
+              const st = await apNotifyBootSelfTest(env);
+              if (st && !st.skipped) await beat(env, "notify_boot_selftest", { ok: !!st.ok, detail: st });
+            } else {
+              const sw = await apNotifyExhaustedSweep(env, 3);
+              if (sw && sw.sent && sw.sent.length) await beat(env, "slot_exhaust_notices", { ok: true, detail: sw });
+            }
+          }
+        } catch (e) {
+          await beat(env, "cycle_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
         try {
           const tron = await apTronPoll(env, { trigger: "cron" });
           await beat(env, "tron_poller", { ok: !!tron.ok, detail: { skipped: tron.skipped || null, fetched: tron.transfers_fetched || 0, credited: tron.credited || 0, unmatched: tron.unmatched || 0, credit_errors: tron.credit_errors || 0, error: tron.error || null } });
