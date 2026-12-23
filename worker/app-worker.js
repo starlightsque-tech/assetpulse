@@ -35654,7 +35654,17 @@ async function apNotifyRoutes(ctx) {
     try { const r = await env.DB.prepare(
       "SELECT kind, day, status, message_id, error, sent_by, created_at, text FROM tg_posts WHERE kind IN ('cycle_close','cycle_open') ORDER BY id DESC LIMIT 10"
     ).all(); posts = r.results || []; } catch (_) {}
-    try { const s = await setting3(env, "notify_boot_selftest_v1", ""); selftest = s ? JSON.parse(s) : null; } catch (_) {}
+    try {
+      const s = await setting3(env, "notify_boot_selftest_v1", "");
+      const raw = s ? JSON.parse(s) : null;
+      if (raw) {
+        const clean = {};
+        for (const [k, v] of Object.entries(raw.results || {})) {
+          clean[k] = { ok: !!(v && v.ok), telegram_ok: !!(v && v.telegram && v.telegram.ok), telegram_message_id: (v && v.telegram && v.telegram.message_id) || null, email_ok: !!(v && v.email && v.email.ok), email_message_id: (v && v.email && v.email.message_id) || null };
+        }
+        selftest = { ok: !!raw.ok, at: raw.at || null, attempts: raw.attempts || null, has_telegram: !!raw.has_telegram, has_email: !!raw.has_email, results: clean };
+      }
+    } catch (_) {}
     let active_plans = null;
     try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM investments WHERE status = 'active'").first(); active_plans = Number(r && r.n) || 0; } catch (_) {}
     let format_fix = null;
