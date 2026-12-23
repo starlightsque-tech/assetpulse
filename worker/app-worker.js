@@ -35528,33 +35528,54 @@ async function apCycleNoticesIfDue(env) {
    or email, records the results, and never runs again. */
 async function apNotifyBootSelfTest(env) {
   await apNotifySchema(env);
-  let done = null;
-  try { done = await setting3(env, "notify_boot_selftest_v1", ""); } catch (_) {}
-  if (done) return { ok: true, skipped: "done", result: (() => { try { return JSON.parse(done); } catch (_) { return null; } })() };
+  let prev = null;
+  try { const done = await setting3(env, "notify_boot_selftest_v1", ""); if (done) prev = JSON.parse(done); } catch (_) { prev = null; }
+  if (prev && prev.ok === true) return { ok: true, skipped: "done", result: prev };
+  const attempts = prev && Number(prev.attempts) || 0;
+  if (prev && attempts >= 4) return { ok: true, skipped: "done", result: prev };
+  /* Prefer a user with both a linked Telegram chat and an email; then any
+     active user with Telegram linked; then the admin email. */
   let target = null;
-  try {
-    target = await env.DB.prepare(
+  const q = async (sql) => { try { return await env.DB.prepare(sql).first(); } catch (_) { return null; } };
+  target = await q(
+    `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
+      WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> ''
+        AND email IS NOT NULL AND email <> ''
+      ORDER BY (CASE WHEN role = 'admin' THEN 0 ELSE 1 END), id DESC LIMIT 1`
+  );
+  if (!target) target = await q(
+    `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
+      WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> ''
+      ORDER BY (CASE WHEN role = 'admin' THEN 0 ELSE 1 END), id DESC LIMIT 1`
+  );
+  let emailTarget = null;
+  if (!target || !target.email) {
+    emailTarget = await q(
       `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
-        WHERE role = 'admin' AND status = 'active' AND ((telegram_chat_id IS NOT NULL AND telegram_chat_id <> '') OR (email IS NOT NULL AND email <> ''))
-        ORDER BY (CASE WHEN telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' THEN 0 ELSE 1 END), id ASC LIMIT 1`
-    ).first();
-  } catch (_) { target = null; }
-  if (!target) {
-    try { target = await env.DB.prepare(
-      `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
-        WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' ORDER BY id ASC LIMIT 1`
-    ).first(); } catch (_) { target = null; }
+        WHERE role = 'admin' AND status = 'active' AND email IS NOT NULL AND email <> '' ORDER BY id ASC LIMIT 1`
+    );
   }
+  if (!target) target = emailTarget;
   if (!target) {
-    const res = { ok: false, error: "no_admin_or_telegram_user", at: nowISO() };
+    const res = { ok: false, error: "no_admin_or_telegram_user", at: nowISO(), attempts: attempts + 1 };
     try { await setSetting2(env, "notify_boot_selftest_v1", JSON.stringify(res)); } catch (_) {}
     return res;
   }
   const results = {};
   for (const type of ["plan_completed", "auto_reinvest", "slot_exhausted"]) {
-    try { results[type] = await apNotifyTestUser(env, target, type); } catch (e) { results[type] = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
+    try {
+      if (target.telegram_chat_id && target.email) {
+        results[type] = await apNotifyTestUser(env, target, type);
+      } else if (target.telegram_chat_id && !target.email) {
+        const tg = await apNotifyTestUser(env, target, type);
+        const em = emailTarget ? await apNotifyTestUser(env, emailTarget, type) : null;
+        results[type] = { ok: !!(tg && tg.ok) || !!(em && em.ok), telegram: tg && tg.telegram, email: em && em.email, user_id: target.id, email_user_id: emailTarget && emailTarget.id };
+      } else {
+        results[type] = await apNotifyTestUser(env, emailTarget || target, type);
+      }
+    } catch (e) { results[type] = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
   }
-  const res = { ok: Object.values(results).some((r) => r && r.ok), at: nowISO(), target_user_id: target.id, has_telegram: !!target.telegram_chat_id, has_email: !!target.email, results };
+  const res = { ok: Object.values(results).some((r) => r && r.ok), at: nowISO(), attempts: attempts + 1, target_user_id: target.id, has_telegram: !!target.telegram_chat_id, has_email: !!(target.email || (emailTarget && emailTarget.email)), email_target: (emailTarget && emailTarget.email) || target.email || null, results };
   try { await setSetting2(env, "notify_boot_selftest_v1", JSON.stringify(res)); } catch (_) {}
   return res;
 }
@@ -44058,6 +44079,30 @@ var worker = {
     env = hardenEnv(env, ctx);
     try {
       const cron = String(event2?.cron || "");
+      if (cron === "*/2 * * * *") {
+        /* Dedicated lightweight notification tick: keeps every outgoing
+           Telegram/email call inside its own subrequest budget. */
+        try { await env.DB.prepare("SELECT 1 AS ok").first(); } catch (_) {}
+        try {
+          const cn = await apCycleNoticesIfDue(env);
+          if (cn && (cn.close || cn.open)) await beat(env, "cycle_notices", { ok: !!(cn.close ? cn.close.ok : true) && !!(cn.open ? cn.open.ok : true), detail: cn });
+        } catch (e) {
+          await beat(env, "cycle_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        try {
+          const sw = await apNotifyExhaustedSweep(env, 3);
+          if (sw && sw.sent && sw.sent.length) await beat(env, "slot_exhaust_notices", { ok: true, detail: sw });
+        } catch (e) {
+          await beat(env, "slot_exhaust_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        try {
+          const st = await apNotifyBootSelfTest(env);
+          if (st && !st.skipped) await beat(env, "notify_boot_selftest", { ok: !!st.ok, detail: st });
+        } catch (e) {
+          await beat(env, "notify_boot_selftest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        return;
+      }
       if (cron === "* * * * *") {
         try {
           await env.DB.prepare("SELECT 1 AS ok").first();
@@ -44083,24 +44128,7 @@ var worker = {
           const dep = await apDeployQueuedPlans(env, { trigger: "cron" });
           if (dep && dep.deployed) await beat(env, "deployment_waitlist", { ok: true, detail: { deployed: dep.deployed, pending: dep.pending } });
         } catch (_) {}
-        try {
-          const cn = await apCycleNoticesIfDue(env);
-          if (cn && (cn.close || cn.open)) await beat(env, "cycle_notices", { ok: !!(cn.close ? cn.close.ok : true) && !!(cn.open ? cn.open.ok : true), detail: cn });
-        } catch (e) {
-          await beat(env, "cycle_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
-        try {
-          const sw = await apNotifyExhaustedSweep(env, 5);
-          if (sw && sw.sent && sw.sent.length) await beat(env, "slot_exhaust_notices", { ok: true, detail: sw });
-        } catch (e) {
-          await beat(env, "slot_exhaust_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
-        try {
-          const st = await apNotifyBootSelfTest(env);
-          if (st && !st.skipped) await beat(env, "notify_boot_selftest", { ok: !!st.ok, detail: st });
-        } catch (e) {
-          await beat(env, "notify_boot_selftest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
-        }
+
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
            the UTC minute is :00 or :30. */
