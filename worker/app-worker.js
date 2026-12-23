@@ -3139,18 +3139,7 @@ async function settleMatured(env, userId = null, limit = 200) {
         `Your plan matured. Profit $${netProfit.toFixed(2)}${feeAmount > 0 ? ` (after a ${feePct}% index funding fee of $${feeAmount.toFixed(2)} on profit)` : ""} + capital $${money(inv.principal).toFixed(2)} were added to your capital balance.`
       )
     ]);
-    try {
-      const mu = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(inv.user_id).first();
-      if (mu) await notifyChannels(env, mu, {
-        title: `${planName} matured \u2014 payout credited`,
-        body: `Your capital $${money(inv.principal).toFixed(2)} and profit $${netProfit.toFixed(2)}${feeAmount > 0 ? ` (net of the $${feeAmount.toFixed(2)} index funding fee)` : ""} were credited to your capital balance.`,
-        action_url: "/active-plans",
-        action_lbl: "View active plans",
-        app: false,
-        kind: "success"
-      });
-    } catch (_) {
-    }
+
     await deskLedger(env, {
       kind: "investor_return",
       amount: -(money(inv.principal) + netProfit),
@@ -3158,6 +3147,7 @@ async function settleMatured(env, userId = null, limit = 200) {
       note: `${planName} matured \u2014 capital + profit paid to the investor (investment #${inv.id})`
     });
     let reinvested = 0;
+    let renewed = null;
     const slots = inv.tier ? slotsForTier(inv.tier) : Number(inv.reinvest_slots) || 0;
     const used = Number(inv.reinvest_used) || 0;
     /* Auto Reinvestment on: the returned capital is rolled into a new cycle of
@@ -3167,7 +3157,7 @@ async function settleMatured(env, userId = null, limit = 200) {
         `SELECT COALESCE(SUM(amount),0) AS s FROM ledger WHERE user_id = ? AND bucket = 'capital'`
       ).bind(inv.user_id).first();
       if (Number(capRow?.s || 0) >= Number(inv.principal)) {
-        const renewed = await env.DB.batch([
+        renewed = await env.DB.batch([
           env.DB.prepare(
             `INSERT INTO investments (user_id, plan_id, principal, daily_rate, duration_days, accrued_amount, accrued_pool_days, ends_at, plan_name)
              VALUES (?, ?, ?, ?, ?, 0, 0, datetime('now', '+' || ? || ' days'), ?)`
@@ -3201,6 +3191,41 @@ async function settleMatured(env, userId = null, limit = 200) {
            VALUES (?, 'Auto-reinvest started', ?, 'info', '/active-plans', 'View active plans')`
         ).bind(inv.user_id, `${planName} restarted with $${money(inv.principal).toFixed(2)}. Slots used: ${used + 1}/${slots}.`).run();
       }
+    }
+    try {
+      await apNotifyPlanCompleted(env, {
+        userId: inv.user_id,
+        investmentId: inv.id,
+        planName,
+        principal: money(inv.principal),
+        grossProfit,
+        feePct,
+        feeAmount,
+        netProfit,
+        durationDays: Number(inv.duration_days) || 1,
+        autoReinvest: reinvested === 1
+      });
+    } catch (_) {
+    }
+    if (reinvested === 1) {
+      try {
+        await apNotifyAutoReinvest(env, {
+          userId: inv.user_id,
+          investmentId: inv.id,
+          planName,
+          principal: money(inv.principal),
+          netProfit,
+          durationDays: Number(inv.duration_days) || 1,
+          planPct,
+          newInvestmentId: renewed && renewed[0] && renewed[0].id ? renewed[0].id : null,
+          usedAfter: used + 1,
+          slotsTotal: slots
+        });
+      } catch (_) {
+      }
+    }
+    if (Number(inv.auto_reinvest) === 1 && slots > 0 && used + 1 >= slots) {
+      try { await apNotifySlotExhausted(env, inv.user_id, { slotsTotal: slots, used: used + 1 }); } catch (_) {}
     }
     settled.push({ investmentId: inv.id, userId: inv.user_id, returnsSum, grossProfit, feePct, feeAmount, netProfit, totalPayout, reinvested });
   }
@@ -3368,6 +3393,7 @@ async function renewSlots(env, userId, { kind = "deposit", amount = 0, note = nu
     ).bind(userId, kind, money(amount), note),
     env.DB.prepare(`UPDATE users SET reinvest_used = 0, reinvest_armed = 1 WHERE id = ?`).bind(userId)
   ]);
+  await apNotifyClearExhaustedKeys(env, userId);
   const s2 = await slotsState(env, userId).catch(() => null);
   await logSlotEvent(env, userId, "renew", {
     slotsTotal: s2 ? s2.total : 0,
@@ -28656,6 +28682,7 @@ async function apMirrorClosedCycles(env, limit = 1) {
         paid: dist?.paid ?? 0,
         plans: dist?.plans ?? 0
       });
+      try { await apCycleCloseNotice(env, { day: ing.day, by: "cron" }); } catch (_) {}
     } catch (e) {
       out.errors.push(`${run.cycle_date}: ${String(e && e.message || e).slice(0, 160)}`);
     }
@@ -28849,7 +28876,7 @@ async function apInlineImages(env, html, attachments) {
 }
 __name(apInlineImages, "apInlineImages");
 var FREE_MAILBOX_RE = /@(hotmail|outlook|live|msn|gmail|googlemail|yahoo|ymail|aol|icloud|me|mac|proton|pm|gmx|mail|zoho|yandex)\./i;
-async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags }) {
+async function mail(env, { to, toName, subject, html, text, template, userId = null, replyTo, replyToName, attachments, headers, tags, skipTelegram = false }) {
   const configuredFrom = await setting3(env, "mail_from", "support@assetpulse.com");
   let from = !configuredFrom || FREE_MAILBOX_RE.test(configuredFrom) ? "support@assetpulse.com" : configuredFrom;
   let fromValidated = false;
@@ -28899,9 +28926,11 @@ async function mail(env, { to, toName, subject, html, text, template, userId = n
     ).bind(userId, to, template, subject, res.ok ? "accepted" : "failed", res.error || null).run();
   } catch (_) {
   }
-  try {
-    await mirrorToTelegram(env, userId, subject, html, text);
-  } catch (_) {
+  if (!skipTelegram) {
+    try {
+      await mirrorToTelegram(env, userId, subject, html, text);
+    } catch (_) {
+    }
   }
   return res;
 }
@@ -35097,6 +35126,495 @@ async function apOneShotRoutes({ request, env, url, path, method, body, json, ba
   return null;
 }
 
+/* ==========================================================================
+   Assetpulse notification suite.
+   - User notices: plan completed, plan auto-reinvested, reinvestment slots
+     exhausted (Telegram to linked chat + email via Brevo).
+   - Daily trade-cycle channel notices: cycle completed + investor pool results,
+     cycle opened + wait-list capital deployed.
+   - Admin test/resend endpoints + public status for verification.
+   ========================================================================== */
+var AP_NOTIFY_SCHEMA_READY = false;
+async function apNotifySchema(env) {
+  if (AP_NOTIFY_SCHEMA_READY) return;
+  const stmts = [
+    `CREATE TABLE IF NOT EXISTS notify_events (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       kind TEXT NOT NULL,
+       user_id BIGINT,
+       channel TEXT NOT NULL,
+       target TEXT,
+       ok INTEGER NOT NULL DEFAULT 0,
+       message_id TEXT,
+       error TEXT,
+       day TEXT,
+       detail TEXT,
+       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`,
+    `CREATE INDEX IF NOT EXISTS ix_notify_events_kind ON notify_events (kind, created_at)`,
+    `CREATE TABLE IF NOT EXISTS notify_once (
+       key TEXT PRIMARY KEY,
+       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+     )`
+  ];
+  for (const sql of stmts) { try { await env.DB.prepare(sql).run(); } catch (_) {} }
+  AP_NOTIFY_SCHEMA_READY = true;
+}
+async function apNotifyClaim(env, key) {
+  await apNotifySchema(env);
+  try {
+    const r = await env.DB.prepare("INSERT INTO notify_once (key) VALUES (?) ON CONFLICT(key) DO NOTHING").bind(String(key)).run();
+    return Number(r && r.meta && r.meta.changes || 0) > 0;
+  } catch (_) { return true; }
+}
+async function apNotifyRelease(env, key) {
+  try { await env.DB.prepare("DELETE FROM notify_once WHERE key = ?").bind(String(key)).run(); } catch (_) {}
+}
+async function apNotifyClearExhaustedKeys(env, userId) {
+  try { await env.DB.prepare("DELETE FROM notify_once WHERE key LIKE ?").bind(`slot_exhausted:${Number(userId)}:%`).run(); } catch (_) {}
+}
+async function apNotifyRecord(env, ev) {
+  await apNotifySchema(env);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO notify_events (kind, user_id, channel, target, ok, message_id, error, day, detail)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      String(ev.kind || "notice"),
+      ev.user_id != null ? Number(ev.user_id) : null,
+      String(ev.channel || "unknown"),
+      ev.target != null ? String(ev.target).slice(0, 200) : null,
+      ev.ok ? 1 : 0,
+      ev.message_id != null ? String(ev.message_id).slice(0, 80) : null,
+      ev.error ? String(ev.error).slice(0, 300) : null,
+      ev.day ? String(ev.day).slice(0, 20) : null,
+      ev.detail ? String(typeof ev.detail === "string" ? ev.detail : JSON.stringify(ev.detail)).slice(0, 600) : null
+    ).run();
+  } catch (_) {}
+}
+function apNotifyFirst(name) {
+  const s = String(name || "").trim();
+  return s ? s.split(/\s+/)[0] : "Investor";
+}
+async function apNotifyTgUser(env, user, msg) {
+  const chatId = String(user && user.telegram_chat_id || "").trim();
+  if (!chatId) return { ok: false, skipped: "no_telegram" };
+  let base = "https://assetpulse-app.pages.dev";
+  try { base = await site2(env); } catch (_) {}
+  const url = /^https?:/i.test(String(msg.action_url || "")) ? msg.action_url : `${base}${msg.action_url || "/dashboard"}`;
+  const html = `<b>${esc(msg.title)}</b>\n\n${esc(msg.body)}`;
+  const payload = {
+    chat_id: chatId,
+    text: clip(html, 3900),
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+    reply_markup: { inline_keyboard: [[{ text: msg.action_lbl || "Open Assetpulse", url }]] }
+  };
+  let out = await tgCall(env, "sendMessage", payload).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+  if (!out || !out.ok) {
+    const plain = { ...payload, text: clip(String(msg.title) + "\n\n" + String(msg.body), 3900) };
+    delete plain.parse_mode;
+    const again = await tgCall(env, "sendMessage", plain).catch((e) => ({ ok: false, error: String(e && e.message || e) }));
+    if (again && again.ok) out = again;
+  }
+  const messageId = out && out.ok && out.result ? out.result.message_id : null;
+  return { ok: !!(out && out.ok), message_id: messageId || null, error: out && out.ok ? null : String(out && out.error || "telegram_failed"), target: chatId };
+}
+async function apNotifyEmailUser(env, user, msg) {
+  const to = String(user && user.email || "").trim();
+  if (!to) return { ok: false, skipped: "no_email" };
+  try {
+    let base = "https://assetpulse-app.pages.dev";
+    try { base = await site2(env); } catch (_) {}
+    const url = /^https?:/i.test(String(msg.action_url || "")) ? msg.action_url : `${base}${msg.action_url || "/dashboard"}`;
+    const bodyHtml = `<p style="font-size:13px;line-height:1.65;color:#4b5563">${escText(msg.body).replace(/\n/g, "<br/>")}</p>${btn(url, msg.action_lbl || "Open Assetpulse")}`;
+    const html = shell(msg.title, bodyHtml);
+    const res = await mail(env, {
+      to,
+      toName: user.full_name || undefined,
+      userId: user.id,
+      template: msg.template || "notice",
+      subject: msg.title,
+      html,
+      text: msg.body,
+      skipTelegram: true
+    });
+    return { ok: !!(res && res.ok), message_id: res && res.messageId || null, error: res && !res.ok ? String(res.error || "mail_failed") : null, target: to };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message || e).slice(0, 200), target: to };
+  }
+}
+async function apNotifyDeliverUser(env, user, msg, opts = {}) {
+  const out = { user_id: user && user.id, telegram: null, email: null };
+  const kind = opts.kind || "notice";
+  const day = opts.day || today2();
+  out.telegram = await apNotifyTgUser(env, user, msg);
+  if (!out.telegram.ok && out.telegram.skipped === "no_telegram") {
+    /* nothing to record for a channel the user never linked */
+  } else {
+    await apNotifyRecord(env, { kind, user_id: user.id, channel: "telegram", target: out.telegram.target || null, ok: out.telegram.ok, message_id: out.telegram.message_id, error: out.telegram.error, day });
+  }
+  out.email = await apNotifyEmailUser(env, user, msg);
+  if (!out.email.ok && out.email.skipped === "no_email") {
+  } else {
+    await apNotifyRecord(env, { kind, user_id: user.id, channel: "email", target: out.email.target || null, ok: out.email.ok, message_id: out.email.message_id, error: out.email.error, day });
+  }
+  out.ok = !!(out.telegram.ok || out.email.ok);
+  return out;
+}
+async function apNotifyUserRow(env, userId) {
+  return await env.DB.prepare("SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users WHERE id = ?").bind(Number(userId)).first().catch(() => null);
+}
+/* ---- message builders (exact notice texts) ---- */
+function apPlanCompletedMessage(u, d) {
+  const name = apNotifyFirst(u.full_name || u.username);
+  const total = Number(d.principal || 0) + Number(d.netProfit || 0);
+  const lines = [
+    `Plan completed — ${d.planName}`,
+    ``,
+    `Hi ${name},`,
+    ``,
+    `Your ${d.planName} plan (${d.durationDays} days) has completed successfully.`,
+    ``,
+    `• Capital returned: $${usd(d.principal)}`,
+    `• Profit earned: $${usd(d.netProfit)}${Number(d.feeAmount) > 0 ? ` (gross $${usd(d.grossProfit)}, after a ${d.feePct}% index funding fee of $${usd(d.feeAmount)})` : ""}`,
+    `• Total credited to your Capital balance: $${usd(total)}`,
+    `• Duration: ${d.durationDays} days`,
+    ``,
+    d.autoReinvest ? `Auto-reinvest is ON — your capital is being rolled into a new cycle.` : `Your capital and profit are now available in your Capital balance.`,
+    ``,
+    `Thank you for investing with Assetpulse.`
+  ];
+  return { title: `✅ Plan completed — ${d.planName}`, body: lines.join("\n"), action_url: "/active-plans", action_lbl: "View active plans", template: "plan_completed" };
+}
+function apAutoReinvestMessage(u, d) {
+  const name = apNotifyFirst(u.full_name || u.username);
+  const lines = [
+    `Plan auto-reinvested — ${d.planName}`,
+    ``,
+    `Hi ${name},`,
+    ``,
+    `Your ${d.planName} plan completed and your capital of $${usd(d.principal)} was automatically rolled into a new ${d.durationDays}-day cycle${d.newInvestmentId ? ` (plan #${d.newInvestmentId})` : ""}.`,
+    ``,
+    `• Profit $${usd(d.netProfit)} stayed in your Capital balance`,
+    d.planPct ? `• Plan rate: ${d.planPct}% daily` : null,
+    `• Reinvestment slots used: ${d.usedAfter}/${d.slotsTotal}`,
+    `• New plan status: active`,
+    ``,
+    `You can turn auto-reinvest off at any time in Settings.`
+  ].filter((x) => x !== null);
+  return { title: `🔄 Plan auto-reinvested — ${d.planName}`, body: lines.join("\n"), action_url: "/active-plans", action_lbl: "View active plans", template: "auto_reinvest" };
+}
+function apSlotExhaustedMessage(u, d) {
+  const name = apNotifyFirst(u.full_name || u.username);
+  const s = Number(d.slotsTotal) === 1 ? "" : "s";
+  const lines = [
+    `Reinvestment slots exhausted`,
+    ``,
+    `Hi ${name},`,
+    ``,
+    `All ${d.slotsTotal} of your reinvestment slot${s} have been used (${d.used}/${d.slotsTotal}).`,
+    ``,
+    `To activate another plan, fund your account with a deposit, transfer or an admin top-up — new money renews your reinvestment slots automatically.`,
+    ``,
+    `Your existing active plans continue to run and pay out as normal.`
+  ];
+  return { title: `⚠️ Reinvestment slots exhausted — fund your account to renew`, body: lines.join("\n"), action_url: "/deposit", action_lbl: "Fund account", template: "slot_exhausted" };
+}
+/* ---- user notification entry points ---- */
+async function apNotifyPlanCompleted(env, d) {
+  await apNotifySchema(env);
+  const key = `plan_completed:${d.investmentId}`;
+  if (!(await apNotifyClaim(env, key))) return { ok: true, skipped: "already_sent", key };
+  const user = await apNotifyUserRow(env, d.userId);
+  if (!user) return { ok: false, error: "user_not_found", key };
+  const msg = apPlanCompletedMessage(user, d);
+  const out = await apNotifyDeliverUser(env, user, msg, { kind: "plan_completed", day: today2() });
+  if (!out.ok) { await apNotifyRelease(env, key); return { ok: false, ...out, key }; }
+  return { ...out, key };
+}
+async function apNotifyAutoReinvest(env, d) {
+  await apNotifySchema(env);
+  const key = `auto_reinvest:${d.investmentId}`;
+  if (!(await apNotifyClaim(env, key))) return { ok: true, skipped: "already_sent", key };
+  const user = await apNotifyUserRow(env, d.userId);
+  if (!user) return { ok: false, error: "user_not_found", key };
+  const msg = apAutoReinvestMessage(user, d);
+  const out = await apNotifyDeliverUser(env, user, msg, { kind: "auto_reinvest", day: today2() });
+  if (!out.ok) { await apNotifyRelease(env, key); return { ok: false, ...out, key }; }
+  return { ...out, key };
+}
+async function apNotifySlotExhausted(env, userId, d = {}) {
+  await apNotifySchema(env);
+  const slotsTotal = Number(d.slotsTotal) || 0;
+  const used = Number(d.used) || 0;
+  if (!(slotsTotal > 0) || used < slotsTotal) return { ok: true, skipped: "not_exhausted" };
+  const key = `slot_exhausted:${Number(userId)}:${slotsTotal}:${used}`;
+  if (!(await apNotifyClaim(env, key))) return { ok: true, skipped: "already_sent", key };
+  const user = await apNotifyUserRow(env, userId);
+  if (!user) return { ok: false, error: "user_not_found", key };
+  const msg = apSlotExhaustedMessage(user, { slotsTotal, used });
+  const out = await apNotifyDeliverUser(env, user, msg, { kind: "slot_exhausted", day: today2() });
+  if (!out.ok) { await apNotifyRelease(env, key); return { ok: false, ...out, key }; }
+  return { ...out, key };
+}
+async function apNotifyExhaustedSweep(env, limit = 5) {
+  await apNotifySchema(env);
+  let rows = [];
+  try {
+    const r = await env.DB.prepare(
+      `SELECT u.id, u.reinvest_slots, u.reinvest_used
+         FROM users u
+        WHERE u.role <> 'admin' AND u.status = 'active'
+          AND u.reinvest_armed = 1 AND u.reinvest_slots > 0 AND u.reinvest_used >= u.reinvest_slots
+          AND NOT EXISTS (
+            SELECT 1 FROM notify_once n
+             WHERE n.key = 'slot_exhausted:' || u.id || ':' || u.reinvest_slots || ':' || u.reinvest_used
+          )
+        ORDER BY u.id ASC LIMIT ?`
+    ).bind(Math.max(1, Math.min(20, Number(limit) || 5))).all();
+    rows = r.results || [];
+  } catch (_) { rows = []; }
+  const sent = [];
+  for (const row of rows) {
+    const out = await apNotifySlotExhausted(env, row.id, { slotsTotal: Number(row.reinvest_slots) || 0, used: Number(row.reinvest_used) || 0 });
+    if (out && out.ok && !out.skipped) sent.push({ user_id: row.id, telegram: !!(out.telegram && out.telegram.ok), email: !!(out.email && out.email.ok) });
+  }
+  return { checked: rows.length, sent };
+}
+async function apNotifyTestUser(env, user, type) {
+  const samples = {
+    plan_completed: { planName: "Starter", principal: 100, grossProfit: 14.5, feePct: 15, feeAmount: 2.18, netProfit: 12.32, durationDays: 7, autoReinvest: false },
+    auto_reinvest: { planName: "Starter", principal: 100, netProfit: 12.32, durationDays: 7, planPct: 3, newInvestmentId: 0, usedAfter: 1, slotsTotal: 2 },
+    slot_exhausted: { slotsTotal: 2, used: 2 }
+  };
+  if (!samples[type]) return { ok: false, error: "unknown_type" };
+  let msg;
+  if (type === "plan_completed") msg = apPlanCompletedMessage(user, samples.plan_completed);
+  else if (type === "auto_reinvest") msg = apAutoReinvestMessage(user, samples.auto_reinvest);
+  else msg = apSlotExhaustedMessage(user, samples.slot_exhausted);
+  msg.title = `🧪 TEST — ${msg.title}`;
+  msg.body = `This is a test notification to confirm Assetpulse Telegram/email delivery.\n\n${msg.body}`;
+  const out = await apNotifyDeliverUser(env, user, msg, { kind: `test_${type}`, day: today2() });
+  return { ...out, type, user_id: user.id };
+}
+/* ---- daily trade-cycle channel notices ---- */
+async function apCycleCloseMessage(env, pool, day) {
+  const cfg = await tgConfig(env);
+  const netPnl = num2(pool.net_pnl);
+  const distributed = num2(pool.distributed) === 1;
+  const lines = [
+    `✅ <b>ASSETPULSE | TRADE CYCLE COMPLETED</b>`,
+    `<i>${esc(niceDate(day))} · the day's trade cycle completed successfully</i>`,
+    ``,
+    `📊 <b>Investor pool results — ${esc(niceDate(day))}</b>`,
+    `• Date: <b>${esc(day)}</b>`,
+    `• Pool: <b>$${usd(pool.investor_pool)}</b>`,
+    `• Active capital: <b>$${usd(pool.active_capital)}</b>`,
+    `• Daily P&amp;L: <b>${netPnl >= 0 ? "+" : "-"}$${usd(Math.abs(netPnl))}</b>`,
+    `• Pool rate: <b>${pct(pool.pool_rate)}</b>`,
+    `• Credited to investors: <b>$${usd(pool.paid_amount)}</b>`,
+    `• Status: ${distributed ? "distributed ✅" : "settlement pending ⏳"}`
+  ];
+  return clip(lines.join("\n") + await footer(env, cfg));
+}
+async function apCycleOpenMessage(env, day, stats) {
+  const cfg = await tgConfig(env);
+  const plans = Number(stats && stats.plans) || 0;
+  const amount = Number(stats && stats.amount) || 0;
+  const lines = [
+    `🚀 <b>ASSETPULSE | TRADE CYCLE OPENED</b>`,
+    `<i>${esc(niceDate(day))} · new trade cycle is open for today's trade</i>`,
+    ``,
+    `✅ The trade cycle is opened for today's trade and all capital on the wait-list has been deployed to the market successfully.`,
+    `• Date: <b>${esc(day)}</b>`,
+    `• Capital deployed from the wait-list: <b>${plans} plan${plans === 1 ? "" : "s"} · $${usd(amount)}</b>`,
+    `• Trading window: <b>00:00–23:00 UTC</b>`
+  ];
+  return clip(lines.join("\n") + await footer(env, cfg));
+}
+async function apCycleCloseNotice(env, opts = {}) {
+  await ensureTelegram(env);
+  await apNotifySchema(env);
+  let day = String(opts.day || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    let d1 = null, d2 = null;
+    try {
+      const r = await env.DB.prepare("SELECT day FROM investor_pool_daily WHERE distributed = 1 ORDER BY day DESC LIMIT 1").first();
+      d1 = r && r.day ? String(r.day).slice(0, 10) : null;
+    } catch (_) {}
+    if (env.BOOK_DB) {
+      try {
+        const r = await env.BOOK_DB.prepare("SELECT cycle_date AS day FROM settlement_runs WHERE status != 'open' ORDER BY cycle_date DESC LIMIT 1").first();
+        d2 = r && r.day ? String(r.day).slice(0, 10) : null;
+      } catch (_) {}
+    }
+    day = [d1, d2].filter(Boolean).sort().pop() || "";
+  }
+  if (!day) return { ok: false, error: "no_closed_cycle" };
+  let pool = null;
+  try { pool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(day).first(); } catch (_) { pool = null; }
+  if (!pool && env.BOOK_DB) {
+    try {
+      const run = await env.BOOK_DB.prepare("SELECT * FROM settlement_runs WHERE cycle_date = ? ORDER BY id DESC LIMIT 1").bind(day).first();
+      if (run) {
+        const ing = await ingestPoolDay(env, run);
+        if (ing && ing.ok) {
+          try { await distributeDay(env, day); } catch (_) {}
+          pool = await env.DB.prepare("SELECT * FROM investor_pool_daily WHERE day = ?").bind(day).first();
+        }
+      }
+    } catch (_) {}
+  }
+  if (!pool) return { ok: false, error: "no_pool_row", day };
+  if (!opts.force && await postedToday(env, "cycle_close", day)) return { ok: true, skipped: "already_posted", day };
+  if (!(await claimTgPost(env, "cycle_close", day))) return { ok: true, skipped: "already_posting", day };
+  try {
+    const text = await apCycleCloseMessage(env, pool, day);
+    const r = await postToChannel(env, { kind: "cycle_close", day, text, by: opts.by || "cron", mirror: false });
+    if (!r.ok) await releaseTgPost(env, "cycle_close", day);
+    await apNotifyRecord(env, { kind: "cycle_close", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: { pool: num2(pool.investor_pool), active_capital: num2(pool.active_capital), net_pnl: num2(pool.net_pnl), pool_rate: num2(pool.pool_rate), paid: num2(pool.paid_amount) } });
+    return { ok: !!r.ok, day, message_id: r.message_id || null, chat_id: r.chat_id || null, error: r.error || null };
+  } catch (e) {
+    await releaseTgPost(env, "cycle_close", day);
+    const err = String(e && e.message || e).slice(0, 200);
+    await apNotifyRecord(env, { kind: "cycle_close", channel: "telegram_channel", ok: false, error: err, day });
+    return { ok: false, day, error: err };
+  }
+}
+async function apCycleOpenNotice(env, opts = {}) {
+  await ensureTelegram(env);
+  await apNotifySchema(env);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(opts.day || "")) ? String(opts.day).slice(0, 10) : today2();
+  if (!opts.force && await postedToday(env, "cycle_open", day)) return { ok: true, skipped: "already_posted", day };
+  if (!(await claimTgPost(env, "cycle_open", day))) return { ok: true, skipped: "already_posting", day };
+  let stats = { plans: 0, amount: 0 };
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(q.principal),0) AS s
+         FROM plan_deployment_queue q
+         JOIN investments i ON i.id = q.investment_id
+        WHERE q.status = 'deployed' AND substr(COALESCE(i.started_at, q.deployed_at), 1, 10) = ?`
+    ).bind(day).first();
+    stats = { plans: Number(row && row.n) || 0, amount: Number(row && row.s) || 0 };
+  } catch (_) {}
+  try {
+    const text = await apCycleOpenMessage(env, day, stats);
+    const r = await postToChannel(env, { kind: "cycle_open", day, text, by: opts.by || "cron", mirror: false });
+    if (!r.ok) await releaseTgPost(env, "cycle_open", day);
+    await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: stats });
+    return { ok: !!r.ok, day, message_id: r.message_id || null, chat_id: r.chat_id || null, deployed_plans: stats.plans, deployed_amount: stats.amount, error: r.error || null };
+  } catch (e) {
+    await releaseTgPost(env, "cycle_open", day);
+    const err = String(e && e.message || e).slice(0, 200);
+    await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", ok: false, error: err, day });
+    return { ok: false, day, error: err };
+  }
+}
+async function apCycleNoticesIfDue(env) {
+  const out = { close: null, open: null };
+  try {
+    const c = await apCycleCloseNotice(env, { by: "cron" });
+    if (c && !c.skipped) out.close = { ok: !!c.ok, day: c.day || null, message_id: c.message_id || null, error: c.error || null };
+  } catch (e) { out.close = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
+  try {
+    const o = await apCycleOpenNotice(env, { by: "cron" });
+    if (o && !o.skipped) out.open = { ok: !!o.ok, day: o.day || null, message_id: o.message_id || null, error: o.error || null };
+  } catch (e) { out.open = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
+  return out;
+}
+/* One-time post-deploy delivery smoke test: sends the three user notice
+   templates (clearly labelled TEST) to the first admin with a linked Telegram
+   or email, records the results, and never runs again. */
+async function apNotifyBootSelfTest(env) {
+  await apNotifySchema(env);
+  let done = null;
+  try { done = await setting3(env, "notify_boot_selftest_v1", ""); } catch (_) {}
+  if (done) return { ok: true, skipped: "done", result: (() => { try { return JSON.parse(done); } catch (_) { return null; } })() };
+  let target = null;
+  try {
+    target = await env.DB.prepare(
+      `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
+        WHERE role = 'admin' AND status = 'active' AND ((telegram_chat_id IS NOT NULL AND telegram_chat_id <> '') OR (email IS NOT NULL AND email <> ''))
+        ORDER BY (CASE WHEN telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' THEN 0 ELSE 1 END), id ASC LIMIT 1`
+    ).first();
+  } catch (_) { target = null; }
+  if (!target) {
+    try { target = await env.DB.prepare(
+      `SELECT id, full_name, username, email, email_verified, telegram_chat_id, tier FROM users
+        WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' ORDER BY id ASC LIMIT 1`
+    ).first(); } catch (_) { target = null; }
+  }
+  if (!target) {
+    const res = { ok: false, error: "no_admin_or_telegram_user", at: nowISO() };
+    try { await setSetting2(env, "notify_boot_selftest_v1", JSON.stringify(res)); } catch (_) {}
+    return res;
+  }
+  const results = {};
+  for (const type of ["plan_completed", "auto_reinvest", "slot_exhausted"]) {
+    try { results[type] = await apNotifyTestUser(env, target, type); } catch (e) { results[type] = { ok: false, error: String(e && e.message || e).slice(0, 160) }; }
+  }
+  const res = { ok: Object.values(results).some((r) => r && r.ok), at: nowISO(), target_user_id: target.id, has_telegram: !!target.telegram_chat_id, has_email: !!target.email, results };
+  try { await setSetting2(env, "notify_boot_selftest_v1", JSON.stringify(res)); } catch (_) {}
+  return res;
+}
+async function apNotifyRoutes(ctx) {
+  const { request, env, url, path, method, body, json, bad } = ctx;
+  if (path === "/api/notify/status" && method === "GET") {
+    await apNotifySchema(env).catch(() => {});
+    let events = [], posts = [], selftest = null;
+    try { const r = await env.DB.prepare(
+      "SELECT kind, channel, ok, message_id, day, error, created_at FROM notify_events ORDER BY id DESC LIMIT 30"
+    ).all(); events = r.results || []; } catch (_) {}
+    try { const r = await env.DB.prepare(
+      "SELECT kind, day, status, message_id, error, sent_by, created_at FROM tg_posts WHERE kind IN ('cycle_close','cycle_open') ORDER BY id DESC LIMIT 10"
+    ).all(); posts = r.results || []; } catch (_) {}
+    try { const s = await setting3(env, "notify_boot_selftest_v1", ""); selftest = s ? JSON.parse(s) : null; } catch (_) {}
+    let active_plans = null;
+    try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM investments WHERE status = 'active'").first(); active_plans = Number(r && r.n) || 0; } catch (_) {}
+    return json({ ok: true, cycle_posts: posts, events, boot_selftest: selftest, active_plans, at: nowISO() });
+  }
+  if (!path.startsWith("/api/admin/notify")) return null;
+  const auth = await requireAdmin(request, env);
+  if (auth.error) return auth.error;
+  if (path === "/api/admin/notify/status" && method === "GET") {
+    await apNotifySchema(env);
+    let events = [], posts = [];
+    try { const r = await env.DB.prepare("SELECT * FROM notify_events ORDER BY id DESC LIMIT 60").all(); events = r.results || []; } catch (_) {}
+    try { const r = await env.DB.prepare("SELECT id, kind, day, status, chat_id, message_id, error, sent_by, created_at FROM tg_posts WHERE kind IN ('cycle_close','cycle_open') ORDER BY id DESC LIMIT 20").all(); posts = r.results || []; } catch (_) {}
+    const cfg = await tgConfig(env).catch(() => ({}));
+    const selftest = await setting3(env, "notify_boot_selftest_v1", "").catch(() => "");
+    return json({ ok: true, channel: cfg.chat_id || null, bot_configured: !!cfg.configured, cycle_posts: posts, events, boot_selftest: selftest ? (() => { try { return JSON.parse(selftest); } catch (_) { return null; } })() : null });
+  }
+  if ((path === "/api/admin/notify/test" || path === "/api/admin/notify/resend-cycle") && method === "POST") {
+    const b = await body();
+    const which = String(b.type || b.which || "").toLowerCase();
+    const force = b.force !== false;
+    if (which === "cycle_close" || which === "close") {
+      const r = await apCycleCloseNotice(env, { day: b.day || null, force, by: auth.user.username || auth.user.email || "admin" });
+      return json({ ok: !!r.ok, ...r, message: r.ok ? `Cycle close notice sent (message_id ${r.message_id || "-"}).` : (r.error || "Could not send cycle close notice.") });
+    }
+    if (which === "cycle_open" || which === "open") {
+      const r = await apCycleOpenNotice(env, { day: b.day || null, force, by: auth.user.username || auth.user.email || "admin" });
+      return json({ ok: !!r.ok, ...r, message: r.ok ? `Cycle open notice sent (message_id ${r.message_id || "-"}).` : (r.error || "Could not send cycle open notice.") });
+    }
+    if (which === "both" || which === "cycle_both") {
+      const close = await apCycleCloseNotice(env, { day: b.day || null, force, by: "admin" });
+      const open = await apCycleOpenNotice(env, { day: b.day || null, force, by: "admin" });
+      return json({ ok: !!(close.ok && open.ok), close, open });
+    }
+    if (["plan_completed", "auto_reinvest", "slot_exhausted"].includes(which)) {
+      const uid = Number(b.user_id || b.userId) || auth.user.id;
+      const target = await apNotifyUserRow(env, uid);
+      if (!target) return bad("User not found.", 404);
+      const r = await apNotifyTestUser(env, target, which);
+      return json({ ...r, ok: !!r.ok, message: r.ok ? `Test ${which} notice sent to user #${uid}.` : `Could not deliver (${r.telegram && r.telegram.error || r.email && r.email.error || "no channel"}).` });
+    }
+    return bad("Unknown notification type. Use cycle_close, cycle_open, both, plan_completed, auto_reinvest or slot_exhausted.", 400);
+  }
+  return null;
+}
+
 async function api(request, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -35134,6 +35652,10 @@ async function api(request, env, url, ctx) {
   {
     const tronAuto = await apTronAutoRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
     if (tronAuto) return tronAuto;
+  }
+  {
+    const notifyRes = await apNotifyRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
+    if (notifyRes) return notifyRes;
   }
   {
     const trcRes = await apTrc20AdminRoutes({ request, env, path, method, body, json: json3, bad });
@@ -37096,7 +37618,10 @@ Status: processing`
       if (limitError(e)) return { ok: true, degraded: true };
       throw e;
     });
-    if (!slotGate.ok) return bad(slotGate.message, 403);
+    if (!slotGate.ok) {
+      try { await apNotifySlotExhausted(env, user2.id, { slotsTotal: slotGate.slots ? slotGate.slots.total : 0, used: slotGate.slots ? slotGate.slots.used : 0 }); } catch (_) {}
+      return bad(slotGate.message, 403);
+    }
     let plan = null;
     try {
       plan = await env.DB.prepare("SELECT * FROM plans WHERE slug = ? AND active = 1").bind(norm(planSlug, 40)).first();
@@ -39343,6 +39868,7 @@ ${eesc(etext)}` });
         await env.DB.prepare(
           `UPDATE users SET reinvest_slots = ?${resetUsed ? ", reinvest_used = 0" : ""}, reinvest_armed = 1 WHERE id = ?`
         ).bind(total, targetId).run();
+        if (resetUsed) { try { await apNotifyClearExhaustedKeys(env, targetId); } catch (_) {} }
         await logSlotEvent(env, targetId, resetUsed ? "admin_reset" : "admin_adjust", {
           slotsTotal: total,
           usedAfter: resetUsed ? 0 : Number(target.reinvest_used) || 0,
@@ -43557,6 +44083,24 @@ var worker = {
           const dep = await apDeployQueuedPlans(env, { trigger: "cron" });
           if (dep && dep.deployed) await beat(env, "deployment_waitlist", { ok: true, detail: { deployed: dep.deployed, pending: dep.pending } });
         } catch (_) {}
+        try {
+          const cn = await apCycleNoticesIfDue(env);
+          if (cn && (cn.close || cn.open)) await beat(env, "cycle_notices", { ok: !!(cn.close ? cn.close.ok : true) && !!(cn.open ? cn.open.ok : true), detail: cn });
+        } catch (e) {
+          await beat(env, "cycle_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        try {
+          const sw = await apNotifyExhaustedSweep(env, 5);
+          if (sw && sw.sent && sw.sent.length) await beat(env, "slot_exhaust_notices", { ok: true, detail: sw });
+        } catch (e) {
+          await beat(env, "slot_exhaust_notices", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
+        try {
+          const st = await apNotifyBootSelfTest(env);
+          if (st && !st.skipped) await beat(env, "notify_boot_selftest", { ok: !!st.ok, detail: st });
+        } catch (e) {
+          await beat(env, "notify_boot_selftest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
         /* The account is capped at 5 cron triggers, so the old every-30-minute
            Telegram news-desk slot now runs from this every-minute trigger when
            the UTC minute is :00 or :30. */
