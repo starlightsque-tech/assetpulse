@@ -35429,7 +35429,7 @@ async function apCycleCloseMessage(env, pool, day) {
     `• Daily P&amp;L: <b>${netPnl >= 0 ? "+" : "-"}$${usd(Math.abs(netPnl))}</b>`,
     `• Pool rate: <b>${pct(pool.pool_rate)}</b>`,
     `• Credited to investors: <b>$${usd(pool.paid_amount)}</b>`,
-    `• Status: ${distributed ? "distributed ✅" : "settlement pending ⏳"}`
+    `• Distribution: ${distributed ? "completed ✅" : "queued for 00:00 UTC"}`
   ];
   return clip(lines.join("\n") + await footer(env, cfg));
 }
@@ -35497,15 +35497,16 @@ async function apCycleCloseNotice(env, opts = {}) {
   }
   if (!pool) return { ok: false, error: "no_pool_row", day };
   if (!opts.force && await postedToday(env, "cycle_close", day)) return { ok: true, skipped: "already_posted", day };
-  if (!(await claimTgPost(env, "cycle_close", day))) return { ok: true, skipped: "already_posting", day };
+  const closeClaimKey = opts.force ? `${day}:f${Date.now()}` : day;
+  if (!(await claimTgPost(env, "cycle_close", closeClaimKey))) return { ok: true, skipped: "already_posting", day };
   try {
     const text = await apCycleCloseMessage(env, pool, day);
     const r = await postToChannel(env, { kind: "cycle_close", day, text, by: opts.by || "cron", mirror: false });
-    if (!r.ok) await releaseTgPost(env, "cycle_close", day);
+    if (!r.ok) await releaseTgPost(env, "cycle_close", closeClaimKey);
     await apNotifyRecord(env, { kind: "cycle_close", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: { pool: num2(pool.investor_pool), active_capital: num2(pool.active_capital), net_pnl: num2(pool.net_pnl), pool_rate: num2(pool.pool_rate), paid: num2(pool.paid_amount) } });
     return { ok: !!r.ok, day, message_id: r.message_id || null, chat_id: r.chat_id || null, error: r.error || null };
   } catch (e) {
-    await releaseTgPost(env, "cycle_close", day);
+    await releaseTgPost(env, "cycle_close", closeClaimKey);
     const err = String(e && e.message || e).slice(0, 200);
     await apNotifyRecord(env, { kind: "cycle_close", channel: "telegram_channel", ok: false, error: err, day });
     return { ok: false, day, error: err };
@@ -35527,7 +35528,8 @@ async function apCycleOpenNotice(env, opts = {}) {
     }
   }
   if (!opts.force && await postedToday(env, "cycle_open", day)) return { ok: true, skipped: "already_posted", day };
-  if (!(await claimTgPost(env, "cycle_open", day))) return { ok: true, skipped: "already_posting", day };
+  const openClaimKey = opts.force ? `${day}:f${Date.now()}` : day;
+  if (!(await claimTgPost(env, "cycle_open", openClaimKey))) return { ok: true, skipped: "already_posting", day };
   let stats = { plans: 0, amount: 0 };
   try {
     const row = await env.DB.prepare(
@@ -35541,11 +35543,11 @@ async function apCycleOpenNotice(env, opts = {}) {
   try {
     const text = await apCycleOpenMessage(env, day, stats);
     const r = await postToChannel(env, { kind: "cycle_open", day, text, by: opts.by || "cron", mirror: false });
-    if (!r.ok) await releaseTgPost(env, "cycle_open", day);
+    if (!r.ok) await releaseTgPost(env, "cycle_open", openClaimKey);
     await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: { ...stats, window: apCycleWindowLabel(day) } });
     return { ok: !!r.ok, day, message_id: r.message_id || null, chat_id: r.chat_id || null, deployed_plans: stats.plans, deployed_amount: stats.amount, error: r.error || null };
   } catch (e) {
-    await releaseTgPost(env, "cycle_open", day);
+    await releaseTgPost(env, "cycle_open", openClaimKey);
     const err = String(e && e.message || e).slice(0, 200);
     await apNotifyRecord(env, { kind: "cycle_open", channel: "telegram_channel", ok: false, error: err, day });
     return { ok: false, day, error: err };
@@ -35570,19 +35572,20 @@ async function apCycleNoticesIfDue(env) {
 async function apCycleNoticesFormatFix(env) {
   let state = {};
   try { const raw = await setting3(env, "cycle_notices_format_v2", ""); if (raw) state = JSON.parse(raw) || {}; } catch (_) { state = {}; }
-  if (state && state.close && state.close.ok && state.open && state.open.ok) return { ok: true, skipped: "done", state };
+  const doneClose = (x) => !!(x && x.ok && x.message_id);
+  if (state && doneClose(state.close) && doneClose(state.open)) return { ok: true, skipped: "done", state };
   const out = { ...state };
-  if (!(out.close && out.close.ok)) {
+  if (!doneClose(out.close)) {
     const c = await apCycleCloseNotice(env, { force: true, by: "cron-format-fix" });
-    out.close = { ok: !!c.ok, day: c.day || null, message_id: c.message_id || null, error: c.error || null };
+    out.close = { ok: !!c.ok && !!c.message_id, day: c.day || null, message_id: c.message_id || null, error: c.error || null, skipped: c.skipped || null };
     try { await setSetting2(env, "cycle_notices_format_v2", JSON.stringify(out)); } catch (_) {}
   }
-  if (!(out.open && out.open.ok)) {
+  if (!doneClose(out.open)) {
     const o = await apCycleOpenNotice(env, { force: true, by: "cron-format-fix" });
-    out.open = { ok: !!o.ok, day: o.day || null, message_id: o.message_id || null, error: o.error || null };
+    out.open = { ok: !!o.ok && !!o.message_id, day: o.day || null, message_id: o.message_id || null, error: o.error || null, skipped: o.skipped || null };
     try { await setSetting2(env, "cycle_notices_format_v2", JSON.stringify(out)); } catch (_) {}
   }
-  return { ...out, ok: !!(out.close && out.close.ok) && !!(out.open && out.open.ok) };
+  return { ...out, ok: doneClose(out.close) && doneClose(out.open) };
 }
 /* One-time post-deploy delivery smoke test: sends the three user notice
    templates (clearly labelled TEST) to the first admin with a linked Telegram
