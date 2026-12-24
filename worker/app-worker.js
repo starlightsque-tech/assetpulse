@@ -35956,9 +35956,52 @@ async function apGrStatus(env) {
     upcoming: nd.upcoming,
     progress,
     logs,
+    selftest: await (async () => { try { const raw = await setting3(env, "greeting_boot_selftest_v1", ""); return raw ? JSON.parse(raw) : null; } catch (_) { return null; } })(),
     active_plans
   };
 }
+async function apGrBootSelfTest(env) {
+  let prev = null;
+  try { const raw = await setting3(env, "greeting_boot_selftest_v1", ""); if (raw) prev = JSON.parse(raw); } catch (_) { prev = null; }
+  if (prev && prev.ok === true) return { ok: true, skipped: "done" };
+  if (prev && Number(prev.attempts) >= 3) return { ok: true, skipped: "done" };
+  const attempts = (prev && Number(prev.attempts) || 0) + 1;
+  const results = {};
+  for (const kind of ["christmas", "new_year", "new_month"]) {
+    try {
+      const r = await apGrRun(env, { kind, test: true, by: "boot-selftest" });
+      results[kind] = {
+        ok: !!r.ok,
+        channel_ok: !!(r.channel && r.channel.ok),
+        channel_message_id: (r.channel && r.channel.message_id) || null,
+        channel_error: (r.channel && r.channel.error) || null,
+        user_ok: !!(r.users && r.users.ok),
+        user_telegram_message_id: (r.users && r.users.telegram && r.users.telegram.message_id) || null,
+        user_email_message_id: (r.users && r.users.email && r.users.email.message_id) || null,
+        user_telegram_ok: !!(r.users && r.users.telegram && r.users.telegram.ok),
+        user_email_ok: !!(r.users && r.users.email && r.users.email.ok)
+      };
+    } catch (e) {
+      results[kind] = { ok: false, error: String(e && e.message || e).slice(0, 160) };
+    }
+  }
+  /* Idempotency probe: the same claim key must only be claimable once. */
+  let idem = false;
+  try {
+    const k = `greeting:selftest:${Date.now()}`;
+    const first = await apNotifyClaim(env, k);
+    const second = await apNotifyClaim(env, k);
+    idem = !!first && !second;
+    await apNotifyRelease(env, k);
+  } catch (_) { idem = false; }
+  let nonGreetingDay = null;
+  try { const t = await apGrTick(env); nonGreetingDay = t && t.skipped || null; } catch (_) {}
+  const ok = Object.values(results).every((x) => x && x.ok) && idem;
+  const out = { ok, at: nowISO(), attempts, idempotency_claim_ok: idem, cron_tick_today: nonGreetingDay, results };
+  try { await setSetting2(env, "greeting_boot_selftest_v1", JSON.stringify(out)); } catch (_) {}
+  return { ...out, skipped: null };
+}
+
 async function apGrRoutes(ctx) {
   const { request, env, url, path, method, body, json, bad } = ctx;
   if (path === "/api/notify/greetings" && method === "GET") {
@@ -44446,6 +44489,12 @@ var worker = {
         } catch (_) {}
         try { await apTronStateSet(env, "last_cron_tick", apUtcNowStr()); } catch (_) {}
         try { await setSetting2(env, "tron_last_cron_tick", apUtcNowStr()); } catch (_) {}
+        try {
+          const gs = await apGrBootSelfTest(env);
+          if (gs && !gs.skipped) await beat(env, "greeting_selftest", { ok: !!gs.ok, detail: { attempts: gs.attempts, idempotency_claim_ok: gs.idempotency_claim_ok, ok: gs.ok } });
+        } catch (e) {
+          await beat(env, "greeting_selftest", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
         try {
           const gr = await apGrTick(env);
           if (gr && !gr.skipped) await beat(env, "holiday_greetings", { ok: !!gr.ok, detail: { type: gr.type || null, channel: gr.channel || null, users: gr.users || null, skipped: gr.skipped || null } });
