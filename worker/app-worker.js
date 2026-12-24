@@ -35721,6 +35721,278 @@ async function apNotifyRoutes(ctx) {
   return null;
 }
 
+/* ==========================================================================
+   Automated holiday greetings (v2):
+   - Happy New Month (1st of every month except Jan 1)
+   - Merry Christmas (Dec 25)
+   - Happy New Year (Jan 1)
+   Sent to every user with a linked Telegram chat and/or email, and posted to
+   the Assetpulse Telegram channel. Idempotent per holiday (greeting:<kind>:<key>),
+   chunked across cron ticks, with admin test/force endpoints and public status.
+   ========================================================================== */
+function apGrKindFor(date) {
+  const d = date || new Date();
+  const m = d.getUTCMonth() + 1, day = d.getUTCDate();
+  if (m === 12 && day === 25) return "christmas";
+  if (m === 1 && day === 1) return "new_year";
+  if (day === 1) return "new_month";
+  return null;
+}
+function apGrKeyFor(kind, date) {
+  const d = date || new Date();
+  const y = d.getUTCFullYear();
+  if (kind === "new_month") return `${y}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+  return String(y);
+}
+function apGrDayFor(kind, date) {
+  const d = date || new Date();
+  const y = d.getUTCFullYear();
+  if (kind === "christmas") return `${y}-12-25`;
+  if (kind === "new_year") return `${y}-01-01`;
+  return `${y}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-01`;
+}
+function apGrMeta(kind) {
+  if (kind === "christmas") return { emoji: "🎄", name: "Merry Christmas", title: "🎄 Merry Christmas from Assetpulse", channelTitle: "🎄 MERRY CHRISTMAS FROM ASSETPULSE", wish: "May your Christmas be filled with joy, peace and time with the people you love. Thank you for being part of the Assetpulse family — here's to a bright and prosperous year ahead. 🎁" };
+  if (kind === "new_year") return { emoji: "🎉", name: "Happy New Year", title: "🎉 Happy New Year from Assetpulse", channelTitle: "🎉 HAPPY NEW YEAR FROM ASSETPULSE", wish: "Happy New Year! Thank you for trusting Assetpulse through the year. Wishing you good health, happiness and a prosperous new year ahead — let's grow together. 🚀" };
+  return { emoji: "✨", name: "Happy New Month", title: "✨ Happy New Month from Assetpulse", channelTitle: "✨ HAPPY NEW MONTH FROM ASSETPULSE", wish: "Happy New Month! Wishing you a fresh start, steady growth and success in every step this month. Thank you for being part of the Assetpulse family. 📈" };
+}
+function apGrUserMessage(kind, user) {
+  const meta = apGrMeta(kind);
+  const name = apNotifyFirst(user && (user.full_name || user.username));
+  const first = name && name !== "Investor" ? `Hi ${name}, ` : "Hello, ";
+  return {
+    title: meta.title,
+    body: `${first}${meta.wish}\n\nWarm regards,\nThe Assetpulse Team`,
+    action_url: "/dashboard",
+    action_lbl: "Open Assetpulse",
+    template: `greeting_${kind}`
+  };
+}
+function apGrChannelText(kind, day) {
+  const meta = apGrMeta(kind);
+  return clip(
+    `${meta.channelTitle}\n\n${meta.wish}\n\n` +
+    `<i>${esc(niceDate(day))}</i>\n` +
+    `🌐 assetpulse-app.pages.dev · Assetpulse Team`,
+    3800
+  );
+}
+function apGrNextDates(now) {
+  const base = now || new Date();
+  const y = base.getUTCFullYear();
+  const today = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate()));
+  const out = [];
+  const consider = (kind, cand) => {
+    if (cand.getTime() < today.getTime()) return;
+    out.push({ type: kind, label: apGrMeta(kind).name, date: cand.toISOString().slice(0, 10), days_away: Math.round((cand.getTime() - today.getTime()) / 86400000), key: apGrKeyFor(kind, cand) });
+  };
+  for (const yy of [y, y + 1]) {
+    consider("christmas", new Date(Date.UTC(yy, 11, 25)));
+    consider("new_year", new Date(Date.UTC(yy, 0, 1)));
+    for (let m = 0; m < 12; m += 1) {
+      const d = new Date(Date.UTC(yy, m, 1));
+      if (d.getUTCMonth() === 0) continue; /* Jan 1 is New Year, not New Month */
+      consider("new_month", d);
+    }
+  }
+  out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const nextByType = {};
+  for (const item of out) if (!nextByType[item.type]) nextByType[item.type] = item;
+  return { upcoming: out.slice(0, 8), next_by_type: nextByType, next_send: out[0] || null };
+}
+async function apGrSettings(env) {
+  let enabled = true, hour = 8;
+  try { enabled = String(await setting3(env, "greet_enabled", "1")) !== "0"; } catch (_) {}
+  try { hour = Math.min(23, Math.max(0, Number(await setting3(env, "greet_hour", "8")) || 8)); } catch (_) {}
+  return { enabled, hour };
+}
+async function apGrProgressGet(env, key) {
+  try { const raw = await setting3(env, `greeting_progress:${key}`, ""); return raw ? JSON.parse(raw) : { cursor: 0, done: false, sent: 0, tg: 0, email: 0 }; } catch (_) { return { cursor: 0, done: false, sent: 0, tg: 0, email: 0 }; }
+}
+async function apGrProgressSet(env, key, p) {
+  try { await setSetting2(env, `greeting_progress:${key}`, JSON.stringify(p)); } catch (_) {}
+}
+async function apGrTestUser(env) {
+  const q = async (sql) => { try { return await env.DB.prepare(sql).first(); } catch (_) { return null; } };
+  let u = await q(`SELECT id, full_name, username, email, telegram_chat_id FROM users WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' AND email IS NOT NULL AND email <> '' ORDER BY (CASE WHEN role = 'admin' THEN 0 ELSE 1 END), id DESC LIMIT 1`);
+  if (!u) u = await q(`SELECT id, full_name, username, email, telegram_chat_id FROM users WHERE status = 'active' AND telegram_chat_id IS NOT NULL AND telegram_chat_id <> '' ORDER BY (CASE WHEN role = 'admin' THEN 0 ELSE 1 END), id DESC LIMIT 1`);
+  if (!u) u = await q(`SELECT id, full_name, username, email, telegram_chat_id FROM users WHERE status = 'active' AND email IS NOT NULL AND email <> '' ORDER BY (CASE WHEN role = 'admin' THEN 0 ELSE 1 END), id DESC LIMIT 1`);
+  return u;
+}
+async function apGrSendOne(env, kind, user, msgOverride) {
+  const msg = msgOverride || apGrUserMessage(kind, user);
+  const res = { user_id: user.id, telegram: null, email: null };
+  if (user.telegram_chat_id) {
+    res.telegram = await apNotifyTgUser(env, user, msg);
+    await apNotifyRecord(env, { kind: `greeting_${kind}`, user_id: user.id, channel: "telegram", target: res.telegram.target || null, ok: !!res.telegram.ok, message_id: res.telegram.message_id || null, error: res.telegram.error || null, day: apGrDayFor(kind, new Date()) });
+  }
+  if (user.email) {
+    res.email = await apNotifyEmailUser(env, user, msg);
+    await apNotifyRecord(env, { kind: `greeting_${kind}`, user_id: user.id, channel: "email", target: res.email.target || null, ok: !!res.email.ok, message_id: res.email.message_id || null, error: res.email.error || null, day: apGrDayFor(kind, new Date()) });
+  }
+  res.ok = !!(res.telegram && res.telegram.ok) || !!(res.email && res.email.ok);
+  return res;
+}
+async function apGrRun(env, opts = {}) {
+  const kind = opts.kind;
+  if (!["christmas", "new_year", "new_month"].includes(kind)) return { ok: false, error: "unknown_type" };
+  const now = opts.date || new Date();
+  const day = apGrDayFor(kind, now);
+  const key = `${kind}:${apGrKeyFor(kind, now)}`;
+  const meta = apGrMeta(kind);
+  const out = { ok: true, type: kind, key, day, channel: null, users: null, dry_run: !!opts.dryRun };
+  if (opts.dryRun) {
+    const u = opts.user || await apGrTestUser(env);
+    out.preview = { channel_text: apGrChannelText(kind, day), user_message: u ? apGrUserMessage(kind, u) : null, target_user_id: u ? u.id : null };
+    return out;
+  }
+  await ensureTelegram(env).catch(() => {});
+  await apNotifySchema(env).catch(() => {});
+  /* 1) channel post */
+  const chanKey = opts.test ? `greeting:${kind}:${key}:test:${Date.now()}` : `greeting:${kind}:${key}`;
+  const channelAllowed = !opts.channels || opts.channels.includes("telegram_channel") || opts.channels.includes("channel");
+  if (channelAllowed) {
+    if (await apNotifyClaim(env, chanKey)) {
+      try {
+        const text = apGrChannelText(kind, day) + (opts.test ? `\n\n<i>Test send · ${now.toISOString().slice(0, 16).replace("T", " ")} UTC</i>` : "");
+        const r = await postToChannel(env, { kind: "greeting", day, text, by: opts.by || (opts.test ? "admin-test" : "cron"), mirror: false });
+        if (!r.ok) await apNotifyRelease(env, chanKey);
+        await apNotifyRecord(env, { kind: `greeting_${kind}`, channel: "telegram_channel", target: r.chat_id || null, ok: !!r.ok, message_id: r.message_id || null, error: r.error || null, day, detail: opts.test ? "test" : null });
+        out.channel = { ok: !!r.ok, message_id: r.message_id || null, chat_id: r.chat_id || null, error: r.error || null };
+      } catch (e) {
+        await apNotifyRelease(env, chanKey);
+        out.channel = { ok: false, error: String(e && e.message || e).slice(0, 200) };
+      }
+    } else {
+      out.channel = { ok: true, skipped: "already_sent" };
+    }
+  }
+  /* 2) users */
+  const usersAllowed = !opts.channels || opts.channels.includes("telegram") || opts.channels.includes("email") || opts.channels.includes("users");
+  if (usersAllowed) {
+    if (opts.test) {
+      const u = opts.user || await apGrTestUser(env);
+      if (!u) { out.users = { ok: false, error: "no_linked_user" }; return out; }
+      const msg = apGrUserMessage(kind, u);
+      msg.title = `🧪 TEST — ${msg.title}`;
+      msg.body = `This is a test greeting to confirm Assetpulse Telegram/email delivery.\n\n${msg.body}`;
+      const r = await apGrSendOne(env, kind, u, msg);
+      out.users = { ok: !!r.ok, target_user_id: u.id, telegram: r.telegram, email: r.email };
+      out.ok = !!((out.channel && out.channel.ok) || r.ok);
+      return out;
+    }
+    const pKey = `${kind}:${apGrKeyFor(kind, now)}`;
+    const progress = await apGrProgressGet(env, pKey);
+    if (progress.done) {
+      out.users = { ok: true, skipped: "already_sent", sent: progress.sent };
+    } else {
+      const batch = Math.max(1, Math.min(Number(opts.batch) || 20, 100));
+      let rows = [];
+      try {
+        const r = await env.DB.prepare(
+          `SELECT id, full_name, username, email, telegram_chat_id FROM users
+            WHERE id > ? AND COALESCE(status,'active') = 'active'
+              AND ((telegram_chat_id IS NOT NULL AND telegram_chat_id <> '') OR (email IS NOT NULL AND email <> ''))
+            ORDER BY id ASC LIMIT ?`
+        ).bind(Number(progress.cursor) || 0, batch).all();
+        rows = r.results || [];
+      } catch (_) { rows = []; }
+      let sent = 0, tgOk = 0, emailOk = 0;
+      for (const u of rows) {
+        const r = await apGrSendOne(env, kind, u);
+        if (r.telegram && r.telegram.ok) tgOk += 1;
+        if (r.email && r.email.ok) emailOk += 1;
+        if (r.ok) sent += 1;
+        progress.cursor = u.id;
+      }
+      progress.sent = (Number(progress.sent) || 0) + sent;
+      progress.tg = (Number(progress.tg) || 0) + tgOk;
+      progress.email = (Number(progress.email) || 0) + emailOk;
+      progress.done = rows.length < batch;
+      progress.updated_at = nowISO();
+      await apGrProgressSet(env, pKey, progress);
+      out.users = { ok: true, batch: rows.length, sent, telegram_ok: tgOk, email_ok: emailOk, total_sent: progress.sent, done: progress.done };
+    }
+  }
+  out.ok = !!(out.channel && out.channel.ok) || !!(out.users && out.users.ok);
+  return out;
+}
+async function apGrTick(env) {
+  const s = await apGrSettings(env);
+  if (!s.enabled) return { ok: true, skipped: "disabled" };
+  const now = new Date();
+  const kind = apGrKindFor(now);
+  if (!kind) return { ok: true, skipped: "not_a_greeting_day" };
+  if (now.getUTCHours() < s.hour) return { ok: true, skipped: "before_send_hour", kind, hour: s.hour };
+  const out = await apGrRun(env, { kind, date: now, by: "cron" });
+  return { ...out, hour: s.hour };
+}
+async function apGrStatus(env) {
+  const s = await apGrSettings(env);
+  const now = new Date();
+  const kind = apGrKindFor(now);
+  const nd = apGrNextDates(now);
+  let logs = [];
+  try {
+    const r = await env.DB.prepare(
+      `SELECT kind, channel, ok, message_id, day, error, user_id, created_at FROM notify_events
+        WHERE kind LIKE 'greeting%' ORDER BY id DESC LIMIT 20`
+    ).all();
+    logs = (r.results || []).map((x) => ({ kind: x.kind, channel: x.channel, ok: !!x.ok, message_id: x.message_id || null, day: x.day || null, error: x.error || null, created_at: x.created_at }));
+  } catch (_) {}
+  let progress = null;
+  if (kind) { try { progress = await apGrProgressGet(env, `${kind}:${apGrKeyFor(kind, now)}`); } catch (_) {} }
+  let active_plans = null;
+  try { const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM investments WHERE status = 'active'").first(); active_plans = Number(r && r.n) || 0; } catch (_) {}
+  return {
+    ok: true,
+    today_utc: now.toISOString().slice(0, 10),
+    active_today: kind,
+    active_key: kind ? `greeting:${kind}:${apGrKeyFor(kind, now)}` : null,
+    enabled: s.enabled,
+    hour_utc: s.hour,
+    schedule: [nd.next_by_type.christmas, nd.next_by_type.new_year, nd.next_by_type.new_month].filter(Boolean).map((x) => ({ type: x.type, label: x.label, next_date: x.date, days_away: x.days_away, key: x.key })),
+    next_send: nd.next_send,
+    upcoming: nd.upcoming,
+    progress,
+    logs,
+    active_plans
+  };
+}
+async function apGrRoutes(ctx) {
+  const { request, env, url, path, method, body, json, bad } = ctx;
+  if (path === "/api/notify/greetings" && method === "GET") {
+    return json(await apGrStatus(env));
+  }
+  if (path === "/api/admin/notify/greeting/test" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const map = { christmas: "christmas", newyear: "new_year", new_year: "new_year", "new-year": "new_year", newmonth: "new_month", new_month: "new_month", "new-month": "new_month" };
+    const kind = map[String(b.type || b.kind || "").toLowerCase()];
+    if (!kind) return bad("Unknown greeting type. Use christmas, newyear or newmonth.", 400);
+    const dryRun = !!(b.dryRun || b.dry_run);
+    const out = await apGrRun(env, { kind, test: true, dryRun, by: auth.user.username || auth.user.email || "admin", channels: Array.isArray(b.channels) ? b.channels : undefined, user: null });
+    return json({ ...out, message: dryRun ? `Dry run for ${kind}.` : (out.ok ? `Test ${kind} greeting sent.` : `Could not send test ${kind} greeting.`) });
+  }
+  if (path === "/api/admin/notify/greeting/send" && method === "POST") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    const b = await body();
+    const map = { christmas: "christmas", newyear: "new_year", new_year: "new_year", newmonth: "new_month", new_month: "new_month" };
+    const kind = map[String(b.type || b.kind || "").toLowerCase()];
+    if (!kind) return bad("Unknown greeting type. Use christmas, newyear or newmonth.", 400);
+    const out = await apGrRun(env, { kind, force: true, by: auth.user.username || auth.user.email || "admin", batch: Number(b.batch) || 50 });
+    return json({ ...out, message: `Greeting ${kind} processed.` });
+  }
+  if (path === "/api/admin/notify/greetings" && method === "GET") {
+    const auth = await requireAdmin(request, env);
+    if (auth.error) return auth.error;
+    return json(await apGrStatus(env));
+  }
+  return null;
+}
+
 async function api(request, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, "") || "/api";
   const method = request.method;
@@ -35762,6 +36034,10 @@ async function api(request, env, url, ctx) {
   {
     const notifyRes = await apNotifyRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
     if (notifyRes) return notifyRes;
+  }
+  {
+    const grRes = await apGrRoutes({ request, env, url, path, method, body, json: json3, bad, ctx });
+    if (grRes) return grRes;
   }
   {
     const trcRes = await apTrc20AdminRoutes({ request, env, path, method, body, json: json3, bad });
@@ -44170,6 +44446,12 @@ var worker = {
         } catch (_) {}
         try { await apTronStateSet(env, "last_cron_tick", apUtcNowStr()); } catch (_) {}
         try { await setSetting2(env, "tron_last_cron_tick", apUtcNowStr()); } catch (_) {}
+        try {
+          const gr = await apGrTick(env);
+          if (gr && !gr.skipped) await beat(env, "holiday_greetings", { ok: !!gr.ok, detail: { type: gr.type || null, channel: gr.channel || null, users: gr.users || null, skipped: gr.skipped || null } });
+        } catch (e) {
+          await beat(env, "holiday_greetings", { ok: false, detail: { error: String(e && e.message || e).slice(0, 200) } });
+        }
         /* Notifications run first in the every-minute tick so outgoing
            Telegram/email calls always fit inside the subrequest budget. */
         try {
@@ -44572,7 +44854,7 @@ var worker = {
           await ensureGreetings(env);
           await ensureWhatsApp(env);
           await ensureEmran(env);
-          const g = await greetingsCron(env);
+          const g = { ok: true, skipped: "handled_by_greetings_v2" };
           await beat(env, "greetings_desk", { ok: true, detail: g });
         } catch (e) {
           await beat(env, "greetings_desk", { ok: false, detail: { error: String(e && e.message || e).slice(0, 300) } });
